@@ -11,6 +11,13 @@
 import {
   BROWSER_HOST_MAX_TABS,
   BROWSER_HOST_RESIDENT_LIMIT,
+  type BrowserCdpActionResult,
+  type BrowserCdpAttachResult,
+  type BrowserCdpSnapshotOptions,
+  type BrowserCdpSnapshotResult,
+  type BrowserCdpStateResult,
+  type BrowserCdpTypeOptions,
+  type BrowserCdpViewportResult,
   type BrowserHostBounds,
   type BrowserHostCreateInput,
   type BrowserHostCreateResult,
@@ -22,11 +29,15 @@ import {
   type BrowserHostFindResult,
   type BrowserHostFindStopAction,
   type BrowserHostOkResult,
+  type BrowserHostPdfOptions,
+  type BrowserHostPdfResult,
   type BrowserHostSource,
   type BrowserHostState,
   type BrowserHostStateResult,
   type BrowserHostTab,
 } from '../shared/ipc.js';
+import { BrowserCdpBridge, type BrowserCdpTarget } from './browserCdpBridge.js';
+import type { BrowserTabResidencyLease } from './browserTabResidency.js';
 
 export const MAX_BROWSER_HOST_TABS = BROWSER_HOST_MAX_TABS;
 export const MAX_RESIDENT_BROWSER_HOST_TABS = BROWSER_HOST_RESIDENT_LIMIT;
@@ -91,10 +102,21 @@ export interface BrowserHostView {
   setZoomFactor(factor: number): void;
   executeJavaScript(code: string): Promise<unknown>;
   capturePage(): Promise<{ toDataURL(): string }>;
+  /** Electron `webContents.printToPDF`; absent on headless test views. */
+  printToPDF?(options?: BrowserHostPdfOptions): Promise<Uint8Array | Buffer | string>;
+  /** The Electron WebContents behind this view (used by the WebM recorder grant). */
+  getWebContents?(): unknown;
   findInPage(query: string, options?: BrowserHostFindOptions): number;
   stopFindInPage(action: BrowserHostFindStopAction): void;
   openDevTools(): void;
   destroy(): void;
+  /**
+   * Optional logical suspend: keep the WebContents alive but stop rendering and
+   * throttle it. When the driver implements these, residency eviction suspends
+   * a tab instead of destroying it; activation resumes the same page.
+   */
+  suspend?(): void;
+  resume?(): void;
 }
 
 export type BrowserHostViewEvent =
@@ -103,6 +125,7 @@ export type BrowserHostViewEvent =
   | { type: 'title'; title: string }
   | { type: 'failed'; code: number; description: string; url: string }
   | { type: 'find'; activeMatchOrdinal: number; matches: number }
+  | { type: 'crashed'; reason: string; exitCode?: number }
   | { type: 'blocked'; url: string; reason: 'invalid-url' | 'url-credentials' };
 
 export interface BrowserHostDriver {
@@ -110,6 +133,8 @@ export interface BrowserHostDriver {
   attachView(view: BrowserHostView, bounds: BrowserHostBounds): void;
   detachView(view: BrowserHostView): void;
   setViewBounds(view: BrowserHostView, bounds: BrowserHostBounds): void;
+  /** Optional CDP debugger target owned by this exact view; headless fakes omit it. */
+  debugTarget?(view: BrowserHostView): BrowserCdpTarget | null;
 }
 
 export interface BrowserHostOptions {
@@ -117,7 +142,18 @@ export interface BrowserHostOptions {
   readonly maxTabs?: number;
   readonly residentLimit?: number;
   readonly onEvent?: (event: BrowserHostEvent) => void;
+  /** Called with every state change (and before dispose) so the shell can be persisted. */
+  readonly onPersist?: (state: BrowserHostState) => void;
+  /** Cross-window residency records; one generation-fenced lease per host. */
+  readonly residency?: BrowserTabResidencyLease;
   readonly now?: () => number;
+}
+
+/** Minimal durable tab shell: URL, title, and which tab was active. */
+export interface BrowserHostShell {
+  url: string;
+  title?: string;
+  active?: boolean;
 }
 
 interface TabEntry {
@@ -131,6 +167,8 @@ interface TabEntry {
   lastActivatedAt: number;
   view: BrowserHostView | null;
   attached: boolean;
+  /** The view exists but was logically suspended by the residency cap. */
+  suspended: boolean;
 }
 
 function failure(code: BrowserHostFailureCode, message: string): BrowserHostFailure {
@@ -151,8 +189,11 @@ export class BrowserHost {
   private readonly maxTabs: number;
   private readonly residentLimit: number;
   private readonly onEvent: ((event: BrowserHostEvent) => void) | undefined;
+  private readonly onPersist: ((state: BrowserHostState) => void) | undefined;
+  private readonly residency: BrowserTabResidencyLease | undefined;
   private readonly now: () => number;
   private readonly tabsById = new Map<string, TabEntry>();
+  private readonly cdp = new BrowserCdpBridge();
   private activeId: string | null = null;
   private bounds: BrowserHostBounds = { x: 0, y: 0, width: 0, height: 0 };
   private visible = false;
@@ -164,6 +205,8 @@ export class BrowserHost {
     this.maxTabs = Math.max(1, Math.min(MAX_BROWSER_HOST_TABS, options.maxTabs ?? MAX_BROWSER_HOST_TABS));
     this.residentLimit = Math.max(1, Math.min(this.maxTabs, options.residentLimit ?? MAX_RESIDENT_BROWSER_HOST_TABS));
     this.onEvent = options.onEvent;
+    this.onPersist = options.onPersist;
+    this.residency = options.residency;
     this.now = options.now ?? Date.now;
   }
 
@@ -176,6 +219,43 @@ export class BrowserHost {
   }
 
   list(): { ok: true } & BrowserHostState {
+    return { ok: true, ...this.state() };
+  }
+
+  /**
+   * Rehydrate tab records (no WebContents) after a window/app restart. Views are
+   * created lazily when a restored tab becomes visible, so startup stays cheap
+   * and a broken page cannot block the whole shell restore.
+   */
+  restoreShells(shells: readonly BrowserHostShell[]): BrowserHostStateResult {
+    if (this.disposed) return failure('host-unavailable', '浏览器宿主已关闭。');
+    if (this.tabsById.size > 0) return failure('invalid-request', '只能在空的浏览器宿主中恢复标签。');
+    if (!Array.isArray(shells) || !shells.length) return { ok: true, ...this.state() };
+    let activeId: string | null = null;
+    for (const shell of shells.slice(0, this.maxTabs)) {
+      if (!shell || typeof shell.url !== 'string') continue;
+      const checked = inspectBrowserHostUrl(shell.url);
+      if (!checked.ok) continue;
+      const id = this.nextId();
+      const tab: TabEntry = {
+        id,
+        url: checked.url,
+        title: (typeof shell.title === 'string' ? shell.title.slice(0, 300) : '') || titleForUrl(checked.url),
+        loading: false,
+        canGoBack: false,
+        canGoForward: false,
+        zoom: 1,
+        lastActivatedAt: this.now(),
+        view: null,
+        attached: false,
+        suspended: false,
+      };
+      this.tabsById.set(id, tab);
+      if (shell.active === true && activeId === null) activeId = id;
+    }
+    if (!this.tabsById.size) return { ok: true, ...this.state() };
+    this.activeId = activeId ?? this.mostRecentTab()?.id ?? null;
+    this.emit('state');
     return { ok: true, ...this.state() };
   }
 
@@ -230,7 +310,7 @@ export class BrowserHost {
     if (!id || this.tabsById.has(id)) id = this.nextId();
     const tab: TabEntry = {
       id, url, title: titleForUrl(url), loading: false, canGoBack: false, canGoForward: false,
-      zoom: 1, lastActivatedAt: this.now(), view: null, attached: false,
+      zoom: 1, lastActivatedAt: this.now(), view: null, attached: false, suspended: false,
     };
     this.tabsById.set(id, tab);
     const activate = input.activate !== false;
@@ -254,6 +334,7 @@ export class BrowserHost {
     if (!tab) return failure('unknown-tab', '浏览器标签不存在。');
     const checked = inspectBrowserHostUrl(rawUrl);
     if (!checked.ok) return failure(checked.code, checked.message);
+    this.cdp.noteNavigation(id);
     const previous = { url: tab.url, title: tab.title, loading: tab.loading };
     tab.url = checked.url;
     tab.title = titleForUrl(checked.url);
@@ -275,8 +356,10 @@ export class BrowserHost {
   back(id: string): BrowserHostStateResult {
     const tab = this.tabsById.get(id);
     if (!tab) return failure('unknown-tab', '浏览器标签不存在。');
+    if (tab.suspended) this.resumeView(tab);
     if (!tab.view) return failure('not-resident', '浏览器标签当前没有活动视图。');
     if (!this.safe(tab.view, 'canGoBack')) return failure('no-history', '页面没有可返回的历史记录。');
+    this.cdp.noteNavigation(id);
     try { tab.view.goBack(); } catch { return failure('internal', '无法返回上一页。'); }
     return { ok: true, ...this.state() };
   }
@@ -284,8 +367,10 @@ export class BrowserHost {
   forward(id: string): BrowserHostStateResult {
     const tab = this.tabsById.get(id);
     if (!tab) return failure('unknown-tab', '浏览器标签不存在。');
+    if (tab.suspended) this.resumeView(tab);
     if (!tab.view) return failure('not-resident', '浏览器标签当前没有活动视图。');
     if (!this.safe(tab.view, 'canGoForward')) return failure('no-history', '页面没有可前进的历史记录。');
+    this.cdp.noteNavigation(id);
     try { tab.view.goForward(); } catch { return failure('internal', '无法前进到下一页。'); }
     return { ok: true, ...this.state() };
   }
@@ -293,7 +378,9 @@ export class BrowserHost {
   reload(id: string): BrowserHostStateResult {
     const tab = this.tabsById.get(id);
     if (!tab) return failure('unknown-tab', '浏览器标签不存在。');
+    if (tab.suspended) this.resumeView(tab);
     if (!tab.view) return failure('not-resident', '浏览器标签当前没有活动视图。');
+    this.cdp.noteNavigation(id);
     try { tab.view.reload(); } catch { return failure('internal', '无法刷新页面。'); }
     return { ok: true, ...this.state() };
   }
@@ -301,6 +388,7 @@ export class BrowserHost {
   stop(id: string): BrowserHostStateResult {
     const tab = this.tabsById.get(id);
     if (!tab) return failure('unknown-tab', '浏览器标签不存在。');
+    if (tab.suspended) this.resumeView(tab);
     if (!tab.view) return failure('not-resident', '浏览器标签当前没有活动视图。');
     try { tab.view.stop(); } catch { /* stopping an already-stopped page is harmless */ }
     return { ok: true, ...this.state() };
@@ -366,6 +454,7 @@ export class BrowserHost {
     if (typeof code !== 'string' || code.length > 2_000_000) return failure('invalid-request', '脚本内容无效。');
     const tab = this.tabsById.get(id);
     if (!tab) return failure('unknown-tab', '浏览器标签不存在。');
+    if (tab.suspended) this.resumeView(tab);
     const view = tab.view ?? this.ensureView(tab);
     if (!view) return failure('not-resident', '浏览器标签当前没有活动视图。');
     try {
@@ -378,6 +467,7 @@ export class BrowserHost {
   capture(id: string): Promise<{ ok: true; dataUrl: string } | BrowserHostFailure> {
     const tab = this.tabsById.get(id);
     if (!tab) return Promise.resolve(failure('unknown-tab', '浏览器标签不存在。'));
+    if (tab.suspended) this.resumeView(tab);
     const view = tab.view ?? this.ensureView(tab);
     if (!view) return Promise.resolve(failure('not-resident', '浏览器标签当前没有活动视图。'));
     return view.capturePage()
@@ -385,10 +475,45 @@ export class BrowserHost {
       .catch((error: unknown) => failure('internal', error instanceof Error ? error.message : String(error)));
   }
 
+  /** Render the tab to a real PDF through Electron's `printToPDF`. */
+  async printPdf(id: string, options: BrowserHostPdfOptions = {}): Promise<BrowserHostPdfResult> {
+    const tab = this.tabsById.get(id);
+    if (!tab) return failure('unknown-tab', '浏览器标签不存在。');
+    if (tab.suspended) this.resumeView(tab);
+    const view = tab.view ?? this.ensureView(tab);
+    if (!view) return failure('not-resident', '浏览器标签当前没有活动视图。');
+    if (typeof view.printToPDF !== 'function') {
+      return failure('pdf-unavailable', '当前浏览器视图不支持 PDF 导出。');
+    }
+    try {
+      const result = await view.printToPDF(options);
+      const data = typeof result === 'string'
+        ? result
+        : Buffer.from(result ?? new Uint8Array()).toString('base64');
+      const bytes = typeof result === 'string'
+        ? Math.floor((result.length * 3) / 4)
+        : (result as Uint8Array | undefined)?.byteLength ?? 0;
+      if (!data || bytes <= 0) return failure('export-failed', 'PDF 导出没有生成内容。');
+      if (bytes > 64 * 1024 * 1024) return failure('export-failed', 'PDF 导出超出大小限制。');
+      return { ok: true, dataBase64: data, bytes };
+    } catch (error) {
+      return failure('export-failed', error instanceof Error ? error.message : String(error));
+    }
+  }
+
+  /** Raw WebContents for the WebM recorder's display-media grant (main-only). */
+  recordingSource(id: string): unknown | null {
+    const tab = this.tabsById.get(id);
+    const view = tab?.view;
+    if (!view || typeof view.getWebContents !== 'function') return null;
+    try { return view.getWebContents(); } catch { return null; }
+  }
+
   find(id: string, query: string, options: BrowserHostFindOptions = {}): BrowserHostFindResult {
     if (typeof query !== 'string' || query.length > 1000) return failure('invalid-request', '查找内容无效。');
     const tab = this.tabsById.get(id);
     if (!tab) return failure('unknown-tab', '浏览器标签不存在。');
+    if (tab.suspended) this.resumeView(tab);
     if (!tab.view) return failure('not-resident', '浏览器标签当前没有活动视图。');
     try {
       return { ok: true, requestId: tab.view.findInPage(query, options) };
@@ -400,6 +525,7 @@ export class BrowserHost {
   stopFind(id: string, action: BrowserHostFindStopAction): BrowserHostOkResult {
     const tab = this.tabsById.get(id);
     if (!tab) return failure('unknown-tab', '浏览器标签不存在。');
+    if (tab.suspended) this.resumeView(tab);
     if (!tab.view) return failure('not-resident', '浏览器标签当前没有活动视图。');
     try { tab.view.stopFindInPage(action); } catch { /* page already gone */ }
     return { ok: true };
@@ -408,6 +534,7 @@ export class BrowserHost {
   openDevTools(id: string): BrowserHostOkResult {
     const tab = this.tabsById.get(id);
     if (!tab) return failure('unknown-tab', '浏览器标签不存在。');
+    if (tab.suspended) this.resumeView(tab);
     if (!tab.view) return failure('not-resident', '浏览器标签当前没有活动视图。');
     try { tab.view.openDevTools(); } catch { return failure('internal', '无法打开开发者工具。'); }
     return { ok: true };
@@ -424,9 +551,73 @@ export class BrowserHost {
     return { ok: true };
   }
 
+  // ---------------------------------------------------------------------------
+  // Bounded CDP control (Electron `webContents.debugger` bridge).
+  // Every method addresses a host tab id; there is no way to reach an arbitrary
+  // WebContents, and no evaluate/script command is exposed here.
+  // ---------------------------------------------------------------------------
+
+  async cdpAttach(id: string): Promise<BrowserCdpAttachResult> {
+    const guard = this.requireLiveTab(id);
+    if (guard) return guard;
+    return this.cdp.attach(id);
+  }
+
+  async cdpDetach(id: string): Promise<BrowserHostOkResult> {
+    const guard = this.requireLiveTab(id);
+    if (guard) return guard;
+    return this.cdp.detach(id);
+  }
+
+  async cdpSnapshot(id: string, options: BrowserCdpSnapshotOptions = {}): Promise<BrowserCdpSnapshotResult> {
+    const guard = this.requireLiveTab(id);
+    if (guard) return guard;
+    return this.cdp.snapshot(id, options);
+  }
+
+  async cdpClick(id: string, ref: string): Promise<BrowserCdpActionResult> {
+    const guard = this.requireLiveTab(id);
+    if (guard) return guard;
+    return this.cdp.click(id, ref);
+  }
+
+  async cdpType(id: string, ref: string, text: string, options: BrowserCdpTypeOptions = {}): Promise<BrowserCdpActionResult> {
+    const guard = this.requireLiveTab(id);
+    if (guard) return guard;
+    return this.cdp.type(id, ref, text, options);
+  }
+
+  async cdpSetViewport(id: string, width: number, height: number): Promise<BrowserCdpViewportResult> {
+    const guard = this.requireLiveTab(id);
+    if (guard) return guard;
+    return this.cdp.setViewport(id, width, height);
+  }
+
+  async cdpResetViewport(id: string): Promise<BrowserCdpViewportResult> {
+    const guard = this.requireLiveTab(id);
+    if (guard) return guard;
+    return this.cdp.resetViewport(id);
+  }
+
+  async cdpState(id: string): Promise<BrowserCdpStateResult> {
+    const guard = this.requireLiveTab(id);
+    if (guard) return guard;
+    return this.cdp.state(id);
+  }
+
+  private requireLiveTab(id: string): BrowserHostFailure | null {
+    const tab = this.tabsById.get(id);
+    if (!tab) return failure('unknown-tab', '浏览器标签不存在。');
+    if (tab.suspended) this.resumeView(tab);
+    if (!tab.view) return failure('not-resident', '浏览器标签当前没有活动视图。');
+    return null;
+  }
+
   /** Destroy every WebContents and forget all tabs (window close / app quit). */
   dispose(): void {
     if (this.disposed) return;
+    try { this.onPersist?.(this.state()); } catch { /* persistence must not block quit */ }
+    try { this.residency?.close(); } catch { /* residency records are best effort */ }
     this.disposed = true;
     for (const tab of this.tabsById.values()) this.destroyView(tab);
     this.tabsById.clear();
@@ -442,14 +633,27 @@ export class BrowserHost {
       loading: tab.loading,
       canGoBack: tab.canGoBack,
       canGoForward: tab.canGoForward,
-      live: Boolean(tab.view),
+      live: Boolean(tab.view) && !tab.suspended,
+      residency: tab.attached
+        ? 'visible'
+        : tab.view
+          ? tab.suspended ? 'suspended' : 'background'
+          : tab.url
+            ? 'suspended'
+            : 'background',
       webContentsId: tab.view?.webContentsId ?? 0,
     };
   }
 
   private emit(type: BrowserHostEventType, extra: Partial<BrowserHostEvent> = {}): void {
-    if (!this.onEvent) return;
     const state = this.state();
+    if (this.onPersist) {
+      try { this.onPersist(state); } catch { /* persistence must not break tab lifecycle */ }
+    }
+    if (this.residency) {
+      try { this.residency.sync(state, type); } catch { /* records must not break lifecycle */ }
+    }
+    if (!this.onEvent) return;
     try {
       this.onEvent({ type, tabs: state.tabs, activeId: state.activeId, ...extra });
     } catch {
@@ -488,20 +692,36 @@ export class BrowserHost {
 
   private residentViewCount(): number {
     let count = 0;
-    for (const tab of this.tabsById.values()) if (tab.view) count += 1;
+    for (const tab of this.tabsById.values()) if (tab.view && !tab.suspended) count += 1;
     return count;
+  }
+
+  /**
+   * Keep the resident set inside the cap. The active tab and the tab currently
+   * being created/resumed are protected; the least recently used detached
+   * background view is suspended (preferred) or destroyed (fallback).
+   */
+  private enforceResidency(excludeId?: string): void {
+    while (this.residentViewCount() >= this.residentLimit) {
+      const victim = [...this.tabsById.values()]
+        .filter((candidate) => candidate.view && !candidate.suspended
+          && candidate.id !== this.activeId && candidate.id !== excludeId && !candidate.attached)
+        .sort((left, right) => left.lastActivatedAt - right.lastActivatedAt)[0];
+      if (!victim) break;
+      if (!this.suspendView(victim)) this.destroyView(victim);
+    }
   }
 
   private ensureView(tab: TabEntry): BrowserHostView | null {
     if (this.disposed || !tab.url) return null;
-    if (tab.view) return tab.view;
-    while (this.residentViewCount() >= this.residentLimit) {
-      const victim = [...this.tabsById.values()]
-        .filter((candidate) => candidate.view && candidate.id !== this.activeId && !candidate.attached)
-        .sort((left, right) => left.lastActivatedAt - right.lastActivatedAt)[0];
-      if (!victim) break;
-      this.destroyView(victim);
+    if (tab.view) {
+      if (tab.suspended) {
+        this.resumeView(tab);
+        if (tab.view) this.enforceResidency(tab.id);
+      }
+      return tab.view;
     }
+    this.enforceResidency(tab.id);
     try {
       tab.view = this.driver.createView({
         tabId: tab.id,
@@ -512,6 +732,9 @@ export class BrowserHost {
       tab.view = null;
       return null;
     }
+    tab.suspended = false;
+    const debugTarget = this.driver.debugTarget?.(tab.view) ?? null;
+    if (debugTarget) this.cdp.registerTab(tab.id, debugTarget);
     if (tab.zoom !== 1) {
       try { tab.view.setZoomFactor(tab.zoom); } catch { /* applied on next load */ }
     }
@@ -536,14 +759,47 @@ export class BrowserHost {
   private destroyView(tab: TabEntry): void {
     const view = tab.view;
     if (!view) return;
+    this.cdp.releaseTab(tab.id);
     this.detach(tab);
     tab.view = null;
     tab.attached = false;
+    tab.suspended = false;
     try {
       const current = view.getURL();
       if (current && (current.startsWith('http:') || current.startsWith('https:'))) tab.url = current;
     } catch { /* destroyed views have no URL */ }
     try { view.destroy(); } catch { /* already destroyed with its window */ }
+  }
+
+  /**
+   * Logically park one background view. Drivers that expose suspend() keep the
+   * WebContents alive with rendering paused; drivers without it fall back to the
+   * legacy destruction path and the shell is rebuilt on activation.
+   */
+  private suspendView(tab: TabEntry): boolean {
+    const view = tab.view;
+    if (!view || tab.suspended) return Boolean(view);
+    if (typeof view.suspend !== 'function') return false;
+    this.detach(tab);
+    try {
+      view.suspend();
+    } catch {
+      return false;
+    }
+    tab.suspended = true;
+    return true;
+  }
+
+  /** Resume a logically suspended view before it is navigated/attached. */
+  private resumeView(tab: TabEntry): void {
+    if (!tab.view || !tab.suspended) return;
+    try {
+      tab.view.resume?.();
+      tab.suspended = false;
+    } catch {
+      // A driver that cannot resume must not leave a half-parked tab around.
+      this.destroyView(tab);
+    }
   }
 
   private safe(view: BrowserHostView, method: 'canGoBack' | 'canGoForward'): boolean {
@@ -576,6 +832,7 @@ export class BrowserHost {
         this.emit('loading', { tabId, loading: event.loading, url: tab.url });
         return;
       case 'navigated':
+        this.cdp.noteNavigation(tabId);
         if (event.url) tab.url = event.url;
         if (typeof event.canGoBack === 'boolean') tab.canGoBack = event.canGoBack;
         else if (tab.view) tab.canGoBack = this.safe(tab.view, 'canGoBack');
@@ -594,6 +851,33 @@ export class BrowserHost {
       case 'find':
         this.emit('find', { tabId, find: { activeMatchOrdinal: event.activeMatchOrdinal, matches: event.matches } });
         return;
+      case 'crashed': {
+        // A dead renderer cannot be reused. Drop the handle and rebuild the same
+        // tab at its last committed URL; background tabs rebuild on next activation.
+        const dead = tab.view;
+        this.cdp.releaseTab(tab.id);
+        tab.view = null;
+        tab.attached = false;
+        tab.suspended = false;
+        tab.loading = false;
+        try { dead?.destroy(); } catch { /* renderer already gone */ }
+        const url = tab.url;
+        this.emit('failed', {
+          tabId,
+          error: {
+            code: typeof event.exitCode === 'number' ? event.exitCode : -1,
+            description: `页面进程已退出（${event.reason || 'unknown'}）`,
+            url,
+          },
+        });
+        if (this.activeId === tab.id && this.visible && url) {
+          if (this.ensureView(tab)) {
+            this.attach(tab);
+            this.emit('state');
+          }
+        }
+        return;
+      }
       case 'blocked':
         this.emit('blocked', { tabId, blocked: { url: event.url, reason: event.reason } });
         return;

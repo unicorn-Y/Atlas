@@ -44,6 +44,7 @@ from mcp.client.sse import sse_client
 from mcp.client.stdio import stdio_client
 
 from atlas.config import get_config
+from atlas.mcp import tool_result_meta as _tool_result_meta
 from atlas.tools.node_runtime import get_node_runtime_status, resolve_node_runtime
 
 log = structlog.get_logger()
@@ -265,8 +266,39 @@ def _redact_mcp_arguments(value: Any, *, depth: int = 0) -> Any:
     return value
 
 
+def _copy_mcp_block_fields(
+    target: dict[str, Any], block: Any, mapped: set[str],
+) -> dict[str, Any]:
+    """Keep ``_meta`` and any non-mapped field from one content block.
+
+    MCP content blocks carry ``_meta`` (MCP Apps uses it for per-content UI
+    metadata) plus optional annotations and future fields. The canonical
+    Atlas shape is built from a fixed subset, so everything else is copied
+    through untouched rather than silently dropped.
+    """
+    mapping = _tool_result_meta.object_mapping(block)
+    if mapping is None:
+        return target
+    for key, value in mapping.items():
+        key = str(key)
+        if key in mapped:
+            continue
+        target.setdefault(key, _tool_result_meta.jsonable(value))
+    raw_meta = mapping.get("_meta")
+    if raw_meta is None:
+        raw_meta = mapping.get("meta")
+    meta = _tool_result_meta.normalize_meta(raw_meta)
+    if meta:
+        target["_meta"] = meta
+    return target
+
+
 def normalize_mcp_content(block: Any) -> dict[str, Any]:
-    """Map SDK text/image/resource blocks to Atlas' canonical tool content shape."""
+    """Map SDK text/image/resource blocks to Atlas' canonical tool content shape.
+
+    The canonical shape is extended with every other field the server sent,
+    notably ``_meta`` (kept verbatim for MCP Apps pages) and ``annotations``.
+    """
     if isinstance(block, dict):
         kind = str(block.get("type") or "")
         get = block.get
@@ -274,17 +306,26 @@ def normalize_mcp_content(block: Any) -> dict[str, Any]:
         kind = type(block).__name__.lower()
         get = lambda key, default=None: getattr(block, key, default)
     if kind in {"text", "textcontent"} or get("text") is not None:
-        return {"type": "text", "text": str(get("text", ""))}
+        return _copy_mcp_block_fields(
+            {"type": "text", "text": str(get("text", ""))},
+            block, {"type", "text", "meta", "_meta"},
+        )
     if kind in {"image", "imagecontent"} or get("data") is not None and get("mimeType"):
         data = get("data", "")
         if isinstance(data, bytes):
             data = base64.b64encode(data).decode("ascii")
         mime = str(get("mimeType", "image/png"))
         data_url = str(data) if str(data).startswith("data:") else f"data:{mime};base64,{data}"
-        return {"type": "image_url", "image_url": {"url": data_url}}
+        return _copy_mcp_block_fields(
+            {"type": "image_url", "image_url": {"url": data_url}},
+            block, {"type", "data", "mimeType", "mime_type", "meta", "_meta"},
+        )
     if kind in {"resourcelink", "resource_link"} or get("uri") is not None and get("name") is not None:
-        return {"type": "resource_link", "uri": str(get("uri", "")),
-                "name": str(get("name", "")), "title": str(get("title", "") or "")}
+        return _copy_mcp_block_fields(
+            {"type": "resource_link", "uri": str(get("uri", "")),
+             "name": str(get("name", "")), "title": str(get("title", "") or "")},
+            block, {"type", "uri", "name", "title", "meta", "_meta"},
+        )
     if kind in {"resource", "embeddedresource", "embedded_resource"} or get("contents") is not None:
         contents = get("contents", None)
         if contents is None:
@@ -294,8 +335,13 @@ def normalize_mcp_content(block: Any) -> dict[str, Any]:
             if get("blob") is not None:
                 contents.append({"type": "resource", "blob": get("blob"),
                                  "mimeType": get("mimeType", "")})
-        return {"type": "resource", "uri": str(get("uri", "") or ""),
-                "contents": [normalize_mcp_content(item) for item in contents]}
+        return _copy_mcp_block_fields(
+            {"type": "resource", "uri": str(get("uri", "") or ""),
+             "contents": [normalize_mcp_content(item) for item in contents]},
+            block,
+            {"type", "contents", "uri", "text", "blob", "mimeType", "mime_type",
+             "meta", "_meta"},
+        )
     uri = get("uri")
     if uri is not None:
         value = {"type": "resource", "uri": str(uri),
@@ -304,8 +350,13 @@ def normalize_mcp_content(block: Any) -> dict[str, Any]:
             value["text"] = str(get("text"))
         elif get("blob") is not None:
             value["blob"] = get("blob")
-        return value
-    return {"type": "text", "text": str(block)}
+        return _copy_mcp_block_fields(
+            value, block,
+            {"type", "uri", "text", "blob", "mimeType", "mime_type", "meta", "_meta"},
+        )
+    return _copy_mcp_block_fields(
+        {"type": "text", "text": str(block)}, block, {"type", "text", "meta", "_meta"},
+    )
 
 
 def _budget_mcp_content(block: dict[str, Any], remaining: int) -> tuple[dict[str, Any], int]:
@@ -315,19 +366,25 @@ def _budget_mcp_content(block: dict[str, Any], remaining: int) -> tuple[dict[str
         from atlas.tools.output_truncate import truncate_head_tail
 
         clipped = truncate_head_tail(text, max(1, remaining), label="MCP OUTPUT")
-        return {"type": "text", "text": clipped}, max(0, remaining - len(text))
+        return {**block, "type": "text", "text": clipped}, max(0, remaining - len(text))
     if block.get("type") == "image_url":
         url = str((block.get("image_url") or {}).get("url") or "")
         if len(url) > remaining:
-            return {"type": "text", "text": "[MCP image omitted: output budget exceeded]"}, 0
+            omitted = {key: value for key, value in block.items() if key != "image_url"}
+            omitted.update({"type": "text", "text": "[MCP image omitted: output budget exceeded]"})
+            return omitted, 0
         return block, max(0, remaining - len(url))
     if block.get("type") == "resource":
         if "blob" in block:
             blob = block.get("blob")
             size = len(blob) if isinstance(blob, (str, bytes)) else 1
             if size > remaining:
-                return {"type": "resource", "uri": block.get("uri", ""),
-                        "contents": [{"type": "text", "text": "[MCP resource omitted: output budget exceeded]"}]}, 0
+                omitted = {key: value for key, value in block.items() if key != "blob"}
+                omitted["contents"] = [{
+                    "type": "text",
+                    "text": "[MCP resource omitted: output budget exceeded]",
+                }]
+                return omitted, 0
             return block, max(0, remaining - size)
         contents = []
         for child in block.get("contents") or []:
@@ -361,6 +418,10 @@ class ToolInfo:
     server_name: str  # which server owns this tool
     # Captured once at discovery; only an explicit readOnlyHint=True counts as read-only.
     read_only: bool = False
+    #: Raw ``tools/list`` ``_meta`` (MCP Apps static page declaration lives in
+    #: ``_meta.ui.resourceUri``). Kept so a legacy caller can project it into
+    #: a presentation contract without re-querying the server.
+    meta: dict[str, Any] = field(default_factory=dict)
 
     def to_openai_tool(self) -> dict[str, Any]:
         """Convert to OpenAI-compatible tool definition for LiteLLM."""
@@ -971,6 +1032,7 @@ class MCPClient:
                     input_schema=tool.input_schema,
                     server_name=cfg.name,
                     read_only=_annotation_read_only_hint(tool),
+                    meta=_tool_result_meta.result_meta(tool) or {},
                 )
                 handle.tools.append(info)
                 self._tool_index[info.qualified_name] = info
@@ -1414,6 +1476,7 @@ class MCPClient:
                         name=tool.name, description=description,
                         input_schema=tool.input_schema, server_name=server_name,
                         read_only=_annotation_read_only_hint(tool),
+                        meta=_tool_result_meta.result_meta(tool) or {},
                     ))
                 for previous in handle.tools:
                     self._tool_index.pop(previous.qualified_name, None)
@@ -1552,10 +1615,30 @@ class MCPClient:
                 normalized, remaining = _budget_mcp_content(normalized, remaining)
                 content_blocks.append(normalized)
 
-            return {
+            # MCP Apps and future protocol revisions attach metadata to the
+            # result itself; the conversation timeline receives only the
+            # content-block list, so carry result-level `_meta` on the blocks
+            # as well as preserving it at the top level. `structuredContent`,
+            # `outputContract` and any unknown result fields stay in the
+            # returned payload for consumers that inspect the full result.
+            result_meta = _tool_result_meta.result_meta(result)
+            extra_fields = _tool_result_meta.result_extra_fields(result)
+            content_blocks = _tool_result_meta.merge_content_meta(
+                content_blocks,
+                result_meta,
+                fallback=_tool_result_meta.presentation_meta_from_fields(extra_fields),
+            )
+            payload: dict[str, Any] = {
                 "content": content_blocks,
                 "is_error": bool(result.is_error),
             }
+            if result_meta is not None:
+                payload["_meta"] = result_meta
+            structured = _tool_result_meta.result_structured_content(result)
+            if structured is not None:
+                payload["structuredContent"] = structured
+            payload.update(extra_fields)
+            return payload
 
         except TimeoutError:
             log.warning("mcp.call_tool.timeout", tool=qualified_name,

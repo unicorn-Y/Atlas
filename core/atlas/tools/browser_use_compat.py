@@ -6,31 +6,53 @@ Source: zai-org/ZCode@aac4755666d09fdcd70272fcf063c077a639015f,
 This implements the documented operation names and safety behavior against
 Atlas's existing X2 browser session; no upstream source code is copied.
 
-Atlas has no ZCode IAB host registry. In particular, this module never treats
-the Atlas-controlled tab list as user tabs, never claims a desktop tab, and
-never reports browser-pane visibility, a delivered pane state, or WebM
-recording when the active runtime cannot provide it.
+This layer reuses Atlas's real surfaces where they exist: the embedded
+browser-panel tab registry for ``user.openTabs`` / ``user.claimTab`` /
+deliverables, the takeover settings for backend selection, and the
+agent-browser ``record`` command for WebM video. It never fabricates a pane,
+tab ownership, or video file when the active runtime cannot provide one.
 """
 from __future__ import annotations
 
 import asyncio
 import base64
+import binascii
 import json
 import logging
 import mimetypes
+import re
+import threading
 import time
 import uuid
 from pathlib import Path, PurePosixPath
 from typing import Any
+from urllib.parse import urlsplit
 
 log = logging.getLogger(__name__)
 
 _RUNTIME_ID = "atlas-x2"
 _WAIT_CAP_MS = 3000
 _SCREENSHOT_MAX_BYTES = 8 * 1024 * 1024
+_VIDEO_MAX_BYTES = 256 * 1024 * 1024
 _VIEWPORT_MIN = 320
 _VIEWPORT_MAX_WIDTH = 3840
 _VIEWPORT_MAX_HEIGHT = 2160
+
+# Active/finished WebM captures keyed by Atlas recording id. ``_VIDEO_BY_TASK``
+# is the one live capture per browser session (ZCode allows one recording per tab).
+_VIDEO_LOCK = threading.RLock()
+_VIDEO_RECORDINGS: dict[str, dict[str, Any]] = {}
+_VIDEO_BY_TASK: dict[str, str] = {}
+# Deliverables for tabs that live in the agent-browser session (no panel entry).
+_AGENT_DELIVERABLES: dict[str, dict[str, Any]] = {}
+
+# Turn-local browser markers: a final turn screenshot is appended only when a
+# browser tab was actually used during that turn. Markers are bounded, expire,
+# and are consumed exactly once so a retry cannot produce a duplicate capture.
+_TURN_LOCK = threading.RLock()
+_TURN_MARKERS: dict[str, float] = {}
+_MAX_TURN_MARKERS = 512
+_TURN_MARKER_TTL_SECONDS = 3600.0
 
 
 def _ok(data: Any = None, **fields: Any) -> dict[str, Any]:
@@ -138,12 +160,13 @@ def _descriptor(runtime: Any = None) -> dict[str, Any]:
     capabilities = {
         "runtime.list": item(True), "runtime.get": item(True),
         "runtime.default": item(True),
-        "runtime.select": item(False, "Atlas has no interchangeable browser-provider registry or persisted runtime setting."),
+        "runtime.select": item(True, "Selects one of Atlas's browser takeover backends and persists it in browser settings."),
         "tabs.list": conditional, "tabs.get": conditional, "tabs.new": conditional,
         "tabs.open": conditional,
-        "tabs.finalize": item(False, "Atlas has no pane handoff/deliverable registry; tabs remain open."),
-        "user.openTabs": item(False, "Atlas has no desktop IAB host registry to distinguish user tabs."),
-        "user.claimTab": item(False, "Atlas cannot claim a host-owned desktop tab or verify its UI scope."),
+        "user.openTab": item(True, "Opens an agent tab in the embedded browser panel with same-origin reuse."),
+        "tabs.finalize": item(True, "Marks kept tabs deliverable/handoff and releases claimed user tabs; tabs stay open."),
+        "user.openTabs": item(True, "Lists embedded browser-panel tabs that are open and unclaimed."),
+        "user.claimTab": item(True, "Claims an embedded browser-panel tab; browser actions then route to it."),
         "tab.goto": item(True), "tab.back": item(True), "tab.stop": item(True), "tab.forward": conditional,
         "tab.reload": conditional, "tab.close": conditional, "tab.url": conditional,
         "tab.title": conditional, "tab.snapshot": item(True), "tab.locator": conditional,
@@ -168,12 +191,14 @@ def _descriptor(runtime: Any = None) -> dict[str, Any]:
         "tab.viewportSize": item(True), "tab.setViewportSize": conditional,
         "tab.getJsDialog": item(dialog_available, "An active CDP supervisor is required."),
         "tab.respondJsDialog": item(dialog_available, "An active CDP supervisor is required."),
-        "tab.markDeliverable": item(False, "No Atlas browser pane/deliverable owner exists."),
+        "tab.markDeliverable": item(True, "Releases a claimed embedded tab back to its panel; the tab stays open."),
         "tab.markHandoff": item(True, "Routes through Atlas browser_handoff and its user-resolution channel."),
-        "recording.start": item(True, "Atlas records replayable browser steps, not video."),
-        "recording.status": item(True, "Atlas records replayable browser steps, not video."),
-        "recording.cancel": item(True, "Cancels Atlas step recording; no WebM is produced."),
-        "recording.video": item(False, "The Atlas X2 runtime records replayable steps and cannot capture WebM video."),
+        "turn.screenshot": item(True, "Captures one final screenshot of the active tab when the turn used the browser."),
+        "recording.start": item(conditional["supported"], "Starts replayable step capture and, with the agent-browser backend, a real WebM."),
+        "recording.status": item(True, "Reports step capture plus any active WebM artifact."),
+        "recording.cancel": item(True, "Stops step capture and discards the in-progress WebM."),
+        "recording.video": item(usable, "Returns the finalized WebM as a data URL and workspace artifact."),
+        "recording.list": item(True, "Lists browser videos on disk, filterable by session."),
         "network": item(False, "Atlas X2 exposes console evaluation but no request/response event collector."),
         "trace": item(False, "Atlas X2 has no Chromium trace recorder or retained trace artifact store."),
         "cpu": item(False, "Atlas X2 has no CDP CPU profiler or profile artifact store."),
@@ -187,8 +212,521 @@ def _descriptor(runtime: Any = None) -> dict[str, Any]:
         "type": "atlas-x2",
         "selected": True,
         "takeover_mode": settings.get("mode"),
+        "backends": _backend_descriptors(settings),
         "capabilities": capabilities,
     }
+
+
+# Frontend/API backend spellings -> Atlas browser.mode values accepted by
+# ``apply_browser_settings``. ``atlas-x2``/``hermes`` mean "the default".
+_BACKEND_MODES: dict[str, str] = {
+    "auto": "auto", "atlas-x2": "auto", "atlas-x2-hermes": "auto", "hermes": "auto",
+    "default": "auto",
+    "standalone": "standalone", "builtin": "standalone", "playwright": "standalone",
+    "local": "standalone",
+    "copied-profile": "copied-profile", "copied_profile": "copied-profile",
+    "real-profile": "copied-profile", "real_profile": "copied-profile",
+    "live_chrome": "live_chrome", "live-chrome": "live_chrome",
+    "cdp": "cdp", "extension": "extension", "http": "standalone",
+}
+
+
+def _backend_descriptors(settings: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    current = str((settings or {}).get("mode") or "standalone")
+    rows = [
+        ("atlas-x2", "auto", "Atlas X2 default (follows the configured takeover mode)"),
+        ("standalone", "standalone", "Atlas-managed Chromium"),
+        ("copied-profile", "copied-profile", "Copy of the user's Chrome/Edge profile"),
+        ("live_chrome", "live_chrome", "Attach to the user's running Chrome"),
+        ("cdp", "cdp", "Custom CDP endpoint"),
+        ("extension", "extension", "Atlas browser extension"),
+    ]
+    selected_alias = {"auto": "atlas-x2", "standalone": "standalone",
+                      "copied-profile": "copied-profile", "live_chrome": "live_chrome",
+                      "cdp": "cdp", "extension": "extension"}
+    selected = selected_alias.get(current, current)
+    return [
+        {"id": backend_id, "type": "atlas-browser-backend", "mode": mode,
+         "selected": backend_id == selected, "description": detail}
+        for backend_id, mode, detail in rows
+    ]
+
+
+def _recording_root() -> Path:
+    """Directory for real browser videos; overridable in tests."""
+    from atlas.engine.atlas_constants import get_atlas_home
+
+    return get_atlas_home() / "browser_recordings"
+
+
+def _session_slug(task_id: str) -> str:
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", str(task_id or "")).strip("-._")
+    return (slug or "default")[:48]
+
+
+def _video_metadata_path(path: Path) -> Path:
+    return path.with_suffix(".json")
+
+
+def _write_video_metadata(path: Path, entry: dict[str, Any]) -> None:
+    try:
+        _video_metadata_path(path).write_text(
+            json.dumps({key: entry.get(key) for key in (
+                "recording_id", "session_id", "task_id", "status", "started_at", "stopped_at",
+            )}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+
+
+def _video_public(entry: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not entry:
+        return None
+    path = Path(str(entry.get("path") or ""))
+    size = 0
+    try:
+        size = path.stat().st_size
+    except OSError:
+        size = 0
+    return {
+        "recording_id": entry.get("recording_id"),
+        "session_id": entry.get("session_id"),
+        "task_id": entry.get("task_id"),
+        "status": entry.get("status"),
+        "path": str(path) if path else "",
+        "size_bytes": size,
+        "started_at": entry.get("started_at"),
+        "stopped_at": entry.get("stopped_at"),
+        "mime_type": "video/webm",
+    }
+
+
+def _video_by_task(task_id: str) -> dict[str, Any] | None:
+    with _VIDEO_LOCK:
+        recording_id = _VIDEO_BY_TASK.get(task_id)
+        return _VIDEO_RECORDINGS.get(recording_id) if recording_id else None
+
+
+def _video_by_id(recording_id: str) -> dict[str, Any] | None:
+    with _VIDEO_LOCK:
+        return _VIDEO_RECORDINGS.get(str(recording_id or ""))
+
+
+async def _start_video_capture(rt: Any, task_id: str, recording_id: str) -> dict[str, Any]:
+    """Start agent-browser's real WebM recorder alongside step capture."""
+    existing = _video_by_task(task_id)
+    if existing and existing.get("status") == "recording":
+        return {**(_video_public(existing) or {}), "supported": True, "already_active": True}
+    try:
+        browser_tool, session_module, session_id = _backend_context(rt, task_id)
+    except _Unsupported as exc:
+        return {"supported": False, "reason": str(exc), "error": str(exc)}
+    except (
+        ImportError,
+        AttributeError,
+        OSError,
+        RuntimeError,
+        TypeError,
+        ValueError,
+        KeyError,
+    ) as exc:
+        return {"supported": False, "reason": f"Atlas X2 browser runtime is unavailable: {exc}",
+                "error": str(exc)}
+
+    root = _recording_root()
+    try:
+        root.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return {"supported": False, "reason": f"Could not create the recording directory: {exc}",
+                "error": str(exc)}
+    path = root / (
+        f"browser_use_{_session_slug(task_id)}_{time.strftime('%Y%m%d_%H%M%S')}_"
+        f"{uuid.uuid4().hex[:8]}.webm"
+    )
+    remote = None
+    try:
+        remote = session_module.sandbox_screenshot_path(path)
+    except (AttributeError, OSError, RuntimeError, TypeError, ValueError):
+        remote = None
+    result = await asyncio.to_thread(
+        _cli_call, browser_tool, session_module, session_id,
+        "record", ["start", str(remote or path)], action="start browser video recording",
+    )
+    if not result.get("success"):
+        return {"supported": True, "error": str(result.get("error") or "Browser video recording could not start")}
+
+    entry: dict[str, Any] = {
+        "recording_id": recording_id,
+        "session_id": session_id,
+        "task_id": task_id,
+        "status": "recording",
+        "path": str(path),
+        "remote_path": remote,
+        "started_at": time.time(),
+        "stopped_at": None,
+        "started_monotonic": time.monotonic(),
+    }
+    with _VIDEO_LOCK:
+        _VIDEO_RECORDINGS[recording_id] = entry
+        _VIDEO_BY_TASK[task_id] = recording_id
+    _write_video_metadata(path, entry)
+    return {**(_video_public(entry) or {}), "supported": True}
+
+
+async def _stop_video_capture(rt: Any, task_id: str, *, cancel: bool = False) -> dict[str, Any] | None:
+    """Stop the WebM recorder and keep (or delete) the artifact."""
+    entry = _video_by_task(task_id)
+    if entry is None:
+        return None
+    try:
+        browser_tool, session_module, session_id = _backend_context(rt, entry["task_id"])
+        result = await asyncio.to_thread(
+            _cli_call, browser_tool, session_module, session_id,
+            "record", ["stop"], action="cancel browser video recording" if cancel else "stop browser video recording",
+        )
+        error = None if result.get("success") else str(result.get("error") or "Browser video recorder did not stop")
+    except (*_optional_backend_errors(),) as exc:
+        error = str(exc)
+
+    path = Path(str(entry.get("path") or ""))
+    remote = entry.get("remote_path")
+    if not cancel and not path.is_file() and remote:
+        try:
+            browser_tool, session_module, session_id = _backend_context(rt, entry["task_id"])
+            await asyncio.to_thread(session_module.fetch_sandbox_file, str(remote), path,
+                                    max_bytes=_VIDEO_MAX_BYTES)
+        except (*_optional_backend_errors(),):
+            pass
+    if cancel:
+        try:
+            path.unlink(missing_ok=True)
+            _video_metadata_path(path).unlink(missing_ok=True)
+        except OSError:
+            pass
+        entry["status"] = "cancelled"
+    else:
+        entry["status"] = "available" if path.is_file() and path.stat().st_size > 0 else "missing"
+        if path.is_file() and path.stat().st_size > _VIDEO_MAX_BYTES:
+            entry["status"] = "too_large"
+        if error and entry["status"] != "available":
+            entry["error"] = error
+    entry["stopped_at"] = time.time()
+    entry["duration_ms"] = max(0, int((time.monotonic() - float(entry.get("started_monotonic") or 0)) * 1000))
+    with _VIDEO_LOCK:
+        _VIDEO_BY_TASK.pop(entry.get("task_id") or "", None)
+    if not cancel:
+        _write_video_metadata(path, entry)
+    return _video_public(entry)
+
+
+def list_video_recordings(task_id: str = "") -> list[dict[str, Any]]:
+    """List finalized WebM artifacts on disk, optionally filtered by session."""
+    directory = _recording_root()
+    try:
+        paths = sorted(directory.glob("*.webm"), key=lambda item: item.stat().st_mtime, reverse=True)
+    except OSError:
+        return []
+    rows: list[dict[str, Any]] = []
+    for path in paths[:500]:
+        meta: dict[str, Any] = {}
+        try:
+            parsed = json.loads(_video_metadata_path(path).read_text(encoding="utf-8"))
+            if isinstance(parsed, dict):
+                meta = parsed
+        except (OSError, ValueError, TypeError):
+            meta = {}
+        if task_id and meta.get("session_id") != task_id and meta.get("task_id") != task_id:
+            continue
+        try:
+            stat = path.stat()
+        except OSError:
+            continue
+        rows.append({
+            "recording_id": str(meta.get("recording_id") or path.stem),
+            "session_id": str(meta.get("session_id") or ""),
+            "task_id": str(meta.get("task_id") or ""),
+            "status": str(meta.get("status") or "available"),
+            "name": path.name,
+            "path": str(path),
+            "size_bytes": stat.st_size,
+            "modified_at": stat.st_mtime,
+            "mime_type": "video/webm",
+        })
+    return rows
+
+
+async def _video_payload(entry: dict[str, Any] | None) -> dict[str, Any]:
+    """Return one finalized WebM plus a workspace artifact when a root is active."""
+    if not entry:
+        return _error("No browser video recording matches this session.", "recording_not_found")
+    path = Path(str(entry.get("path") or ""))
+    if not path.is_file():
+        return _error("The browser video recording file is missing.", "recording_not_found",
+                      path=str(path))
+    size = path.stat().st_size
+    if size <= 0:
+        return _error("The browser video recording is empty.", "capability_unavailable")
+    if size > _VIDEO_MAX_BYTES:
+        return _error(f"Browser video is larger than {_VIDEO_MAX_BYTES} bytes.", "output_too_large",
+                      path=str(path), size_bytes=size)
+    video_bytes = await asyncio.to_thread(path.read_bytes)
+    payload = base64.b64encode(video_bytes).decode("ascii")
+    response: dict[str, Any] = {
+        "recording_id": entry.get("recording_id"),
+        "session_id": entry.get("session_id"),
+        "task_id": entry.get("task_id"),
+        "mime_type": "video/webm",
+        "data_url": f"data:video/webm;base64,{payload}",
+        "path": str(path),
+        "size_bytes": size,
+        "duration_ms": entry.get("duration_ms"),
+    }
+    try:
+        workspace = str(getattr(_ctx(), "metadata", {}).get("workspace") or "").strip()
+    except (AttributeError, RuntimeError, TypeError, ValueError):
+        workspace = ""
+    if workspace:
+        relative = f"artifacts/browser/{uuid.uuid4().hex}.webm"
+        if workspace.startswith("ssh://"):
+            from atlas.ssh import ssh_workspaces
+
+            host, remote_root = ssh_workspaces.parse_workspace(workspace)
+            remote_path = ssh_workspaces._remote_path(remote_root, relative)
+            connection = await ssh_workspaces._connect(host)
+            async with connection.client.start_sftp_client() as sftp:
+                await sftp.makedirs(str(PurePosixPath(remote_path).parent), exist_ok=True)
+                async with sftp.open(remote_path, "wb") as stream:
+                    await stream.write(video_bytes)
+        else:
+            import atlas.server
+
+            _, artifact_path = atlas.server._workspace_path(workspace, relative)
+            await asyncio.to_thread(artifact_path.parent.mkdir, parents=True, exist_ok=True)
+            await asyncio.to_thread(artifact_path.write_bytes, video_bytes)
+        response.update({"workspace": workspace, "artifact_path": relative})
+        try:
+            ctx = _ctx()
+            await ctx.emit_event("browser.artifact", {
+                "workspace": workspace,
+                "artifact_path": relative,
+                "mime_type": "video/webm",
+                "size_bytes": size,
+                "run_id": ctx.run_id,
+                "session_id": ctx.session_id,
+            })
+        except (AttributeError, RuntimeError, TypeError, ValueError):
+            pass
+    return _ok(response)
+
+
+async def _controlled_tabs(rt: Any, task_id: str) -> list[dict[str, Any]] | None:
+    """Controlled agent-browser tabs, or None when that backend is unavailable."""
+    try:
+        browser_tool, session_module, session_id = _backend_context(rt, task_id)
+    except _Unsupported:
+        return None
+    except (*_optional_backend_errors(),):
+        return None
+    try:
+        result = await asyncio.to_thread(
+            _cli_call, browser_tool, session_module, session_id, "tab", ["list"], read=True,
+        )
+    except (*_optional_backend_errors(),):
+        return None
+    return _tab_items(result) if result.get("success") else None
+
+
+def _user_tab(tab_id: str) -> dict[str, Any] | None:
+    try:
+        from atlas.api import browser_router
+
+        return next((tab for tab in browser_router.list_user_tabs()
+                     if str(tab.get("tab_id") or "") == tab_id), None)
+    except (ImportError, AttributeError, RuntimeError, OSError, TypeError, ValueError):
+        return None
+
+
+def _normalize_panel_url(url: Any) -> str | None:
+    if not isinstance(url, str) or not url or len(url) > 8192:
+        return None
+    try:
+        parts = urlsplit(url.strip())
+    except ValueError:
+        return None
+    if parts.scheme not in {"http", "https"} or not parts.hostname:
+        return None
+    if parts.username or parts.password:
+        return None
+    return url.strip()
+
+
+def _wants_user_panel(args: dict[str, Any]) -> bool:
+    """Explicit opt-in for the embedded browser panel (production agent path)."""
+    for key in ("panel_id", "user_panel_id"):
+        if str(args.get(key) or "").strip():
+            return True
+    for key in ("open_in_panel", "user_panel", "embedded", "panel", "panel_tab"):
+        if args.get(key) is True:
+            return True
+    return str(args.get("target") or args.get("pane") or "").lower() in {
+        "user", "panel", "embedded", "browser-panel",
+    }
+
+
+async def _open_user_panel_tab(url: str, args: dict[str, Any]) -> dict[str, Any]:
+    """Open an agent tab through the embedded browser panel.
+
+    This is the engine-side caller for ``POST /api/browser/user-tabs/open``:
+    both paths share :func:`atlas.api.browser_router.run_agent_open_command`,
+    so the panel creates the tab through the main-process host with
+    ``source: "agent"`` and the host's same-origin reuse applies.  When no
+    panel is mounted the call fails explicitly instead of fabricating a tab.
+    """
+    try:
+        from atlas.api import browser_router
+    except (ImportError, AttributeError) as exc:
+        return _error(f"Atlas user-tab registry is unavailable: {exc}", "backend_unavailable")
+    panel_id = str(args.get("panel_id") or args.get("user_panel_id") or "").strip() or None
+    timeout = args.get("timeout_seconds", 25.0)
+    try:
+        timeout_value = float(timeout)
+    except (TypeError, ValueError):
+        timeout_value = 25.0
+    result = await asyncio.to_thread(
+        browser_router.run_agent_open_command,
+        url,
+        panel_id=panel_id,
+        timeout=max(0.1, min(timeout_value, 30.0)),
+    )
+    if not result.get("success"):
+        payload = result.get("result") if isinstance(result.get("result"), dict) else {}
+        message = str(result.get("error") or payload.get("error") or "The browser panel could not open the tab")
+        code = "panel_unavailable" if "No browser panel" in message else "browser_panel_error"
+        return _error(message, code, panel_id=panel_id)
+    payload = result.get("result") if isinstance(result.get("result"), dict) else {}
+    return _ok({
+        **payload,
+        "opened": True,
+        "pane_owner": "browser-panel",
+        "panel_id": panel_id or payload.get("panel_id"),
+        "user_panel": True,
+    })
+
+
+def _keep_entries(args: dict[str, Any]) -> list[tuple[str, str]]:
+    raw = args.get("keep")
+    if isinstance(raw, dict):
+        raw = [raw]
+    if raw is None:
+        raw = args.get("tab_ids") or args.get("tabs") or []
+    if isinstance(raw, str):
+        raw = [raw]
+    if not isinstance(raw, list):
+        raise ValueError("keep must be a list of tab ids or {tab_id, status} objects")
+    entries: list[tuple[str, str]] = []
+    for item in raw[:64]:
+        if isinstance(item, str):
+            tab_id, status = item, "deliverable"
+        elif isinstance(item, dict):
+            tab_id = str(item.get("tab_id") or item.get("id") or "").strip()
+            status = str(item.get("status") or "deliverable").lower()
+        else:
+            raise ValueError("each keep entry must be a tab id or an object")
+        if not tab_id:
+            raise ValueError("each keep entry requires tab_id")
+        if status not in {"deliverable", "handoff", "active"}:
+            raise ValueError("keep status must be deliverable, handoff, or active")
+        entries.append((tab_id, status))
+    return entries
+
+
+async def _finalize_tabs(rt: Any, task_id: str, args: dict[str, Any]) -> dict[str, Any]:
+    """ZCode ``tabs.finalize``: mark kept tabs deliverable/handoff, never close them."""
+    try:
+        entries = _keep_entries(args)
+    except ValueError as exc:
+        return _error(str(exc), "invalid_arguments")
+    if not entries:
+        return _ok({"finalized": [], "deliverables": _agent_deliverables()})
+    controlled = await _controlled_tabs(rt, task_id)
+    controlled_ids = {
+        str(tab.get("id") or tab.get("targetId") or tab.get("target_id") or "")
+        for tab in (controlled or [])
+    }
+    finalized: list[dict[str, Any]] = []
+    unknown: list[str] = []
+    for tab_id, status in entries:
+        user_tab = _user_tab(tab_id)
+        if user_tab is not None:
+            try:
+                from atlas.api import browser_router
+
+                if status == "handoff":
+                    browser_router.mark_user_tab_handoff(tab_id)
+                elif status == "deliverable":
+                    browser_router.mark_user_tab_deliverable(
+                        tab_id, note=str(args.get("note") or ""),
+                    )
+                else:
+                    browser_router.release_user_tab(tab_id, reason="Agent finalized browser tab")
+            except (ValueError, ImportError, AttributeError, RuntimeError, OSError) as exc:
+                return _error(f"Could not finalize user tab {tab_id!r}: {exc}", "tab_not_found")
+            finalized.append({"tab_id": tab_id, "status": status, "pane_owner": "browser-panel"})
+            continue
+        if controlled_ids and tab_id not in controlled_ids:
+            unknown.append(tab_id)
+            continue
+        if controlled is None:
+            unknown.append(tab_id)
+            continue
+        if status == "deliverable":
+            _AGENT_DELIVERABLES[tab_id] = {
+                "tab_id": tab_id, "status": "deliverable",
+                "note": str(args.get("note") or "")[:500], "delivered_at": time.time(),
+            }
+        finalized.append({"tab_id": tab_id, "status": status, "pane_owner": "agent-session"})
+    if unknown:
+        return _error(f"cannot finalize unknown tab(s): {', '.join(unknown)}",
+                      "tab_not_found", unknown=unknown, finalized=finalized)
+    return _ok({"finalized": finalized, "deliverables": _agent_deliverables()})
+
+
+async def _mark_tab_deliverable(rt: Any, task_id: str, tab_id: str,
+                                *, note: str = "") -> dict[str, Any]:
+    user_tab = _user_tab(tab_id)
+    if user_tab is not None:
+        try:
+            from atlas.api import browser_router
+
+            tab = browser_router.mark_user_tab_deliverable(tab_id, note=note)
+        except (ValueError, ImportError, AttributeError, RuntimeError, OSError) as exc:
+            return _error(f"Could not mark user tab {tab_id!r} deliverable: {exc}", "tab_not_found")
+        return _ok({"tab": tab, "tab_id": tab_id, "lifecycle": "deliverable",
+                    "pane_owner": "browser-panel"})
+    controlled = await _controlled_tabs(rt, task_id)
+    controlled_ids = {
+        str(tab.get("id") or tab.get("targetId") or tab.get("target_id") or "")
+        for tab in (controlled or [])
+    }
+    if controlled is None or tab_id not in controlled_ids:
+        return _error(f"Controlled or user tab {tab_id!r} was not found.", "tab_not_found")
+    _AGENT_DELIVERABLES[tab_id] = {
+        "tab_id": tab_id, "status": "deliverable", "note": note[:500],
+        "delivered_at": time.time(),
+    }
+    return _ok({"tab_id": tab_id, "lifecycle": "deliverable", "pane_owner": "agent-session"})
+
+
+def _agent_deliverables() -> list[dict[str, Any]]:
+    try:
+        from atlas.api import browser_router
+
+        rows = browser_router.list_deliverables()
+    except (ImportError, AttributeError, RuntimeError, OSError, TypeError, ValueError):
+        rows = []
+    rows.extend(dict(item) for item in _AGENT_DELIVERABLES.values())
+    return rows
 
 
 def _backend_context(runtime: Any, task_id: str):
@@ -382,6 +920,200 @@ async def _screenshot(browser_tool: Any, session_module: Any, session_id: str,
         return _error(f"Browser screenshot unavailable: {exc}", "capability_unavailable")
 
 
+# ---------------------------------------------------------------------------
+# Turn-final browser screenshot (ZCode browser-turn-screenshot parity)
+# ---------------------------------------------------------------------------
+def _turn_key(task_id: str = "", run_id: str = "", turn_id: str = "") -> str:
+    """One stable marker key; the most specific non-empty identity wins."""
+    for value in (turn_id, run_id, task_id):
+        key = str(value or "").strip()
+        if key:
+            return key[:200]
+    try:
+        ctx = _ctx()
+    except (ImportError, AttributeError, RuntimeError, TypeError, ValueError):
+        ctx = None
+    for value in (
+        getattr(ctx, "run_id", ""),
+        getattr(ctx, "session_id", ""),
+        getattr(ctx, "task_id", ""),
+    ):
+        key = str(value or "").strip()
+        if key:
+            return key[:200]
+    return ""
+
+
+def mark_browser_turn_activity(task_id: str = "", run_id: str = "", turn_id: str = "") -> bool:
+    """Mark that a browser tab was used in the current turn.
+
+    Called for every page-touching Browser Use operation.  Returns False when
+    the caller has no turn/session identity (nothing can be keyed safely).
+    """
+    key = _turn_key(task_id, run_id, turn_id)
+    if not key:
+        return False
+    now = time.time()
+    with _TURN_LOCK:
+        _TURN_MARKERS[key] = now
+        if len(_TURN_MARKERS) > _MAX_TURN_MARKERS:
+            for stale, created in sorted(_TURN_MARKERS.items(), key=lambda item: item[1]):
+                if len(_TURN_MARKERS) <= _MAX_TURN_MARKERS:
+                    break
+                if now - created > _TURN_MARKER_TTL_SECONDS or len(_TURN_MARKERS) > _MAX_TURN_MARKERS:
+                    _TURN_MARKERS.pop(stale, None)
+    return True
+
+
+def consume_browser_turn_marker(
+    task_id: str = "", run_id: str = "", turn_id: str = "",
+) -> bool:
+    """Consume the current turn's browser marker (True once per used turn)."""
+    key = _turn_key(task_id, run_id, turn_id)
+    if not key:
+        return False
+    with _TURN_LOCK:
+        created = _TURN_MARKERS.pop(key, None)
+    return created is not None and (time.time() - created) <= _TURN_MARKER_TTL_SECONDS
+
+
+def reset_browser_turn_markers() -> None:
+    with _TURN_LOCK:
+        _TURN_MARKERS.clear()
+
+
+def _image_dimensions(raw: bytes) -> tuple[int, int] | None:
+    """Read PNG/JPEG dimensions without decoding the whole image."""
+    if len(raw) >= 24 and raw.startswith(b"\x89PNG\r\n\x1a\n"):
+        width = int.from_bytes(raw[16:20], "big")
+        height = int.from_bytes(raw[20:24], "big")
+        return (width, height) if width > 0 and height > 0 else None
+    if len(raw) >= 4 and raw[:2] == b"\xff\xd8":
+        index = 2
+        while index + 9 < len(raw):
+            if raw[index] != 0xFF:
+                index += 1
+                continue
+            marker = raw[index + 1]
+            if marker in {0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF}:
+                height = int.from_bytes(raw[index + 5:index + 7], "big")
+                width = int.from_bytes(raw[index + 7:index + 9], "big")
+                return (width, height) if width > 0 and height > 0 else None
+            segment = int.from_bytes(raw[index + 2:index + 4], "big")
+            if segment < 2:
+                return None
+            index += 2 + segment
+    return None
+
+
+def downscale_png_bytes(source: bytes, *, max_bytes: int, max_width: int) -> bytes | None:
+    """Best-effort PNG downscale for the image budget; None when unavailable.
+
+    Uses Pillow when installed (the desktop runtime bundles it).  Never raises:
+    a missing codec or a corrupt image simply means "keep the original", which
+    the caller decides on.
+    """
+    try:
+        from io import BytesIO
+
+        from PIL import Image
+    except ImportError:
+        return None
+    try:
+        with Image.open(BytesIO(source)) as image:
+            width, height = image.size
+            scale = 1.0
+            if max_width > 0 and width > max_width:
+                scale = max_width / float(width)
+            if max_bytes > 0 and len(source) > max_bytes:
+                # Iterate a couple of times; PNG size scales roughly with pixels.
+                for _ in range(4):
+                    proposed = max(0.2, scale * 0.75)
+                    candidate = image.convert("RGB").resize(
+                        (max(1, int(width * proposed)), max(1, int(height * proposed))),
+                        Image.LANCZOS,
+                    )
+                    buffer = BytesIO()
+                    candidate.save(buffer, format="PNG", optimize=True)
+                    payload = buffer.getvalue()
+                    if len(payload) <= max_bytes:
+                        return payload
+                    scale = proposed
+                return None
+            if scale < 1.0:
+                candidate = image.convert("RGB").resize(
+                    (max(1, int(width * scale)), max(1, int(height * scale))),
+                    Image.LANCZOS,
+                )
+                buffer = BytesIO()
+                candidate.save(buffer, format="PNG", optimize=True)
+                return buffer.getvalue()
+            return source
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+async def capture_browser_turn_screenshot(
+    *,
+    task_id: str = "",
+    run_id: str = "",
+    turn_id: str = "",
+    max_bytes: int = 1_500_000,
+    max_width: int = 1600,
+    runtime: Any = None,
+) -> dict[str, Any]:
+    """Append one final screenshot when the turn actually used a browser tab.
+
+    Returns ``skipped=True`` for turns without browser activity, an inactive
+    agent-browser backend, or a screenshot failure -- turn completion must never
+    be blocked by this best-effort capture.  Real captures return the normal
+    screenshot payload plus a bounded ``display`` fact for the turn tail.
+    """
+    if not consume_browser_turn_marker(task_id=task_id, run_id=run_id, turn_id=turn_id):
+        return _ok({"skipped": True, "reason": "No browser tab was used in this turn."})
+    try:
+        rt = _runtime(runtime)
+        browser_tool, session_module, session_id = _backend_context(rt, task_id)
+    except _Unsupported as exc:
+        return _ok({"skipped": True, "reason": str(exc), "code": "capability_unsupported"})
+    except (*_optional_backend_errors(),) as exc:
+        return _ok({"skipped": True, "reason": f"Browser backend is unavailable: {exc}",
+                    "code": "backend_unavailable"})
+    captured = await _screenshot(browser_tool, session_module, session_id, {"full": False})
+    if not captured.get("success"):
+        return _ok({"skipped": True, "reason": str(captured.get("error") or "Screenshot failed"),
+                    "code": str(captured.get("code") or "capability_unavailable")})
+    data_url = str(captured.get("data_url") or "")
+    encoded = data_url.split(",", 1)[1] if "," in data_url else ""
+    payload = b""
+    if encoded:
+        try:
+            payload = base64.b64decode(encoded)
+        except (binascii.Error, ValueError):
+            payload = b""
+    budgeted = None
+    if payload:
+        dimensions = _image_dimensions(payload) or (0, 0)
+        if len(payload) > max_bytes or (max_width > 0 and dimensions[0] > max_width):
+            budgeted = await asyncio.to_thread(
+                downscale_png_bytes, payload, max_bytes=max_bytes, max_width=max_width,
+            )
+    if budgeted:
+        payload = budgeted
+        data_url = "data:image/png;base64," + base64.b64encode(payload).decode("ascii")
+    display = {
+        "kind": "browser-turn-screenshot",
+        "title": "浏览器最终截图",
+        "mime_type": "image/png",
+        "size_bytes": len(payload),
+        "downscaled": bool(budgeted),
+    }
+    result = {key: value for key, value in captured.items() if key != "success"}
+    result.update({"data_url": data_url or captured.get("data_url", ""), "display": display,
+                   "kind": "browser-turn-screenshot"})
+    return _ok(result)
+
+
 async def _browser_use_call_impl(
     operation: str,
     arguments: dict[str, Any] | None = None,
@@ -433,20 +1165,75 @@ async def _browser_use_call_impl(
     ctx = _ctx()
     task_id = str(args.pop("task_id", None) or ctx.session_id or "default")
 
+    # Production agent -> embedded browser panel path.  `tabs.open` keeps its
+    # controlled-session default; an explicit panel target (or the dedicated
+    # `user.openTab` operation) routes through the same command the REST
+    # `/api/browser/user-tabs/open` endpoint uses.
+    user_panel_open = op in {
+        "user.opentab", "user.open_tab", "user.open-tab", "user.open",
+        "panel.open", "browser.panel.open",
+    } or (op == "tabs.open" and _wants_user_panel(args))
+    if user_panel_open:
+        url = str(args.get("url") or "").strip()
+        normalized = _normalize_panel_url(url)
+        if normalized is None:
+            return _error("tabs.open requires a bounded credential-free HTTP(S) url", "invalid_arguments")
+        return await _open_user_panel_tab(normalized, args)
+
+    if op in {"turn.screenshot", "turnscreenshot", "turn.finalscreenshot", "browser.turnscreenshot"}:
+        return await capture_browser_turn_screenshot(
+            task_id=task_id,
+            run_id=str(args.get("run_id") or getattr(ctx, "run_id", "") or ""),
+            turn_id=str(args.get("turn_id") or ""),
+            max_bytes=int(args.get("max_bytes") or 1_500_000),
+            max_width=int(args.get("max_width") or 1600),
+            runtime=rt,
+        )
+    # Remember that this turn touched a tab so the runtime can append one final
+    # screenshot when the turn completes. Pure registry/capability ops do not
+    # count as browser usage.
+    if op.startswith(("tab.", "tabs.", "mouse.", "keyboard.", "scroll.", "page.", "drag.")) \
+            or op in {"runtime.select"}:
+        mark_browser_turn_activity(
+            task_id=task_id,
+            run_id=str(getattr(ctx, "run_id", "") or ""),
+            turn_id=str(args.get("turn_id") or ""),
+        )
+
     if op in {"runtime.list", "browsers.list"}:
-        return _ok({"runtimes": [_descriptor(rt)]})
+        descriptor = _descriptor(rt)
+        return _ok({"runtimes": [descriptor], "backends": descriptor["backends"]})
     if op in {"runtime.get", "runtime.default", "runtime.getforurl", "browsers.get", "browsers.getdefault",
               "browsers.getforurl"}:
-        requested = str(args.get("id") or args.get("type") or _RUNTIME_ID)
-        if requested not in {_RUNTIME_ID, "default", "atlas-x2-hermes", "hermes"}:
+        requested = str(args.get("id") or args.get("type") or args.get("backend") or _RUNTIME_ID).strip().lower()
+        if requested not in _BACKEND_MODES:
             return _error(f"Browser runtime {requested!r} is not advertised by Atlas.", "runtime_unavailable")
-        return _ok(_descriptor(rt))
+        descriptor = _descriptor(rt)
+        selected = next((item for item in descriptor["backends"] if item["id"] == requested), None)
+        return _ok({**descriptor, "requested": requested,
+                    "selected": bool(selected and selected["selected"]),
+                    "backend": selected or {"id": requested, "mode": _BACKEND_MODES[requested]}})
     if op in {"runtime.select", "browsers.select"}:
-        requested = str(args.get("id") or args.get("type") or _RUNTIME_ID)
-        if requested not in {_RUNTIME_ID, "default", "atlas-x2-hermes", "hermes"}:
-            return _error(f"Browser runtime {requested!r} is not advertised by Atlas.", "runtime_unavailable")
-        return _error("Atlas has one active X2 runtime and does not persist or switch browser providers.",
-                      "capability_unsupported", selected=_RUNTIME_ID, persistent_selection=False)
+        requested = str(args.get("id") or args.get("type") or args.get("backend") or "").strip().lower()
+        if requested not in _BACKEND_MODES:
+            return _error(f"Browser runtime {requested!r} is not advertised by Atlas.", "runtime_unavailable",
+                          available=[row["id"] for row in _backend_descriptors()])
+        mode = _BACKEND_MODES[requested]
+        try:
+            from atlas.tools.x2.browser import apply_browser_settings
+
+            settings = await asyncio.to_thread(
+                apply_browser_settings, mode=mode,
+                cdp_url=str(args.get("cdp_url") or args.get("cdpUrl") or ""),
+            )
+        except (*_optional_backend_errors(),) as exc:
+            return _error(f"Could not select browser backend {requested!r}: {exc}", "invalid_arguments")
+        return _ok({
+            "selected": requested,
+            "mode": settings.get("mode"),
+            "descriptor": _descriptor(rt),
+            "persistent_selection": True,
+        })
     if op in {"capability.get", "capabilities.get"}:
         capability = str(args.get("name") or args.get("capability") or "")
         matrix = _descriptor(rt)["capabilities"]
@@ -465,23 +1252,54 @@ async def _browser_use_call_impl(
         return _error(detail or "Atlas does not expose this browser capability control.",
                       "capability_unsupported", name=name, supported=False)
     if op in {"user.opentabs", "user.open_tabs", "user.open-tabs", "opentabs"}:
-        return _error("Atlas has no desktop IAB host registry; controlled X2 tabs cannot be reported as user tabs.",
-                      "capability_unsupported", user_tabs=[])
+        try:
+            from atlas.api import browser_router
+
+            tabs = [
+                {
+                    "tab_id": tab.get("tab_id"),
+                    "id": tab.get("tab_id"),
+                    "url": tab.get("url"),
+                    "title": tab.get("title"),
+                    "claimable": not bool(tab.get("agent_claimed")),
+                    "agent_claimed": bool(tab.get("agent_claimed")),
+                }
+                for tab in browser_router.list_user_tabs()
+                if str(tab.get("url") or "").strip()
+            ]
+        except (ImportError, AttributeError, RuntimeError, OSError, TypeError, ValueError) as exc:
+            return _error(f"Atlas user-tab registry is unavailable: {exc}", "backend_unavailable")
+        return _ok({"tabs": tabs, "user_tabs": tabs})
     if op in {"user.claimtab", "user.claim_tab", "user.claim-tab", "claimtab"}:
-        return _error("Atlas cannot claim a host-owned desktop tab or verify its UI scope.",
-                      "capability_unsupported")
+        requested = str(args.get("tab_id") or args.get("id") or "").strip()
+        if not requested:
+            return _error("user.claimTab requires tab_id", "invalid_arguments")
+        try:
+            from atlas.api import browser_router
+
+            tab = browser_router.claim_user_tab(requested)
+        except ValueError as exc:
+            message = str(exc)
+            code = "tab_already_claimed" if "already claimed" in message else "tab_not_found"
+            return _error(message, code, tab_id=requested)
+        except (ImportError, AttributeError, RuntimeError, OSError, TypeError) as exc:
+            return _error(f"Atlas user-tab registry is unavailable: {exc}", "backend_unavailable")
+        return _ok({"tab": tab, "claimed": True})
     if op in {"tabs.finalize", "tabs.finalise"}:
-        return _error("Atlas has no browser-pane handoff/deliverable registry; no tab was closed.",
-                      "capability_unsupported")
+        return await _finalize_tabs(rt, task_id, args)
     if op in {"tab.markdeliverable", "tab.mark_deliverable", "markdeliverable"}:
-        return _error("Atlas has no browser-pane deliverable owner.", "capability_unsupported")
+        requested = str(args.get("tab_id") or args.get("id") or "").strip()
+        if not requested:
+            return _error("tab.markDeliverable requires tab_id", "invalid_arguments")
+        return await _mark_tab_deliverable(rt, task_id, requested, note=str(args.get("note") or ""))
 
     # Atlas's existing X2 surface owns operations which already have safety,
     # receipt, recording, and panel-sync behavior.
     if op in {"tab.goto", "tab.back", "tab.stop", "tab.snapshot", "tab.evaluate", "tab.markhandoff",
               "tab.mark_handoff", "tab.cua.keypress", "tab.dom_cua.click",
-              "tab.dom_cua.keypress", "tab.dom_cua.type", "recording.start",
-              "recording.status", "recording.cancel"}:
+              "tab.dom_cua.keypress", "tab.dom_cua.type",
+              "recording.start", "recording.status", "recording.cancel", "recording.stop",
+              "recording.video", "recording.list", "recordings.list"}:
         tab_id = str(args.get("tab_id") or args.get("id") or "")
         if tab_id:
             focused = await _focus_tab(rt, task_id, tab_id)
@@ -532,26 +1350,77 @@ async def _browser_use_call_impl(
             })
         if op == "recording.start":
             doc = rt.start_recording()
+            video: dict[str, Any]
+            if args.get("video") is False or args.get("steps_only") is True:
+                video = {"supported": False, "reason": "video capture was disabled for this recording"}
+            else:
+                video = await _start_video_capture(rt, task_id, str(doc.get("recording_id") or ""))
             return _ok({"recording_id": doc.get("recording_id"), "status": doc.get("status"),
-                        "step_count": len(doc.get("steps") or []), "format": "atlas-steps"})
+                        "step_count": len(doc.get("steps") or []), "format": "atlas-steps",
+                        "video": video,
+                        "video_supported": bool(video.get("supported"))})
         if op == "recording.status":
             recorder = getattr(rt, "recorder", None)
             doc = recorder.doc if recorder is not None else None
+            requested_id = str(args.get("recording_id") or "")
+            video_entry = (_video_by_id(requested_id) if requested_id else None) or _video_by_task(task_id)
+            video = _video_public(video_entry)
             return _ok({"active": bool(recorder and recorder.active),
                         "recording": ({"recording_id": doc.get("recording_id"),
                                        "status": doc.get("status"),
                                        "step_count": len(doc.get("steps") or [])}
                                       if doc else None),
                         "format": "atlas-steps",
-                        "video_supported": False,
-                        "reason": "Atlas recording stores replayable steps; it does not capture WebM video."})
+                        "video": video,
+                        "video_supported": bool(video and video.get("status") != "unsupported"),
+                        **({} if video else {"reason": "No WebM capture is active for this session."})})
+        if op == "recording.stop":
+            video = await _stop_video_capture(rt, task_id, cancel=False)
+            doc = rt.stop_recording()
+            if doc is None and video is None:
+                return _error("There is no active Atlas browser recording.", "recording_not_active")
+            if doc is not None:
+                doc["status"] = "stopped"
+                try:
+                    rt.recordings.save(doc)
+                except (AttributeError, TypeError, ValueError):
+                    pass
+            return _ok({"recording_id": (doc or {}).get("recording_id"),
+                        "status": "stopped",
+                        "step_count": len((doc or {}).get("steps") or []),
+                        "format": "atlas-steps", "video": video})
+        if op == "recording.video":
+            requested_id = str(args.get("recording_id") or "")
+            entry = (_video_by_id(requested_id) if requested_id else None) or _video_by_task(task_id)
+            if entry is not None and entry.get("status") == "recording":
+                await _stop_video_capture(rt, str(entry.get("task_id") or task_id), cancel=False)
+                entry = _video_by_id(str(entry.get("recording_id") or "")) or entry
+                doc = rt.stop_recording()
+                if doc is not None:
+                    doc["status"] = "stopped"
+                    try:
+                        rt.recordings.save(doc)
+                    except (AttributeError, TypeError, ValueError):
+                        pass
+            return await _video_payload(entry)
+        if op in {"recording.list", "recordings.list"}:
+            session = str(args.get("session_id") or args.get("task_id") or "")
+            return _ok({"recordings": list_video_recordings(session), "session_id": session})
+        # recording.cancel: discard the in-progress video and step recording.
+        video = await _stop_video_capture(rt, task_id, cancel=True)
         doc = rt.stop_recording()
-        if doc is None:
+        if doc is None and video is None:
             return _error("There is no active Atlas browser recording.", "recording_not_active")
-        doc["status"] = "cancelled"
-        rt.recordings.save(doc)
-        return _ok({"recording_id": doc.get("recording_id"), "status": "cancelled",
-                    "step_count": len(doc.get("steps") or []), "format": "atlas-steps"})
+        if doc is not None:
+            doc["status"] = "cancelled"
+            try:
+                rt.recordings.save(doc)
+            except (AttributeError, TypeError, ValueError):
+                pass
+        return _ok({"recording_id": (doc or {}).get("recording_id"),
+                    "status": "cancelled",
+                    "step_count": len((doc or {}).get("steps") or []),
+                    "format": "atlas-steps", "video": video})
 
     if op in {"tabs.list", "tabs.get", "tabs.new", "tabs.open", "tab.url", "tab.title",
               "tab.forward", "tab.reload", "tab.close", "tab.locator", "tab.frames", "tab.frame",

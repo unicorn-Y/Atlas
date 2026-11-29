@@ -306,3 +306,22 @@ def test_script_grant_is_profile_scoped_and_expires(tmp_path: Path) -> None:
         await runtime.close_install_operations()
 
     asyncio.run(scenario())
+
+
+def test_remove_marketplace_keeps_other_sources(tmp_path: Path) -> None:
+    first = _marketplace(tmp_path)
+    second = tmp_path / "market-two"
+    second.mkdir(parents=True)
+    (second / "marketplace.json").write_text(json.dumps({
+        "name": "second-market", "plugins": [],
+    }), encoding="utf-8")
+    runtime = PluginRuntime([tmp_path / "installed"], tmp_path / "state.json")
+    runtime.add_marketplace(first, name="first-market")
+    runtime.add_marketplace(second, name="second-market")
+
+    result = runtime.remove_marketplace("first-market")
+    assert result == {"name": "first-market", "removed": True, "uninstalled": []}
+    assert [item["name"] for item in runtime.list_marketplaces()] == ["second-market"]
+
+    with pytest.raises(KeyError):
+        runtime.remove_marketplace("missing")

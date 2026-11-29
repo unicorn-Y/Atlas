@@ -118,6 +118,11 @@ class AppServices:
     # constructed so every AppServices — including test harnesses that build a bare
     # container — gets one, and two features describing the same session share it.
     session_projections: Any = field(default_factory=SessionProjections)
+    # Backend-authoritative conversation snapshot (messages, queue, interactions,
+    # command results) with per-conversation revisions. Default-constructed for
+    # the same reason as ``session_projections``: every container gets a real
+    # projector without a process-wide singleton hidden in a router.
+    product_projection: Any = field(default_factory=lambda: _default_product_projection())
     # Ordered, disposable content transforms applied to a tool result just before
     # the model sees it. Default-constructed for the same reason as
     # ``session_projections``: a bare container must still give registrants a real
@@ -200,3 +205,10 @@ class AppServices:
         return [
             name for name in type(self).__slots__ if getattr(self, name, None) is None
         ]
+
+
+def _default_product_projection():
+    """Lazy factory avoids an import cycle: product_projection imports AppServices."""
+    from atlas.api.product_projection import ProductProjection
+
+    return ProductProjection()

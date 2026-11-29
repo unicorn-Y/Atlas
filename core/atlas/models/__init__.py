@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import secrets
 import time
 from datetime import datetime, timezone
@@ -27,7 +28,18 @@ from atlas.project_settings import get_project_gateway_key, get_session_gateway_
 log = structlog.get_logger()
 
 # 手填 capabilities 只允许这组规范字段（C5 契约 §1），其余键丢弃。
-_CAPABILITY_FIELDS = ("context_window", "max_output_tokens", "supports_vision", "supports_tools", "supports_reasoning")
+_CAPABILITY_FIELDS = (
+    "context_window", "max_output_tokens", "supports_vision", "supports_tools", "supports_reasoning",
+    # 扩展的多模态/结构化输出能力（model-modalities / model-reasoning）。
+    "supports_image", "supports_pdf", "supports_audio", "supports_video",
+    "supports_json_schema_output", "supports_native_web_search",
+    "supports_mid_conversation_system", "requires_mfjs_tool_schema",
+    "input_modalities", "output_modalities",
+)
+_CAPABILITY_LIST_FIELDS = frozenset({"input_modalities", "output_modalities"})
+_CAPABILITY_INT_FIELDS = frozenset({"context_window", "max_output_tokens"})
+_CAPABILITY_BOOL_FIELDS = frozenset(_CAPABILITY_FIELDS) - _CAPABILITY_LIST_FIELDS - _CAPABILITY_INT_FIELDS
+_INPUT_MODALITIES = frozenset({"text", "image", "video", "audio", "pdf"})
 # Anthropic SDK beta accepted for the million-token context window. Keep the
 # accepted set deliberately narrow; arbitrary beta strings must never leak to
 # provider requests from user settings.
@@ -135,6 +147,19 @@ class ModelManager:
             )
         # 服务商配置（base_url 覆盖 + 密钥元数据；密钥原文在系统凭据库，见 add_key）。
         self._providers: dict[str, dict[str, Any]] = self._load_providers(settings)
+        # 用户自定义服务商（模板/名称/API 格式/base_url）；与内置目录合并暴露。
+        self._custom_providers: dict[str, dict[str, Any]] = self._load_custom_providers(
+            settings.get("custom_providers")
+        )
+        self._provider_accounts: dict[str, dict[str, Any]] = self._load_provider_accounts(
+            settings.get("provider_accounts")
+        )
+        # 用户可编辑的模型配置规则（model-config-rules）；启动时快照一次，
+        # API 保存后通过 set_model_config_rules 刷新，避免 list_models 每条模型重复读盘。
+        raw_model_config_rules = settings.get("model_config_rules")
+        self._model_config_rules: dict[str, Any] = (
+            dict(raw_model_config_rules) if isinstance(raw_model_config_rules, dict) else {}
+        )
 
         # Config-defined models are loaded but are not copied to user preferences.
         for custom in cfg.custom_models:
@@ -265,6 +290,7 @@ class ModelManager:
             "selected_model": self._current,
             "custom_models": [model for model in self._models if model.get("custom")],
             "providers": self._providers,
+            "custom_providers": list(self._custom_providers.values()),
         })
         save_user_settings(current)
 
@@ -296,6 +322,13 @@ class ModelManager:
         valid_ids = {m["id"] for m in self._models}
         if model_id not in valid_ids:
             raise ValueError(f"Unknown model: {model_id}. Available: {valid_ids}")
+        blockers = self.model_selection_blockers(model_id)
+        if blockers:
+            detail = "; ".join(
+                str(item.get("message") or item.get("code") or "not selectable")
+                for item in blockers
+            )
+            raise ValueError(f"模型当前不可选: {detail}")
         project_id = current_project_id()
         session_id = current_session_id()
         if session_id:
@@ -484,10 +517,233 @@ class ModelManager:
         return providers
 
     @staticmethod
-    def _require_provider(provider_id: str) -> str:
-        """mutator 类方法用的校验：必须是 catalog 里的服务商 id（接受 hermes id 别名）。"""
+    def _load_custom_providers(raw: Any) -> dict[str, dict[str, Any]]:
+        """Normalize ``settings["custom_providers"]`` into catalog-shaped entries."""
+        if not isinstance(raw, list):
+            return {}
+        providers: dict[str, dict[str, Any]] = {}
+        for entry in raw:
+            if not isinstance(entry, dict):
+                continue
+            pid = str(entry.get("id") or "").strip().lower()
+            if not pid or _catalog.get_provider(pid) is not None:
+                continue
+            api_mode = str(entry.get("api_mode") or "openai")
+            if api_mode not in _ALLOWED_API_MODES:
+                continue
+            default_base_url = str(entry.get("default_base_url") or entry.get("base_url") or "").strip()
+            providers[pid] = {
+                "id": pid,
+                "label": str(entry.get("label") or pid),
+                "atlas_provider": pid,
+                "api_mode": api_mode,
+                "default_base_url": default_base_url,
+                "docs_url": entry.get("docs_url") or None,
+                "notes": entry.get("notes") or None,
+                "template": str(entry.get("template") or "custom"),
+                "custom": True,
+            }
+        return providers
+
+    @staticmethod
+    def _load_provider_accounts(raw: Any) -> dict[str, dict[str, Any]]:
+        if not isinstance(raw, dict):
+            return {}
+        accounts: dict[str, dict[str, Any]] = {}
+        for pid, entry in raw.items():
+            if isinstance(entry, dict):
+                accounts[str(pid)] = dict(entry)
+        return accounts
+
+    def list_provider_entries(self) -> list[dict[str, Any]]:
+        """Built-in catalog followed by user-defined custom providers."""
+        return [dict(entry) for entry in _catalog.PROVIDERS] + [
+            dict(entry) for entry in self._custom_providers.values()
+        ]
+
+    def provider_entry(self, provider_id: str) -> dict[str, Any] | None:
+        """Resolve one provider id (catalog alias or custom) to its catalog row."""
         pid = _catalog.resolve_catalog_id(str(provider_id or "").strip()) or str(provider_id or "").strip()
-        if _catalog.get_provider(pid) is None:
+        entry = _catalog.get_provider(pid)
+        if entry is not None:
+            return dict(entry)
+        custom = self._custom_providers.get(pid.lower())
+        return dict(custom) if custom is not None else None
+
+    @staticmethod
+    def _validate_provider_base_url(value: str) -> str:
+        url = str(value or "").strip().rstrip("/")
+        if not url:
+            return ""
+        parsed = urlsplit(url)
+        if (parsed.scheme not in {"http", "https"} or not parsed.netloc
+                or parsed.username is not None or parsed.password is not None
+                or parsed.query or parsed.fragment):
+            raise ValueError("服务地址必须是合法的 http:// 或 https:// URL")
+        return url
+
+    def create_custom_provider(self, provider: dict[str, Any]) -> dict[str, Any]:
+        """Create a user-defined provider from a template (name/API format/base URL)."""
+        pid = str(provider.get("id") or "").strip().lower()
+        if not re.fullmatch(r"[a-z0-9][a-z0-9._-]{0,63}", pid):
+            raise ValueError("服务商 ID 只能包含小写字母、数字、点、下划线和连字符")
+        if _catalog.get_provider(pid) is not None or pid in self._custom_providers:
+            raise ValueError(f"服务商已存在: {pid}")
+        label = str(provider.get("label") or "").strip()
+        if not label:
+            raise ValueError("服务商名称不能为空")
+        api_mode = str(provider.get("api_mode") or "openai").strip()
+        if api_mode not in _ALLOWED_API_MODES:
+            raise ValueError(f"不支持的 API 模式: {api_mode}")
+        template = str(provider.get("template") or "custom").strip() or "custom"
+        entry = {
+            "id": pid,
+            "label": label,
+            "atlas_provider": pid,
+            "api_mode": api_mode,
+            "default_base_url": self._validate_provider_base_url(
+                str(provider.get("default_base_url") or "")
+            ),
+            "docs_url": str(provider.get("docs_url") or "").strip() or None,
+            "notes": str(provider.get("notes") or "").strip() or None,
+            "template": template,
+            "custom": True,
+        }
+        self._custom_providers[pid] = entry
+        self._persist_settings()
+        log.info("model_manager.custom_provider_created", provider=pid, template=template)
+        return dict(entry)
+
+    def update_custom_provider(self, provider_id: str, patch: dict[str, Any]) -> dict[str, Any]:
+        pid = str(provider_id or "").strip().lower()
+        entry = self._custom_providers.get(pid)
+        if entry is None:
+            raise ValueError(f"未知自定义服务商: {pid}")
+        if "label" in patch:
+            label = str(patch.get("label") or "").strip()
+            if not label:
+                raise ValueError("服务商名称不能为空")
+            entry["label"] = label
+        if "api_mode" in patch:
+            api_mode = str(patch.get("api_mode") or "").strip()
+            if api_mode not in _ALLOWED_API_MODES:
+                raise ValueError(f"不支持的 API 模式: {api_mode}")
+            entry["api_mode"] = api_mode
+        if "default_base_url" in patch:
+            entry["default_base_url"] = self._validate_provider_base_url(
+                str(patch.get("default_base_url") or "")
+            )
+        if "template" in patch:
+            entry["template"] = str(patch.get("template") or "custom").strip() or "custom"
+        for key in ("docs_url", "notes"):
+            if key in patch:
+                entry[key] = str(patch.get(key) or "").strip() or None
+        self._persist_settings()
+        log.info("model_manager.custom_provider_updated", provider=pid)
+        return dict(entry)
+
+    def delete_custom_provider(self, provider_id: str) -> None:
+        pid = str(provider_id or "").strip().lower()
+        if pid not in self._custom_providers:
+            raise ValueError(f"未知自定义服务商: {pid}")
+        linked = [
+            str(model.get("id")) for model in self._models
+            if str(model.get("atlas_provider") or model.get("provider") or "") == pid
+        ]
+        if linked:
+            raise ValueError(f"服务商仍被模型引用，请先删除模型: {', '.join(linked)}")
+        for key in list(self._providers.get(pid, {}).get("keys") or []):
+            try:
+                self.remove_key(pid, str(key.get("id") or ""))
+            except (KeyError, ValueError, RuntimeError, OSError):
+                log.debug("model_manager.custom_provider_key_cleanup_failed", provider=pid)
+        self._providers.pop(pid, None)
+        self._provider_accounts.pop(pid, None)
+        self._custom_providers.pop(pid, None)
+        self._persist_settings()
+        log.info("model_manager.custom_provider_deleted", provider=pid)
+
+    def provider_templates(self) -> list[dict[str, Any]]:
+        """Provider-family templates offered when creating a custom provider."""
+        from atlas.models.providers.registry import all_profiles
+
+        templates = [
+            {
+                "id": profile.id,
+                "label": profile.display_name or profile.id,
+                "api_mode": profile.api_mode,
+                "default_base_url": profile.default_base_url,
+                "auth_type": profile.auth_type,
+            }
+            for profile in all_profiles()
+        ]
+        if not any(template["id"] == "custom" for template in templates):
+            templates.append({
+                "id": "custom",
+                "label": "自定义 OpenAI 兼容",
+                "api_mode": "openai",
+                "default_base_url": "",
+                "auth_type": "api_key",
+            })
+        return templates
+
+    def provider_account(self, provider_id: str) -> dict[str, Any]:
+        pid = _catalog.resolve_catalog_id(str(provider_id or "").strip()) or str(provider_id or "").strip()
+        return dict(self._provider_accounts.get(pid) or {
+            "connected": False, "current": False, "entitlement": None,
+        })
+
+    def set_provider_account(
+        self,
+        provider_id: str,
+        *,
+        connected: bool,
+        entitlement: str | None = None,
+        label: str | None = None,
+    ) -> dict[str, Any]:
+        pid = _catalog.resolve_catalog_id(str(provider_id or "").strip()) or str(provider_id or "").strip()
+        if not pid:
+            raise ValueError("服务商 ID 不能为空")
+        account = {
+            "connected": bool(connected),
+            "current": bool(connected),
+            "entitlement": str(entitlement or "").strip() or None,
+            "label": str(label or "").strip() or None,
+        }
+        if connected:
+            # ZCode exposes exactly one active provider account. Connecting a
+            # second account demotes the previous one instead of leaving two
+            # rows claiming to be current.
+            for other_id, other in self._provider_accounts.items():
+                if other_id != pid and isinstance(other, dict):
+                    other["current"] = False
+            self._provider_accounts[pid] = account
+        else:
+            was_current = bool((self._provider_accounts.get(pid) or {}).get("current"))
+            self._provider_accounts.pop(pid, None)
+            if was_current:
+                # Do not leave the settings surface with no active account:
+                # promote the first remaining connected provider.
+                promoted = next(
+                    (other_id for other_id, other in sorted(self._provider_accounts.items())
+                     if isinstance(other, dict) and other.get("connected")),
+                    None,
+                )
+                if promoted is not None:
+                    self._provider_accounts[promoted]["current"] = True
+                account["current"] = False
+        settings = load_user_settings()
+        settings["provider_accounts"] = {
+            key: value for key, value in self._provider_accounts.items()
+        }
+        save_user_settings(settings)
+        return dict(account)
+
+    def _require_provider(self, provider_id: str) -> str:
+        """mutator 类方法用的校验：内置 catalog 或自定义服务商 id（接受 hermes id 别名）。"""
+        raw = str(provider_id or "").strip()
+        pid = _catalog.resolve_catalog_id(raw) or raw
+        if _catalog.get_provider(pid) is None and pid.lower() not in self._custom_providers:
             raise ValueError(f"未知服务商: {pid}")
         return pid
 
@@ -632,7 +888,7 @@ class ModelManager:
 
     def resolve_api_key(self, provider_id: str) -> str | None:
         """池中首个非冷却 key 的原文（keyring 读取）；无可用 key / 未配置返回 None。"""
-        pid = _catalog.resolve_catalog_id(str(provider_id or "").strip()) or ""
+        pid = _catalog.resolve_catalog_id(str(provider_id or "").strip()) or str(provider_id or "").strip()
         # Provider pools are global until a project has explicitly provisioned
         # its own pool; never borrow a different project's provider credentials.
         if current_project_id():
@@ -673,7 +929,7 @@ class ModelManager:
         factory supplies the HPACK-36 subclass so selection strategy, choose/commit
         and classifier-driven rotation are reachable from the router.
         """
-        pid = _catalog.resolve_catalog_id(str(provider_id or "").strip()) or ""
+        pid = _catalog.resolve_catalog_id(str(provider_id or "").strip()) or str(provider_id or "").strip()
         if len(self._providers.get(pid, {}).get("keys", [])) < 2:
             return None
         from atlas.models.credential_pool import CredentialPool  # noqa: PLC0415 — HPACK-36
@@ -738,7 +994,11 @@ class ModelManager:
         # atlas_provider 存的是 hermes id（qwen→alibaba、kimi→kimi-coding），
         # 校验必须走别名映射；存储/返回仍保持运行时路由期望的 hermes id。
         hermes_pid = patch.get("atlas_provider")
-        if hermes_pid and _catalog.resolve_catalog_id(str(hermes_pid)) is None:
+        if (
+            hermes_pid
+            and _catalog.resolve_catalog_id(str(hermes_pid)) is None
+            and str(hermes_pid).strip().lower() not in self._custom_providers
+        ):
             raise ValueError(f"未知服务商: {hermes_pid}")
         candidate = dict(target)
         for field in _MODEL_PATCH_FIELDS:
@@ -759,12 +1019,27 @@ class ModelManager:
         if capabilities is not None:
             if not isinstance(capabilities, dict):
                 raise ValueError("capabilities 必须是对象")
+            existing_capabilities = (
+                dict(target["capabilities"]) if isinstance(target.get("capabilities"), dict) else {}
+            )
+            # Keep extended fields (modalities / structured output) that the
+            # compact ModelForm does not render when a partial capability patch
+            # arrives from the settings UI.
+            candidate["capabilities"] = {**existing_capabilities, **capabilities}
+            capabilities = candidate["capabilities"]
             for name, value in capabilities.items():
                 if name not in _CAPABILITY_FIELDS:
                     raise ValueError(f"不支持的模型能力字段: {name}")
-                if name in {"context_window", "max_output_tokens"}:
+                if name in _CAPABILITY_INT_FIELDS:
                     if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
                         raise ValueError(f"capabilities.{name} 必须是正整数")
+                elif name in _CAPABILITY_LIST_FIELDS:
+                    if not isinstance(value, list) or not all(
+                        isinstance(item, str) and item in _INPUT_MODALITIES for item in value
+                    ):
+                        raise ValueError(
+                            f"capabilities.{name} 必须是 {sorted(_INPUT_MODALITIES)} 中的字符串列表"
+                        )
                 elif not isinstance(value, bool):
                     raise ValueError(f"capabilities.{name} 必须是布尔值")
         price = candidate.get("price")
@@ -823,7 +1098,7 @@ class ModelManager:
         return litellm.split("/", 1)[1] if "/" in litellm else litellm
 
     def _model_capabilities(self, model: dict[str, Any]) -> dict[str, Any] | None:
-        """models.dev（allow_network=False，永不联网）← 模型条目手填 capabilities 覆盖。"""
+        """models.dev（allow_network=False，永不联网）← 配置规则 ← 模型条目手填 capabilities 覆盖。"""
         provider_pid = str(model.get("atlas_provider") or model.get("provider") or "").strip()
         native = self._native_model_id(model)
         merged: dict[str, Any] = {}
@@ -841,10 +1116,222 @@ class ModelManager:
                     "context_window": caps.context_window,
                     "max_output_tokens": caps.max_output_tokens,
                 }
+                for name in (
+                    "supports_pdf", "supports_audio", "supports_video",
+                    "supports_json_schema_output",
+                ):
+                    value = getattr(caps, name, None)
+                    if value is not None:
+                        merged[name] = value
+                if getattr(caps, "input_modalities", ()):
+                    merged["input_modalities"] = list(caps.input_modalities)
+                if getattr(caps, "output_modalities", ()):
+                    merged["output_modalities"] = list(caps.output_modalities)
+        # 用户配置规则（model-config-rules）覆盖 models.dev，但低于同一条目的手填值。
+        try:
+            rule_caps = self._effective_model_config(model).capabilities()
+        except Exception as exc:
+            log.debug("model_manager.model_config_rules_failed", model=model.get("id"), error=str(exc), exc_info=True)
+            rule_caps = {}
+        if rule_caps:
+            merged.update(rule_caps)
         manual = model.get("capabilities")
         if isinstance(manual, dict):
             merged.update({k: v for k, v in manual.items() if k in _CAPABILITY_FIELDS})
         return merged or None
+
+    def _effective_model_config(self, model: dict[str, Any]):
+        """Resolve the layered :class:`ModelProperties` for one model entry."""
+        from atlas.models import config_rules
+
+        provider_pid = str(model.get("atlas_provider") or model.get("provider") or "").strip()
+        native = self._native_model_id(model)
+        provider_config = self._providers.get(_catalog.resolve_catalog_id(provider_pid) or provider_pid, {})
+        provider_entry = self.provider_entry(provider_pid) or {}
+        api_mode = str(
+            model.get("api_mode")
+            or provider_config.get("api_mode_override")
+            or provider_entry.get("api_mode")
+            or _catalog.api_mode_for(_catalog.resolve_catalog_id(provider_pid) or provider_pid)
+        )
+        base_url = str(
+            model.get("base_url")
+            or provider_config.get("base_url")
+            or ""
+        )
+        return config_rules.resolve_model_config(
+            provider_pid, native, api_mode=api_mode, base_url=base_url,
+            template=str(provider_entry.get("template") or "") or None,
+            settings={"model_config_rules": self._model_config_rules},
+        )
+
+    def model_configuration(self, model_id: str) -> dict[str, Any]:
+        """Resolved model config (properties + applied rules + issues) for one model."""
+        model = self._find_model(model_id)
+        if model is None:
+            raise ValueError(f"未知模型: {model_id}")
+        payload = self._effective_model_config(model).to_dict()
+        payload["capabilities"] = self._model_capabilities(model) or {}
+        return payload
+
+    def model_config_rules_payload(self) -> dict[str, Any]:
+        from atlas.models import config_rules
+
+        return {
+            "version": 1,
+            "rules": dict(self._model_config_rules),
+            "builtin_rule_count": sum(len(rows) for rows in config_rules.BUILTIN_MODEL_RULES.values()),
+        }
+
+    def set_model_config_rules(self, document: Any) -> dict[str, Any]:
+        """Validate and persist user model config rules; refresh the in-memory copy."""
+        from atlas.models import config_rules
+
+        normalized, issues = config_rules.validate_rule_document(document)
+        if issues:
+            raise ValueError("模型配置规则无效: " + "; ".join(
+                str(item.get("message") or item.get("code") or "invalid rule") for item in issues
+            ))
+        settings = load_user_settings()
+        settings["model_config_rules"] = normalized
+        save_user_settings(settings)
+        self._model_config_rules = normalized
+        log.info("model_manager.model_config_rules_saved", categories=len(normalized))
+        return self.model_config_rules_payload()
+
+    def provider_registry_snapshot(self) -> dict[str, Any]:
+        """Revisioned provider registry view (builtin + account + personal layers)."""
+        from atlas.models.provider_registry import build_registry_snapshot
+
+        return build_registry_snapshot(
+            self.list_provider_entries(),
+            models=self.list_models(),
+            provider_configs=self._providers,
+            settings=load_user_settings(),
+        ).to_dict()
+
+    def validate_model_selection(
+        self,
+        model_id: str,
+        *,
+        provider_id: str | None = None,
+        reasoning_level: str | None = None,
+    ) -> dict[str, Any]:
+        """Validate a provider/model/reasoning selection against the registry snapshot."""
+        from atlas.models.provider_registry import build_registry_snapshot, validate_selection
+
+        model = self._find_model(str(model_id))
+        raw_provider = provider_id or (
+            str(model.get("atlas_provider") or model.get("provider") or "") if model else ""
+        )
+        resolved_provider = _catalog.resolve_catalog_id(raw_provider) or raw_provider
+        snapshot = build_registry_snapshot(
+            self.list_provider_entries(),
+            models=self.list_models(),
+            provider_configs=self._providers,
+            settings=load_user_settings(),
+        )
+        return validate_selection(
+            snapshot, provider_id=resolved_provider, model_id=str(model_id),
+            reasoning_level=reasoning_level,
+        )
+
+    def model_selection_blockers(
+        self,
+        model_id: str,
+        *,
+        provider_id: str | None = None,
+        reasoning_level: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Hard registry errors that must reject *model_id* as a selection.
+
+        Unlike :meth:`validate_model_selection` this ignores missing-credential
+        warnings so a model can still be chosen before its provider key is set.
+        """
+        from atlas.models.provider_registry import build_registry_snapshot, selection_blockers
+
+        model = self._find_model(str(model_id))
+        raw_provider = provider_id or (
+            str(model.get("atlas_provider") or model.get("provider") or "") if model else ""
+        )
+        resolved_provider = _catalog.resolve_catalog_id(raw_provider) or raw_provider
+        snapshot = build_registry_snapshot(
+            self.list_provider_entries(),
+            models=self.list_models(),
+            provider_configs=self._providers,
+            settings=load_user_settings(),
+        )
+        return selection_blockers(
+            snapshot, provider_id=resolved_provider, model_id=str(model_id),
+            reasoning_level=reasoning_level,
+        )
+
+    def model_modalities(self, model_id: str) -> dict[str, Any]:
+        """Declared input/output modalities for one model (UI and request gating)."""
+        from atlas.models.modalities import modalities_for_model
+
+        model = self._find_model(model_id)
+        if model is None:
+            raise ValueError(f"未知模型: {model_id}")
+        return modalities_for_model(self._model_capabilities(model))
+
+    def structured_output_kwargs(
+        self,
+        model_id: str,
+        schema: dict[str, Any] | None = None,
+        *,
+        response_json_schema: dict[str, Any] | None = None,
+        mode: str = "auto",
+        strict: bool = True,
+    ) -> dict[str, Any]:
+        """Structured-output kwargs for the main turn, gated on model capability."""
+        from atlas.models.structured_output import resolve_structured_output
+
+        model = self._find_model(model_id)
+        if model is None:
+            raise ValueError(f"未知模型: {model_id}")
+        decision = resolve_structured_output(
+            self._model_capabilities(model), schema,
+            response_json_schema=response_json_schema, mode=mode, strict=strict,
+        )
+        return decision.to_dict()
+
+    def model_option_map_patches(
+        self,
+        model_id: str,
+        *,
+        reasoning_level: str | None = None,
+        max_output_tokens: int | None = None,
+    ) -> dict[str, Any]:
+        """Evaluate declared option maps for reasoning level / max output tokens."""
+        from atlas.models import config_rules
+        from atlas.models.option_map import OptionMapError, apply_option_map
+
+        model = self._find_model(model_id)
+        if model is None:
+            raise ValueError(f"未知模型: {model_id}")
+        config = self._effective_model_config(model)
+        patches: list[dict[str, Any]] = []
+        issues: list[str] = []
+        if reasoning_level:
+            patch, patch_issues = config_rules.reasoning_option_patch(config, reasoning_level)
+            issues.extend(patch_issues)
+            if patch:
+                patches.append(patch)
+        if max_output_tokens is not None:
+            spec = config.properties.option_specs.get("maxOutputTokens") or {}
+            option_map = spec.get("map")
+            if option_map:
+                try:
+                    patches.append(apply_option_map(
+                        option_map, {"maxOutputTokens": max_output_tokens},
+                    ))
+                except OptionMapError as exc:
+                    issues.append(f"invalid-option-map: {exc}")
+        body: dict[str, Any] = {}
+        for patch in patches:
+            body.update(patch)
+        return {"body": body, "issues": issues}
 
     def _model_reasoning_efforts(self, model: dict[str, Any]) -> list[str] | None:
         """该模型路由支持的思考档位（vendored reasoning_effort；有 atlas_provider 时可得）。"""

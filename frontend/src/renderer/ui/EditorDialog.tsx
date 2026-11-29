@@ -4,7 +4,7 @@ import { LoaderCircle, X } from 'lucide-react';
 import { Button } from './Button';
 import { Dialog } from './Dialog';
 
-export function EditorDialog({ title, description, children, onClose, onSubmit, submitLabel, busyLabel = '正在保存…', submitVariant = 'primary', busy = false, disabled = false, submitDisabled = false, error }: {
+export function EditorDialog({ title, description, children, onClose, onSubmit, submitLabel, busyLabel = '正在保存…', submitVariant = 'primary', busy = false, disabled = false, submitDisabled = false, error, secondaryAction }: {
   title: string;
   description?: string;
   children: ReactNode;
@@ -17,6 +17,8 @@ export function EditorDialog({ title, description, children, onClose, onSubmit, 
   disabled?: boolean;
   submitDisabled?: boolean;
   error?: string;
+  /** 可选副操作（例如“保存并运行”），和主保存并列，不触发表单提交。 */
+  secondaryAction?: { label: string; onClick: () => void; disabled?: boolean; title?: string };
 }) {
   return <Dialog open withinParent onOpenChange={(open) => { if (!open && !busy) onClose(); }} label={title} initialFocus=".editor-dialog-body :is(input, select, textarea):not([type=hidden]):not(:disabled)" className="w-[min(680px,calc(100vw-32px))]">
     <form className="flex max-h-[min(760px,calc(100dvh-64px))] min-w-0 flex-col bg-overlay" onSubmit={onSubmit} aria-busy={busy}>
@@ -36,6 +38,17 @@ export function EditorDialog({ title, description, children, onClose, onSubmit, 
         {error && <p role="alert" className="m-0 max-h-20 overflow-auto rounded-lg bg-danger-soft px-3 py-2 text-[12.5px] leading-relaxed text-danger [overflow-wrap:anywhere]">{error}</p>}
         <div className="flex flex-wrap justify-end gap-2">
           <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>{t(`取消`)}</Button>
+          {secondaryAction && (
+            <Button
+              type="button"
+              variant="secondary"
+              disabled={busy || disabled || secondaryAction.disabled}
+              title={secondaryAction.title}
+              onClick={secondaryAction.onClick}
+            >
+              {secondaryAction.label}
+            </Button>
+          )}
           <Button type="submit" variant={submitVariant} disabled={busy || disabled || submitDisabled}>
             {busy && <LoaderCircle className="animate-spin" />}
             {busy ? busyLabel : submitLabel}

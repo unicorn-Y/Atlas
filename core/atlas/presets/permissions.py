@@ -24,14 +24,21 @@ from typing import Any
 
 from atlas.presets.models import AgentPreset
 
-#: Widest → narrowest. ``read_only`` is the absorbing maximum.
+#: Widest → narrowest. ``read_only`` is the absorbing maximum. The ZCode
+#: aliases (``yolo``/``build``) rank beside the Atlas mode they mean; the
+#: autonomy tiers sit between full access and the explicit ask modes.
 PERMISSION_MODE_RANK: dict[str, int] = {
     "full_access": 0,
-    "auto_file": 1,
-    "ask_writes": 2,
-    "ask_each": 3,
-    "plan": 4,
-    "read_only": 5,
+    "yolo": 0,
+    "auto": 1,
+    "auto_file": 2,
+    "guarded": 2,
+    "edit": 3,
+    "ask_writes": 4,
+    "build": 4,
+    "ask_each": 5,
+    "plan": 6,
+    "read_only": 7,
 }
 
 

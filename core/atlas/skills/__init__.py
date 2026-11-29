@@ -29,6 +29,7 @@ from atlas.skills.activation import (
     current_os,
     evaluate_activation,
 )
+from atlas.skills.availability import SkillAvailabilityStore
 from atlas.skills.dependencies import canonical_skill_dependencies, dependency_preflight
 
 log = structlog.get_logger()
@@ -69,6 +70,9 @@ class SkillInfo:
     activation: ActivationRules = field(default_factory=ActivationRules)
     #: Resource directories declared by the skill, relative to its own directory.
     resources: list[str] = field(default_factory=list)
+    #: Per-installation user switch. Disabled skills remain discoverable for
+    #: settings but never appear in model/user-visible available catalogs.
+    enabled: bool = True
 
     def __post_init__(self) -> None:
         # External constructors may pass the raw normalized mapping; keep the
@@ -114,6 +118,7 @@ class SkillInfo:
                 else dict(self.activation)
             ),
             "resources": list(self.resources),
+            "enabled": self.enabled,
         }
 
 
@@ -585,11 +590,19 @@ class SkillManager:
         content = await mgr.activate("arxiv")
     """
 
-    def __init__(self, skills_dir: Path | None = None) -> None:
+    def __init__(
+        self,
+        skills_dir: Path | None = None,
+        *,
+        availability: SkillAvailabilityStore | None = None,
+    ) -> None:
         self._skills_dir = skills_dir or SKILLS_DIR
         self._index: dict[str, SkillInfo] = {}  # name → SkillInfo
         self._scan_fingerprint: tuple[tuple[str, int, int], ...] | None = None
         self._revision = 0
+        # Per-installation user switches. The store is shared with scoped views
+        # so a toggle applies to the base catalog and every request view.
+        self._availability = availability or SkillAvailabilityStore()
         # Structured warnings for files that could not join the index.  Updated
         # by each stable scan; a failed scan keeps the previous observation.
         self._invalid_skills: list[dict[str, Any]] = []
@@ -684,7 +697,7 @@ class SkillManager:
         if cached is not None:
             self._scoped_views.move_to_end(key)
             return cached
-        scoped = SkillManager(self._skills_dir)
+        scoped = SkillManager(self._skills_dir, availability=self._availability)
         scoped._sources = {
             name: source for name, source in self._sources.items()
             if name not in dropped
@@ -736,6 +749,11 @@ class SkillManager:
         }
         previous_digests = dict(self._digests)
         self._index = {info.name: info for info in observation.skills}
+        disabled = self._availability.disabled_names()
+        if disabled:
+            for info in self._index.values():
+                if info.name in disabled:
+                    info.enabled = False
         self._invalid_skills = list(observation.invalid_skills)
         self._digests = observation.digest_map
         self._scan_fingerprint = observed if observation.complete else None
@@ -785,18 +803,61 @@ class SkillManager:
 
     # -- querying --------------------------------------------------------------
 
-    def list_skills(self, category: str | None = None) -> list[SkillInfo]:
-        """List all skills, optionally filtered by category."""
+    def list_skills(
+        self, category: str | None = None, *, include_disabled: bool = False,
+    ) -> list[SkillInfo]:
+        """List available skills, optionally filtered by category.
+
+        Disabled skills are excluded by default: every model-facing catalog,
+        capability registration and trigger match goes through this method or
+        :meth:`list_model_skills`, so the user's switch actually withdraws the
+        skill. Settings passes ``include_disabled=True`` to render the switch.
+        """
         self._ensure_fresh()
+        self._refresh_availability()
         skills = list(self._index.values())
+        if not include_disabled:
+            skills = [s for s in skills if getattr(s, "enabled", True)]
         if category:
             skills = [s for s in skills if s.category == category]
         return sorted(skills, key=lambda s: (s.category, s.name))
 
-    def get_skill(self, name: str) -> SkillInfo | None:
-        """Get a skill by its name."""
+    def _refresh_availability(self) -> None:
+        """Reapply the shared store to this view's index (scoped views too)."""
+        disabled = self._availability.disabled_names()
+        for info in self._index.values():
+            info.enabled = info.name not in disabled
+
+    def get_skill(
+        self, name: str, *, include_disabled: bool = False,
+    ) -> SkillInfo | None:
+        """Get a skill by its name, hiding disabled skills by default."""
         self._ensure_fresh()
-        return self._index.get(name)
+        self._refresh_availability()
+        skill = self._index.get(name)
+        if skill is None:
+            return None
+        if not include_disabled and not getattr(skill, "enabled", True):
+            return None
+        return skill
+
+    @property
+    def disabled_skill_names(self) -> set[str]:
+        """Names hidden by the user switch, including names not on disk today."""
+        return self._availability.disabled_names()
+
+    def set_enabled(self, name: str, enabled: bool) -> dict[str, Any]:
+        """Persist one skill's user switch and update the live index."""
+        self._ensure_fresh()
+        skill = self._index.get(name)
+        if skill is None:
+            raise KeyError(name)
+        result = self._availability.set_enabled(name, enabled)
+        skill.enabled = bool(enabled)
+        if result["changed"]:
+            self._revision += 1
+            log.info("skills.toggled", name=name, enabled=bool(enabled))
+        return result
 
     def list(self) -> list[SkillInfo]:
         """Provider protocol entry point for observing available skills."""
@@ -914,10 +975,14 @@ class SkillManager:
         return True
 
     def search_skills(self, query: str) -> list[SkillInfo]:
-        """Search skills by name, description, or tags."""
+        """Search available skills by name, description, or tags."""
+        self._ensure_fresh()
+        self._refresh_availability()
         query_lower = query.lower()
         results: list[SkillInfo] = []
         for skill in self._index.values():
+            if not getattr(skill, "enabled", True):
+                continue
             if (query_lower in skill.name.lower()
                     or query_lower in skill.description.lower()
                     or any(query_lower in t.lower() for t in skill.tags)):
@@ -926,12 +991,16 @@ class SkillManager:
 
     @property
     def skill_count(self) -> int:
-        return len(self._index)
+        """Number of currently available (enabled) skills."""
+        return len([s for s in self._index.values() if getattr(s, "enabled", True)])
 
     @property
     def categories(self) -> list[str]:
-        """Return all unique categories."""
-        return sorted(set(s.category for s in self._index.values() if s.category))
+        """Return all unique categories of available skills."""
+        return sorted(set(
+            s.category for s in self._index.values()
+            if s.category and getattr(s, "enabled", True)
+        ))
 
     # -- trigger matching ------------------------------------------------------
 
@@ -943,11 +1012,14 @@ class SkillManager:
         """
         # Strip leading/trailing whitespace
         text = user_input.strip()
+        self._refresh_availability()
 
         # Phase 1: exact slash-command match
         if text.startswith("/"):
             cmd = text.split()[0].lower()  # e.g. "/arxiv"
             for skill in self._index.values():
+                if not getattr(skill, "enabled", True):
+                    continue
                 for trigger in skill.triggers:
                     if skill.user_invocable and trigger.get("command", "").lower() == cmd:
                         return [skill]
@@ -955,6 +1027,8 @@ class SkillManager:
         # Phase 2: regex pattern matching
         candidates: list[SkillInfo] = []
         for skill in self._index.values():
+            if not getattr(skill, "enabled", True):
+                continue
             for trigger in skill.triggers:
                 pattern = trigger.get("pattern")
                 if not pattern:
@@ -992,6 +1066,8 @@ class SkillManager:
         skill = self._index.get(name)
         if skill is None:
             return None
+        if not getattr(skill, "enabled", True):
+            raise PermissionError(f"skill is disabled for this installation ({skill.name})")
         from atlas.skills.source_policy import skill_load_allowed
         if not skill_load_allowed(skill):
             raise PermissionError(f"skill loading is disabled by source policy ({skill.name})")

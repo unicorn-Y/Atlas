@@ -30,6 +30,7 @@ from atlas.design import (
     inspect_element,
     plan_source_edits,
     rollback_source_edits,
+    runtime_descriptor,
     session_snapshot,
 )
 from atlas.forge.errors import ForgeError
@@ -402,6 +403,12 @@ def _authorize_design_project(project_path: str, roots: list[Path]) -> Path:
 def list_design_templates() -> dict[str, Any]:
     """Return the built-in design starter index, grouped by use case."""
     return {"templates": [dict(item) for item in DESIGN_TEMPLATES], "count": len(DESIGN_TEMPLATES)}
+
+
+@router.get("/design/runtime")
+def get_design_page_runtime() -> dict[str, Any]:
+    """Return the in-page token overlay/tweak runtime and its message contract."""
+    return runtime_descriptor()
 
 
 @router.post("/design/import")

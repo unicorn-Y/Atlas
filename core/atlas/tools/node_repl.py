@@ -46,6 +46,13 @@ from typing import Any
 
 import psutil
 
+from atlas.tools.node_repl_browser import (
+    MAX_RESPONSE_BYTES,
+    BrowserBridgeError,
+    BrowserFacade,
+    browser_bridge_status,
+)
+
 logger = logging.getLogger(__name__)
 
 #: Default per-call execution timeout, in seconds. ``evaluate`` and the tool
@@ -56,6 +63,13 @@ DEFAULT_MAX_SESSIONS = 4
 #: Output bound per stream. The child truncates at this many UTF-8 bytes and
 #: the manager enforces the same bound again when reading the response.
 MAX_OUTPUT_BYTES = 64 * 1024
+#: Image protocol bound: ``nodeRepl.emitImage`` accepts at most this many
+#: base64 data URLs per evaluation, each capped independently. Images never
+#: ride in the text payload (the tool envelope turns them into media parts),
+#: so the persisted transcript cannot grow megabytes of base64.
+MAX_EMIT_IMAGES = 4
+MAX_IMAGE_DATA_URL_CHARS = 512 * 1024
+_PROTOCOL_EXTRA_BYTES = MAX_EMIT_IMAGES * MAX_IMAGE_DATA_URL_CHARS + 64 * 1024
 #: Extra wait after the caller's timeout before the manager kills a child that
 #: ignored the deadline (JSON serialization and scheduler jitter are included).
 _RESPONSE_GRACE_SECONDS = 5.0
@@ -115,6 +129,8 @@ class NodeReplResult:
     value_truncated: bool = False
     stdout_truncated: bool = False
     stderr_truncated: bool = False
+    images: tuple[dict[str, str], ...] = ()
+    bridge_calls: int = 0
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -130,6 +146,8 @@ class NodeReplResult:
             "error": self.error,
             "timed_out": self.timed_out,
             "duration_ms": self.duration_ms,
+            "images": [dict(image) for image in self.images],
+            "bridge_calls": self.bridge_calls,
         }
 
 
@@ -298,6 +316,116 @@ const consoleApi = {
   },
 };
 
+// --- image protocol -------------------------------------------------------
+// ZCode's node_repl exposes nodeRepl.write + nodeRepl.emitImage. Atlas keeps
+// the same pair inside the sandbox: emitImage accepts a base64 image data URL
+// (or {dataUrl, name}) and returns it unchanged, while the parent strips the
+// payload from the text result and projects it as a tool-result media part.
+const MAX_IMAGES = 4;
+const MAX_IMAGE_CHARS = 512 * 1024;
+const IMAGE_DATA_URL = /^data:image\/(?:png|jpe?g|gif|webp|bmp);base64,[A-Za-z0-9+/=\r\n]+$/i;
+
+function emitImage(value) {
+  if (capture === null) {
+    throw new Error("nodeRepl.emitImage can only be called while code is running");
+  }
+  let dataUrl = "";
+  let name = "image";
+  if (typeof value === "string") {
+    dataUrl = value.trim();
+  } else if (value && typeof value === "object") {
+    dataUrl = String(value.dataUrl || value.data_url || value.url || "").trim();
+    if (typeof value.name === "string" && value.name.trim()) {
+      name = value.name.trim().slice(0, 120);
+    }
+  }
+  if (!IMAGE_DATA_URL.test(dataUrl)) {
+    throw new Error("emitImage requires a base64 data:image/(png|jpeg|gif|webp|bmp) URL");
+  }
+  if (dataUrl.length > MAX_IMAGE_CHARS) {
+    throw new Error("emitImage image exceeds 512 KiB of base64 data");
+  }
+  if (capture.images.length >= MAX_IMAGES) {
+    throw new Error("emitImage accepts at most 4 images per evaluation");
+  }
+  capture.images.push({ data_url: dataUrl, name });
+  return value;
+}
+
+// --- browser bridge -------------------------------------------------------
+// agent.browsers calls are answered by the Python parent (permissions, URL
+// policy, tab caps live there). One request line per call; the parent replies
+// on stdin with {type:"bridge_result"}, which bypasses the evaluation queue.
+let bridgeSequence = 0;
+const pendingBridge = new Map();
+let currentRequestId = null;
+const BRIDGE_TIMEOUT_MS = Math.max(
+  1000,
+  Number(process.env.ATLAS_NODE_REPL_BRIDGE_TIMEOUT_MS || 30000) || 30000
+);
+
+function bridgeCall(method, params) {
+  if (currentRequestId === null) {
+    return Promise.reject(
+      new Error("agent.browsers can only be used while code is running")
+    );
+  }
+  const name = String(method || "").trim();
+  if (!name) return Promise.reject(new Error("browser method is required"));
+  const bridgeId = "b" + ++bridgeSequence;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      pendingBridge.delete(bridgeId);
+      reject(
+        new Error(
+          "browser bridge did not answer " + name + " within " + BRIDGE_TIMEOUT_MS + " ms"
+        )
+      );
+    }, BRIDGE_TIMEOUT_MS);
+    pendingBridge.set(bridgeId, { resolve, reject, timer, method: name });
+    try {
+      process.stdout.write(
+        JSON.stringify({
+          type: "bridge",
+          id: currentRequestId,
+          bridge_id: bridgeId,
+          method: name,
+          params: params && typeof params === "object" ? params : {},
+        }) + "\n"
+      );
+    } catch (error) {
+      clearTimeout(timer);
+      pendingBridge.delete(bridgeId);
+      reject(error);
+    }
+  });
+}
+
+function settleBridge(message) {
+  const bridgeId = String((message && message.bridge_id) || "");
+  const entry = pendingBridge.get(bridgeId);
+  if (!entry) return;
+  pendingBridge.delete(bridgeId);
+  clearTimeout(entry.timer);
+  if (message.ok) {
+    entry.resolve(message.result === undefined ? null : message.result);
+    return;
+  }
+  const shaped = new Error(
+    String((message.error && message.error.message) || "browser bridge call failed")
+  );
+  if (message.error && message.error.code) shaped.code = String(message.error.code);
+  entry.reject(shaped);
+}
+
+function settlePendingBridge(settleWith) {
+  for (const [bridgeId, entry] of pendingBridge) {
+    clearTimeout(entry.timer);
+    entry.resolve(settleWith);
+    pendingBridge.delete(bridgeId);
+  }
+}
+
 const safeProcess = Object.freeze({
   cwd: () => INITIAL_CWD,
   env: Object.freeze({ ...process.env }),
@@ -313,7 +441,8 @@ const safeProcess = Object.freeze({
   nextTick: (callback, ...args) => process.nextTick(callback, ...args),
 });
 
-const sandbox = {
+function createSandbox() {
+  const sandbox = {
   console: consoleApi,
   Buffer,
   URL,
@@ -344,18 +473,34 @@ const sandbox = {
       );
       return value;
     },
+    emitImage,
   }),
-};
+  agent: Object.freeze({
+    browsers: Object.freeze({
+      call: (method, params) => bridgeCall(method, params),
+      listTabs: () => bridgeCall("listTabs", {}),
+      openTab: (url) => bridgeCall("openTab", { url }),
+      closeTab: (tabId) => bridgeCall("closeTab", { tabId }),
+      goto: (tabId, url) => bridgeCall("goto", { tabId, url }),
+      evaluate: (tabId, script) => bridgeCall("evaluate", { tabId, script }),
+      screenshot: (tabId) => bridgeCall("screenshot", { tabId }),
+    }),
+  }),
+  };
+  return sandbox;
+}
 
-const context = vm.createContext(sandbox, { name: "atlas-node-repl" });
-vm.runInContext(
-  "globalThis.globalThis = globalThis; " +
-    "globalThis.global = globalThis; globalThis.self = globalThis;",
-  context,
-  { filename: "node_repl_bootstrap.js" }
-);
+let sandbox = null;
+let context = null;
 
-vm.runInContext(
+function initContext(target) {
+  vm.runInContext(
+    "globalThis.globalThis = globalThis; " +
+      "globalThis.global = globalThis; globalThis.self = globalThis;",
+    target,
+    { filename: "node_repl_bootstrap.js" }
+  );
+  vm.runInContext(
   `(function () {
     const stringify = JSON.stringify;
     function describe(value) {
@@ -413,9 +558,18 @@ vm.runInContext(
       configurable: false,
     });
   })();`,
-  context,
-  { filename: "node_repl_helpers.js" }
-);
+    target,
+    { filename: "node_repl_helpers.js" }
+  );
+  return target;
+}
+
+function resetKernel() {
+  sandbox = createSandbox();
+  context = initContext(vm.createContext(sandbox, { name: "atlas-node-repl" }));
+}
+
+resetKernel();
 
 function shapeError(error, timedOut) {
   const shaped = {
@@ -531,6 +685,7 @@ function newCapture() {
   const cap = {
     stdout: { parts: [], bytes: 0, truncated: false },
     stderr: { parts: [], bytes: 0, truncated: false },
+    images: [],
   };
   if (pending.length > 0) {
     for (const item of pending.splice(0)) {
@@ -570,6 +725,13 @@ async function handleRequest(request) {
     Number.isFinite(requestedTimeout) && requestedTimeout > 0
       ? Math.max(1, Math.min(600000, Math.floor(requestedTimeout)))
       : DEFAULT_TIMEOUT_MS;
+  if (request.fresh_kernel === true) {
+    // ZCode's node_repl tool gives every js call a fresh kernel; bindings do
+    // not leak between calls. Tabs (and the browser bridge) are parent state,
+    // so a fresh kernel keeps its browser handles.
+    resetKernel();
+  }
+  currentRequestId = id;
   capture = newCapture();
   let value;
   let error = null;
@@ -607,11 +769,14 @@ async function handleRequest(request) {
     stderr,
     stdout_truncated: capture.stdout.truncated,
     stderr_truncated: capture.stderr.truncated,
+    images: capture.images.slice(0, MAX_IMAGES),
     error,
     timed_out: timedOut,
     duration_ms: Math.round((performance.now() - started) * 1000) / 1000,
   };
   capture = null;
+  currentRequestId = null;
+  settlePendingBridge(null);
   writeResponse(response);
 }
 
@@ -622,12 +787,27 @@ const reader = readline.createInterface({
 let queue = Promise.resolve();
 reader.on("line", (line) => {
   if (!line.trim()) return;
+  let parsed = null;
+  let parseError = null;
+  try {
+    parsed = JSON.parse(line);
+  } catch (error) {
+    parseError = error;
+  }
+  if (
+    parseError === null &&
+    parsed &&
+    typeof parsed === "object" &&
+    parsed.type === "bridge_result"
+  ) {
+    // Bridge answers are out-of-band: they settle a pending agent.browsers
+    // promise and never enter the evaluation queue.
+    settleBridge(parsed);
+    return;
+  }
   queue = queue
     .then(async () => {
-      let request;
-      try {
-        request = JSON.parse(line);
-      } catch (error) {
+      if (parseError !== null) {
         writeResponse({
           id: null,
           ok: false,
@@ -644,6 +824,7 @@ reader.on("line", (line) => {
         });
         return;
       }
+      const request = parsed;
       if (!request || typeof request !== "object") {
         writeResponse({
           id: null,
@@ -699,6 +880,9 @@ class NodeReplManager:
         node_path: str | os.PathLike[str] | None = None,
         env: dict[str, str] | None = None,
         clock: Any = time.monotonic,
+        fresh_kernel: bool | None = None,
+        browser_bridge: Any = None,
+        bridge_timeout: float = 30.0,
     ) -> None:
         if max_sessions < 1:
             raise ValueError("max_sessions must be at least 1")
@@ -716,6 +900,15 @@ class NodeReplManager:
         self._node_path = str(node_path) if node_path is not None else None
         self._env_overrides = dict(env or {})
         self._clock = clock
+        if fresh_kernel is None:
+            fresh_kernel = os.environ.get(
+                "ATLAS_NODE_REPL_FRESH_KERNEL", ""
+            ).strip().casefold() in {"1", "true", "yes", "on"}
+        self._fresh_kernel = bool(fresh_kernel)
+        if bridge_timeout <= 0:
+            raise ValueError("bridge_timeout must be greater than zero")
+        self._bridge_timeout = float(bridge_timeout)
+        self.browser = BrowserFacade(browser_bridge)
         self._registry_lock = threading.RLock()
         self._sessions: dict[str, _NodeSession] = {}
         if workspace_root is None:
@@ -732,8 +925,15 @@ class NodeReplManager:
         *,
         timeout: float | None = None,
         workspace: str | os.PathLike[str] | None = None,
+        fresh_kernel: bool | None = None,
     ) -> NodeReplResult:
-        """Evaluate *code* in the persistent session named *session_id*."""
+        """Evaluate *code* in the persistent session named *session_id*.
+
+        ``fresh_kernel=True`` recreates the ``node:vm`` context for this call
+        (ZCode's per-call kernel) while keeping the process, workspace and the
+        browser facade attached. ``None`` uses the manager default
+        (``ATLAS_NODE_REPL_FRESH_KERNEL`` or the constructor argument).
+        """
         self._require_session_id(session_id)
         if not isinstance(code, str) or not code.strip():
             raise ValueError("code must be a non-empty string")
@@ -756,7 +956,12 @@ class NodeReplManager:
                         f"node repl session {session_id!r} is no longer running"
                     )
                     continue
-                return self._run_locked(session, code, effective_timeout)
+                return self._run_locked(
+                    session,
+                    code,
+                    effective_timeout,
+                    self._fresh_kernel if fresh_kernel is None else bool(fresh_kernel),
+                )
         raise last_error or NodeReplError(
             f"could not start a node repl session for {session_id!r}"
         )
@@ -768,6 +973,7 @@ class NodeReplManager:
         *,
         timeout: float | None = None,
         workspace: str | os.PathLike[str] | None = None,
+        fresh_kernel: bool | None = None,
     ) -> NodeReplResult:
         """Async wrapper: the blocking exchange runs in a worker thread."""
         return await asyncio.to_thread(
@@ -776,7 +982,16 @@ class NodeReplManager:
             code,
             timeout=timeout,
             workspace=workspace,
+            fresh_kernel=fresh_kernel,
         )
+
+    def status(self) -> dict[str, Any]:
+        """Manager diagnostics: kernel mode and whether a browser bridge is attached."""
+        return {
+            "fresh_kernel": bool(self._fresh_kernel),
+            "browser": browser_bridge_status(self.browser),
+            "max_sessions": self._max_sessions,
+        }
 
     def list_sessions(self) -> list[dict[str, Any]]:
         now = self._clock()
@@ -896,6 +1111,19 @@ class NodeReplManager:
         for name, value in self._env_overrides.items():
             if value is not None:
                 env[str(name)] = str(value)
+        env["ATLAS_NODE_REPL_BRIDGE_TIMEOUT_MS"] = str(
+            max(1000, int(round(self._bridge_timeout * 1000)))
+        )
+        # The CUA helper broker token is scoped to trusted processes only.
+        # Injected after scrubbing and explicit overrides so an inherited
+        # *_TOKEN variable can never mask or replace it; no provider (or an
+        # unverified/unhealthy helper) simply leaves the child without a token.
+        try:
+            from atlas.cua.process_tokens import trusted_process_env
+
+            env.update(trusted_process_env("node_repl"))
+        except Exception:  # noqa: BLE001 - Computer Use is optional for a REPL
+            pass
         return env
 
     def _spawn_locked(self, session_id: str, workspace: str) -> _NodeSession:
@@ -951,7 +1179,7 @@ class NodeReplManager:
 
     def _read_stdout(self, session: _NodeSession) -> None:
         stream = session.process.stdout
-        limit = self._max_output_bytes * 4 + 65536
+        limit = self._max_output_bytes * 4 + 65536 + _PROTOCOL_EXTRA_BYTES
         try:
             while True:
                 try:
@@ -1001,7 +1229,11 @@ class NodeReplManager:
         session.alive = False
 
     def _run_locked(
-        self, session: _NodeSession, code: str, timeout_seconds: float
+        self,
+        session: _NodeSession,
+        code: str,
+        timeout_seconds: float,
+        fresh_kernel: bool = False,
     ) -> NodeReplResult:
         request_id = uuid.uuid4().hex
         stdin = session.process.stdin
@@ -1026,6 +1258,7 @@ class NodeReplManager:
                 "id": request_id,
                 "code": code,
                 "timeout_ms": max(1, int(round(timeout_seconds * 1000))),
+                "fresh_kernel": bool(fresh_kernel),
             },
             ensure_ascii=False,
         )
@@ -1040,6 +1273,7 @@ class NodeReplManager:
                 f"node repl session {session.session_id!r} is not writable: {exc}"
             ) from exc
         deadline = started + timeout_seconds + _RESPONSE_GRACE_SECONDS
+        bridge_calls = 0
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0.0:
@@ -1102,12 +1336,21 @@ class NodeReplManager:
                 raise NodeReplProtocolError(
                     "the Node REPL protocol line was not a JSON object"
                 )
+            if response.get("type") == "bridge":
+                if response.get("id") == request_id:
+                    bridge_calls += 1
+                    self._answer_bridge_call(session, response)
+                else:
+                    logger.debug(
+                        "node_repl.late_bridge", session=session.session_id
+                    )
+                continue
             if response.get("id") != request_id:
                 logger.debug(
                     "node_repl.late_response", session=session.session_id
                 )
                 continue
-            result = self._build_result(session, response, started)
+            result = self._build_result(session, response, started, bridge_calls)
             session.last_used = self._clock()
             if result.timed_out:
                 # A vm timeout stops synchronous code, but an async continuation
@@ -1117,8 +1360,80 @@ class NodeReplManager:
                 self._terminate(session)
             return result
 
+    def _answer_bridge_call(
+        self, session: _NodeSession, request: dict[str, Any]
+    ) -> None:
+        """Answer one ``agent.browsers`` call from the REPL child.
+
+        The child blocks its evaluation on this line; a failure is delivered as
+        an ``ok:false`` bridge result (a rejected JS promise), never as a crash
+        of the REPL transport. An oversized result is refused rather than
+        flooding the protocol pipe.
+        """
+        bridge_id = request.get("bridge_id")
+        method = str(request.get("method") or "")
+        params = request.get("params")
+        if not isinstance(params, dict):
+            params = {}
+        try:
+            result = self.browser.call(method, params)
+            envelope: dict[str, Any] = {
+                "type": "bridge_result",
+                "bridge_id": bridge_id,
+                "ok": True,
+                "result": result,
+            }
+        except BrowserBridgeError as exc:
+            envelope = {
+                "type": "bridge_result",
+                "bridge_id": bridge_id,
+                "ok": False,
+                "error": {"message": str(exc), "code": exc.code},
+            }
+        except (TypeError, ValueError, KeyError, RuntimeError, OSError) as exc:
+            envelope = {
+                "type": "bridge_result",
+                "bridge_id": bridge_id,
+                "ok": False,
+                "error": {
+                    "message": f"{type(exc).__name__}: {exc}",
+                    "code": "browser_bridge_error",
+                },
+            }
+        payload = json.dumps(envelope, ensure_ascii=False, default=str)
+        if len(payload.encode("utf-8")) > MAX_RESPONSE_BYTES + 65536:
+            payload = json.dumps({
+                "type": "bridge_result",
+                "bridge_id": bridge_id,
+                "ok": False,
+                "error": {
+                    "message": "browser bridge result exceeded the 32 MiB cap",
+                    "code": "browser_response_too_large",
+                },
+            })
+        stdin = session.process.stdin
+        if stdin is None or stdin.closed:
+            self._discard_session(session)
+            raise NodeReplError(
+                f"node repl session {session.session_id!r} lost stdin while answering "
+                "a browser bridge call"
+            )
+        try:
+            stdin.write(payload + "\n")
+            stdin.flush()
+        except (OSError, ValueError) as exc:
+            self._discard_session(session)
+            raise NodeReplError(
+                f"node repl session {session.session_id!r} could not answer a browser "
+                f"bridge call: {exc}"
+            ) from exc
+
     def _build_result(
-        self, session: _NodeSession, response: dict[str, Any], started: float
+        self,
+        session: _NodeSession,
+        response: dict[str, Any],
+        started: float,
+        bridge_calls: int = 0,
     ) -> NodeReplResult:
         stdout, stdout_truncated = _bound_text(
             str(response.get("stdout") or ""), self._max_output_bytes
@@ -1143,6 +1458,22 @@ class NodeReplManager:
             duration_ms = round(float(raw_duration), 3)
         else:
             duration_ms = round((time.monotonic() - started) * 1000.0, 3)
+        images: list[dict[str, str]] = []
+        raw_images = response.get("images")
+        if isinstance(raw_images, list):
+            for item in raw_images[:MAX_EMIT_IMAGES]:
+                if not isinstance(item, dict):
+                    continue
+                data_url = str(item.get("data_url") or "")
+                if (
+                    not data_url.startswith("data:image/")
+                    or len(data_url) > MAX_IMAGE_DATA_URL_CHARS
+                ):
+                    continue
+                images.append({
+                    "data_url": data_url,
+                    "name": str(item.get("name") or "image")[:120],
+                })
         return NodeReplResult(
             session_id=session.session_id,
             ok=ok,
@@ -1156,6 +1487,8 @@ class NodeReplManager:
             value_truncated=bool(response.get("value_truncated")),
             stdout_truncated=bool(response.get("stdout_truncated")) or stdout_truncated,
             stderr_truncated=bool(response.get("stderr_truncated")) or stderr_truncated,
+            images=tuple(images),
+            bridge_calls=int(bridge_calls),
         )
 
     def _terminate(self, session: _NodeSession) -> None:

@@ -331,6 +331,7 @@ class HostedShareRequest(BaseModel):
     retention_days: int = 30
     include_tools: bool = True
     include_thinking: bool = False
+    turn_ids: list[str] = []
 
 
 class ConversationUiMetadataRequest(BaseModel):
@@ -713,22 +714,220 @@ async def get_conversation_timeline(
     return await asyncio.to_thread(load_timeline)
 
 
+class SessionEventRecord(BaseModel):
+    """Typed, sequence-addressed row from the durable session journal.
+
+    ``eventId`` is stable for one row (``session:seq``); ``sequenceNumber`` is
+    the append cursor clients use for gap-free replay. The legacy snake_case
+    keys are also present on the wire so existing renderers keep working.
+    """
+
+    eventId: str
+    sequenceNumber: int
+    type: str
+    createdAt: str
+    payload: dict[str, Any] = {}
+
+
+_SESSION_EVENT_ALLOWED_KINDS = frozenset({
+    "hook.ran",
+    "turn/start", "turn/end", "step/start", "step/end",
+    "message/append", "model/stream",
+    "session.rewind", "compaction/start", "compaction/end",
+    "todo.updated", "workspace/changes", "attempt/failed",
+    "appserver.request", "inbox.enqueued", "inbox.consumed", "inbox.queue_state",
+})
+
+#: Keys that are identifiers/counters rather than free text. This is the
+#: fallback whitelist for event families that do not have a dedicated schema.
+_SESSION_EVENT_SAFE_KEYS = frozenset({
+    "event", "name", "sourceKind", "status", "duration_ms", "exit_code",
+    "run_id", "turn_id", "turn", "step", "steps", "reason", "phase",
+    "previous", "elapsed_ms", "attempt", "attempt_id", "index", "type",
+    "message_id", "role", "tool_name", "tool_call_id", "has_tool_calls",
+    "request_id", "session_id", "instance_id", "kind", "state", "action",
+    "outcome", "verdict", "seq", "count", "chars",
+})
+_MODEL_STREAM_SAFE_KEYS = frozenset({
+    "type", "attempt", "attempt_id", "index", "id", "name", "chars",
+})
+_MESSAGE_APPEND_SAFE_KEYS = frozenset({
+    "message_id", "role", "tool_name", "tool_call_id", "has_tool_calls",
+})
+
+
+def _sanitize_session_event_payload(kind: str, payload: Any) -> dict[str, Any]:
+    """Fail closed on unknown payload keys; never leak commands/paths/secrets."""
+    if not isinstance(payload, dict):
+        return {}
+    if kind == "hook.ran":
+        from atlas.runtime.hook_history import WHITELIST_FIELDS
+
+        return {key: value for key, value in payload.items() if key in WHITELIST_FIELDS}
+    if kind == "message/append":
+        return {
+            key: value for key, value in payload.items()
+            if key in _MESSAGE_APPEND_SAFE_KEYS
+        }
+    if kind == "model/stream":
+        cleaned = {
+            key: value for key, value in payload.items()
+            if key in _MODEL_STREAM_SAFE_KEYS
+        }
+        event_type = str(payload.get("type") or "")
+        if event_type in {"text_delta", "refusal_delta"} and isinstance(
+            payload.get("delta"), str
+        ):
+            cleaned["delta"] = payload["delta"]
+        elif event_type == "reasoning_delta":
+            # Reasoning text stays local; readers only need progress shape.
+            cleaned["delta_chars"] = len(str(payload.get("delta") or ""))
+        elif event_type == "tool_call_delta":
+            cleaned["argument_chars"] = len(str(payload.get("arguments") or ""))
+        return cleaned
+    return {
+        key: value for key, value in payload.items()
+        if key in _SESSION_EVENT_SAFE_KEYS
+    }
+
+
+def _resolve_session_event_kinds(kind: str | None, kinds: str | None) -> tuple[str, ...]:
+    """Parse and validate the requested event families.
+
+    ``kinds`` is the new multi-family surface. The singular ``kind`` parameter
+    keeps its original hook-only contract so existing renderers cannot start
+    reading transcript/message families by accident.
+    """
+    if not isinstance(kinds, str):
+        kinds = None
+    if not isinstance(kind, str):
+        kind = None
+    if kinds is not None and kinds.strip():
+        requested = [item.strip() for item in str(kinds).split(",") if item.strip()]
+    elif kind is not None:
+        if str(kind) != "hook.ran":
+            raise HTTPException(status_code=422, detail="kind must be 'hook.ran'")
+        requested = [str(kind)]
+    else:
+        requested = ["hook.ran"]
+    if not requested:
+        raise HTTPException(status_code=422, detail="at least one event kind is required")
+    unknown = [item for item in requested if item not in _SESSION_EVENT_ALLOWED_KINDS]
+    if unknown:
+        raise HTTPException(
+            status_code=422,
+            detail=(
+                "unsupported session event kind(s): "
+                + ", ".join(sorted(unknown))
+            ),
+        )
+    return tuple(dict.fromkeys(requested))
+
+
+def _load_session_event_records(
+    state_db: Path,
+    conversation_id: str,
+    *,
+    kinds: tuple[str, ...],
+    after_seq: int,
+    limit: int,
+    latest_turn_only: bool,
+    newest: bool = True,
+) -> list[dict[str, Any]]:
+    """Scan the journal and return the newest ``limit`` typed records.
+
+    ``model/stream`` is a transient per-token family. With
+    ``latest_turn_only`` (the default) only rows written after the newest
+    ``turn/start`` are returned, which is the read-side half of ZCode's
+    turn-window eviction: an old turn's deltas can never flood a live view.
+    """
+    from atlas.engine.state.atlas_state import SessionDB
+    from atlas.engine.state.atlas_state_events import read_valid_session_events
+
+    matched: list[dict[str, Any]] = []
+    cursor = max(0, int(after_seq))
+    latest_turn_seq = 0
+    with SessionDB(db_path=state_db) as db:
+        while True:
+            page, _truncated = read_valid_session_events(
+                db, conversation_id, after_seq=cursor, limit=1000,
+            )
+            if not page:
+                break
+            for row in page:
+                event_type = str(row.get("event_type") or "")
+                seq = int(row.get("seq") or 0)
+                if event_type == "turn/start":
+                    latest_turn_seq = max(latest_turn_seq, seq)
+                if event_type not in kinds:
+                    continue
+                if (
+                    latest_turn_only
+                    and event_type == "model/stream"
+                    and latest_turn_seq
+                    and seq <= latest_turn_seq
+                ):
+                    continue
+                payload = _sanitize_session_event_payload(event_type, row.get("payload"))
+                record = {
+                    "eventId": f"{conversation_id}:{seq}",
+                    "sequenceNumber": seq,
+                    "type": event_type,
+                    "createdAt": str(row.get("created_at") or ""),
+                    # Legacy aliases (the existing renderer and tests read them).
+                    "seq": seq,
+                    "event_type": event_type,
+                    "created_at": str(row.get("created_at") or ""),
+                    "payload": payload,
+                }
+                matched.append(record)
+            next_seq = int(page[-1]["seq"])
+            if next_seq <= cursor:
+                break
+            cursor = next_seq
+            if newest and len(matched) > limit * 4:
+                matched = matched[-limit:]
+            if len(page) < 1000:
+                break
+        # Re-apply the turn filter now that the whole scan knows the latest
+        # turn boundary (a live tail may have started inside this page).
+        if latest_turn_only:
+            matched = [
+                item for item in matched
+                if not (
+                    item["event_type"] == "model/stream"
+                    and latest_turn_seq
+                    and int(item["seq"]) <= latest_turn_seq
+                )
+            ]
+    if newest:
+        return matched[-max(1, int(limit)):]
+    return matched[: max(1, int(limit))]
+
+
 @router.get("/api/conversations/{conversation_id}/session-events")
 async def get_conversation_session_events(
     services: Annotated[AppServices, Depends(get_app_services)],
     conversation_id: str,
-    kind: str = Query("hook.ran"),
+    kind: str | None = Query(None),
+    kinds: str | None = Query(None),
+    after_seq: int = Query(0, ge=0),
+    latest_turn_only: bool = Query(True),
     limit: int = Query(200, ge=1, le=500),
 ) -> list[dict[str, Any]]:
-    """Read-only latest session events of one kind in append order.
+    """Latest durable session events, in append order.
 
-    Only ``hook.ran`` is exposed for now. Its journal payload is written
-    whitelisted by :mod:`atlas.runtime.hook_history`; the projection below
-    re-applies that whitelist so a legacy or foreign row cannot leak a
-    command, stdout/stderr, tool input or a filesystem path into the renderer.
+    Defaults to the old ``hook.ran`` projection. ``kinds`` accepts a
+    comma-separated family list (``turn/start,turn/end,model/stream``);
+    ``after_seq`` is the durable cursor and ``latest_turn_only`` applies the
+    transient model-stream retention window. Payloads are whitelisted per
+    family so hook commands, paths and reasoning text never leak.
     """
-    if kind != "hook.ran":
-        raise HTTPException(status_code=422, detail="kind must be 'hook.ran'")
+    resolved = _resolve_session_event_kinds(kind, kinds)
+    if not isinstance(after_seq, int) or isinstance(after_seq, bool):
+        after_seq = 0
+    if not isinstance(latest_turn_only, bool):
+        latest_turn_only = True
     memory = services.memory
     if memory is None:
         from atlas import server as _atlas_server
@@ -744,43 +943,436 @@ async def get_conversation_session_events(
     if not state_db.is_file():
         return []
 
-    from atlas.engine.state.atlas_state import SessionDB
-    from atlas.engine.state.atlas_state_events import read_valid_session_events
-    from atlas.runtime.hook_history import WHITELIST_FIELDS
+    return await asyncio.to_thread(
+        _load_session_event_records,
+        state_db,
+        conversation_id,
+        kinds=resolved,
+        after_seq=after_seq,
+        limit=limit,
+        latest_turn_only=latest_turn_only,
+    )
 
-    def load_events() -> list[dict[str, Any]]:
-        matched: list[dict[str, Any]] = []
+
+@router.get("/api/conversations/{conversation_id}/session-events/page")
+async def get_conversation_session_event_page(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    conversation_id: str,
+    kinds: str | None = Query(None),
+    after_seq: int = Query(0, ge=0),
+    latest_turn_only: bool = Query(True),
+    limit: int = Query(200, ge=1, le=500),
+) -> dict[str, Any]:
+    """Cursor page over the durable session journal.
+
+    ``next_cursor`` is the last returned sequence (or the supplied cursor when
+    the page is empty); ``has_more`` says whether at least one newer matching
+    row exists. The page shape is the stable transport contract; the raw list
+    endpoint above remains for compatibility.
+    """
+    requested_kinds = (
+        kinds if isinstance(kinds, str) and kinds.strip()
+        else "turn/start,turn/end"
+    )
+    resolved = _resolve_session_event_kinds(None, requested_kinds)
+    if not isinstance(after_seq, int) or isinstance(after_seq, bool):
         after_seq = 0
-        with SessionDB(db_path=state_db) as db:
-            while True:
-                page, _truncated = read_valid_session_events(
-                    db, conversation_id, after_seq=after_seq, limit=1000,
-                )
-                if not page:
-                    break
-                for row in page:
-                    if row.get("event_type") != kind:
-                        continue
-                    payload = row.get("payload")
-                    matched.append({
-                        "seq": row.get("seq"),
-                        "event_type": kind,
-                        "created_at": row.get("created_at"),
-                        "payload": {
-                            key: value for key, value in (payload or {}).items()
-                            if key in WHITELIST_FIELDS
-                        } if isinstance(payload, dict) else {},
-                    })
-                next_seq = int(page[-1]["seq"])
-                if next_seq <= after_seq or len(page) < 1000:
-                    break
-                after_seq = next_seq
-                # Keep the newest `limit` while scanning a long session.
-                if len(matched) > limit * 4:
-                    matched = matched[-limit:]
-        return matched[-limit:]
+    if not isinstance(latest_turn_only, bool):
+        latest_turn_only = True
+    memory = services.memory or _server().memory
+    if memory is None:
+        raise HTTPException(status_code=503, detail="Conversation store is unavailable")
+    if await memory.get_conversation(conversation_id) is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    from atlas.config import DATA_ROOT
 
-    return await asyncio.to_thread(load_events)
+    state_db = DATA_ROOT / "engine" / "state.db"
+    if not state_db.is_file():
+        return {
+            "items": [], "next_cursor": None, "has_more": False,
+            "high_water": after_seq, "kinds": list(resolved),
+        }
+    records = await asyncio.to_thread(
+        _load_session_event_records,
+        state_db,
+        conversation_id,
+        kinds=resolved,
+        after_seq=after_seq,
+        limit=limit + 1,
+        latest_turn_only=latest_turn_only,
+        newest=False,
+    )
+    has_more = len(records) > limit
+    items = records[:limit]
+    return {
+        "items": items,
+        "next_cursor": int(items[-1]["sequenceNumber"]) if items else None,
+        "has_more": has_more,
+        "high_water": max(
+            [int(item["sequenceNumber"]) for item in items],
+            default=after_seq,
+        ),
+        "kinds": list(resolved),
+    }
+
+
+@router.get("/api/conversations/{conversation_id}/session-events/replay")
+async def replay_conversation_session_events(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    conversation_id: str,
+    after_seq: int = Query(0, ge=0),
+    latest_turn_only: bool = Query(True),
+) -> dict[str, Any]:
+    """Cold-replay the live turn/step/stream state from the durable journal.
+
+    A restarted client uses this after its cursor to rebuild exactly the state
+    it missed; reasoning text is reported only as a character count.
+    """
+    memory = services.memory or _server().memory
+    if memory is None:
+        raise HTTPException(status_code=503, detail="Conversation store is unavailable")
+    if await memory.get_conversation(conversation_id) is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    if not isinstance(after_seq, int) or isinstance(after_seq, bool):
+        after_seq = 0
+    if not isinstance(latest_turn_only, bool):
+        latest_turn_only = True
+    from atlas.config import DATA_ROOT
+    from atlas.engine.session_sync import replay_session_events
+
+    replay = await asyncio.to_thread(
+        replay_session_events, DATA_ROOT / "engine", conversation_id,
+        after_seq=after_seq, latest_turn_only=latest_turn_only,
+    )
+    return {
+        "eventId": f"{conversation_id}:{replay['high_water']}",
+        "sequenceNumber": replay["high_water"],
+        **replay,
+    }
+
+
+class SessionLifecycleAction(BaseModel):
+    """Cold-activation operation for one conversation runtime."""
+
+    action: str
+    workspace: str | None = None
+    expected_generation: int | None = None
+    request_id: str | None = None
+
+
+@router.get("/api/conversations/{conversation_id}/lifecycle")
+async def get_conversation_lifecycle(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    conversation_id: str,
+) -> dict[str, Any]:
+    """Current session runtime phase plus durable generation/revision watermarks."""
+    memory = services.memory or _server().memory
+    if memory is None:
+        raise HTTPException(status_code=503, detail="Conversation store is unavailable")
+    conversation = await memory.get_conversation(conversation_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    from atlas.config import DATA_ROOT
+    from atlas.engine.session_sync import read_session_lifecycle
+
+    durable = await asyncio.to_thread(
+        read_session_lifecycle, DATA_ROOT / "engine", conversation_id,
+    )
+    presence: dict[str, Any] | None = None
+    try:
+        from atlas.engine.session_presence import read_session_presence
+
+        presence = await asyncio.to_thread(
+            read_session_presence, DATA_ROOT / "engine", conversation_id,
+        )
+    except (OSError, ValueError, TypeError, RuntimeError, ImportError):
+        presence = None
+    registry = getattr(services.session_projections, "lifecycle", None)
+    if registry is None:
+        return {
+            "session_id": conversation_id,
+            "phase": "unloaded",
+            "generation": durable.get("durable_generation", 0),
+            "revision": 0,
+            "workspace": durable.get("workspace"),
+            "durable": durable,
+            "presence": presence,
+        }
+    snapshot = registry.reconcile(
+        conversation_id,
+        durable_revision=int(durable.get("durable_revision") or 0),
+        durable_generation=int(durable.get("durable_generation") or 0),
+    )
+    return {**snapshot.as_dict(), "durable": durable, "presence": presence}
+
+
+@router.post("/api/conversations/{conversation_id}/lifecycle")
+async def update_conversation_lifecycle(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    conversation_id: str,
+    body: SessionLifecycleAction,
+) -> dict[str, Any]:
+    """Cold-activate, stop, restart or dispose one session runtime.
+
+    This owns the per-session phase/generation state machine; it does not start
+    an agent turn. ``ensure_ready`` validates the durable session exists before
+    marking the runtime ready, which is the cold-open path a desktop resume uses.
+    """
+    memory = services.memory or _server().memory
+    if memory is None:
+        raise HTTPException(status_code=503, detail="Conversation store is unavailable")
+    conversation = await memory.get_conversation(conversation_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    from atlas.config import DATA_ROOT
+    from atlas.engine.session_sync import claim_session_admission, read_session_lifecycle
+    from atlas.session_projections import (
+        SessionLifecycleError,
+        SessionWorkspaceConflictError,
+    )
+
+    action = str(body.action or "").strip().lower()
+    if action not in {"ensure_ready", "stop", "restart", "dispose"}:
+        raise HTTPException(
+            status_code=422,
+            detail="action must be ensure_ready, stop, restart or dispose",
+        )
+    durable = await asyncio.to_thread(
+        read_session_lifecycle, DATA_ROOT / "engine", conversation_id,
+    )
+    registry = services.session_projections.lifecycle
+    workspace = body.workspace or conversation.get("workspace") or durable.get("workspace")
+    admission: dict[str, Any] | None = None
+    if action in {"ensure_ready", "restart"}:
+        # The durable admission claim is the cross-process half of activation;
+        # the registry still owns the observable phase for this process.
+        try:
+            admission = await asyncio.to_thread(
+                claim_session_admission, DATA_ROOT / "engine", conversation_id,
+                request_id=str(body.request_id or "session-lifecycle-ensure"),
+                workspace=str(workspace) if workspace else None,
+            )
+        except (OSError, ValueError, TypeError, RuntimeError, ImportError) as exc:
+            admission = {"claimed": False, "claim_error": type(exc).__name__}
+        if admission.get("generation") is not None:
+            durable = {
+                **durable,
+                "durable_generation": max(
+                    int(durable.get("durable_generation") or 0),
+                    int(admission.get("generation") or 0),
+                ),
+            }
+    try:
+        if action == "ensure_ready":
+            current = registry.snapshot(conversation_id)
+            if current.phase.value == "ready":
+                snapshot = registry.reconcile(
+                    conversation_id,
+                    durable_revision=int(durable.get("durable_revision") or 0),
+                    durable_generation=int(durable.get("durable_generation") or 0),
+                )
+            else:
+                snapshot = registry.begin(
+                    conversation_id,
+                    workspace=str(workspace) if workspace else None,
+                    expected_generation=body.expected_generation,
+                )
+                snapshot = registry.ready(conversation_id)
+        elif action == "restart":
+            snapshot = registry.restart(
+                conversation_id, workspace=str(workspace) if workspace else None,
+            )
+            snapshot = registry.ready(conversation_id)
+        elif action == "stop":
+            current = registry.snapshot(conversation_id)
+            if current.phase.value in {"starting", "ready", "faulted"}:
+                registry.stop(conversation_id)
+            snapshot = registry.unload(conversation_id)
+        else:  # dispose
+            snapshot = registry.unload(conversation_id)
+    except SessionWorkspaceConflictError as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "SESSION_WORKSPACE_CONFLICT",
+                "message": str(exc),
+                "workspace": exc.workspace,
+                "owner": exc.owner,
+            },
+        ) from exc
+    except SessionLifecycleError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    snapshot = registry.reconcile(
+        conversation_id,
+        durable_revision=int(durable.get("durable_revision") or 0),
+        durable_generation=int(durable.get("durable_generation") or 0),
+    )
+    presence: dict[str, Any] | None = None
+    try:
+        from atlas.engine.session_presence import (
+            SessionPresenceConflictError,
+            read_session_presence,
+            register_session_presence,
+            unregister_session_presence,
+        )
+
+        if action in {"ensure_ready", "restart"} and snapshot.phase.value == "ready":
+            presence = await asyncio.to_thread(
+                register_session_presence, DATA_ROOT / "engine", conversation_id,
+                workspace=str(workspace) if workspace else None,
+                generation=snapshot.generation,
+                state="ready",
+            )
+        elif action in {"stop", "dispose"}:
+            await asyncio.to_thread(
+                unregister_session_presence, DATA_ROOT / "engine", conversation_id,
+            )
+            presence = None
+        else:
+            presence = await asyncio.to_thread(
+                read_session_presence, DATA_ROOT / "engine", conversation_id,
+            )
+    except SessionPresenceConflictError as exc:
+        # A live runtime in another process already owns this workspace. The
+        # in-process registry has not been unloaded, so it still reflects the
+        # request; the durable/presence view is the honest cross-process answer.
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "SESSION_RUNTIME_CONFLICT",
+                "message": str(exc),
+                "workspace": exc.workspace,
+                "owner": exc.owner,
+                "owner_pid": exc.owner_pid,
+            },
+        ) from exc
+    except (OSError, ValueError, TypeError, RuntimeError, ImportError):
+        presence = None
+    return {
+        **snapshot.as_dict(), "durable": durable, "admission": admission,
+        "presence": presence,
+    }
+
+
+@router.get("/api/conversations/{conversation_id}/context-composition")
+async def get_conversation_context_composition(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    conversation_id: str,
+    model_window: int = Query(0, alias="modelWindow", ge=0, le=4_000_000),
+) -> dict[str, Any]:
+    """Recorded context composition when available, else a next-request preview.
+
+    The preview is a simulation over durable inputs: the base Atlas system
+    prompt, layered project instructions, available tool schemas and the
+    persisted conversation. It is explicitly ``recorded: false`` because the
+    preview cannot see a live run's transient turn context.
+    """
+    memory = services.memory or _server().memory
+    if memory is None:
+        raise HTTPException(status_code=503, detail="Conversation store is unavailable")
+    conversation = await memory.get_conversation(conversation_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="Conversation not found")
+    from atlas.config import DATA_ROOT
+    from atlas.engine.agent.context_composition import (
+        preview_context_composition,
+        query_context_composition,
+        recorded_context_composition,
+    )
+    from atlas.engine.session_sync import read_session_messages
+
+    messages = await asyncio.to_thread(
+        read_session_messages, DATA_ROOT / "engine", conversation_id, limit=1000,
+    )
+    workspace = conversation.get("workspace")
+    project_text = ""
+    if isinstance(workspace, str) and workspace and not workspace.startswith("ssh://"):
+        try:
+            from atlas.agent.project_instructions import load_project_instructions
+
+            rules = await asyncio.to_thread(load_project_instructions, workspace, trusted=True)
+            project_text = "\n\n".join(
+                f"Workspace instructions from {row.get('path')}:\n{row.get('content')}"
+                for row in rules if isinstance(row, dict) and row.get("content")
+            )
+        except (OSError, ValueError, TypeError, RuntimeError):
+            project_text = ""
+    tool_text = ""
+    try:
+        from atlas.engine.tools.registry import registry
+
+        entries = []
+        for entry in registry.get_all_entries()[:200]:
+            check = getattr(entry, "check_fn", None)
+            if callable(check):
+                try:
+                    if not check():
+                        continue
+                except Exception:  # noqa: BLE001 - an unavailable tool is simply not previewed
+                    continue
+            entries.append({
+                "name": getattr(entry, "name", ""),
+                "description": getattr(entry, "description", ""),
+                "parameters": getattr(entry, "schema", {}),
+            })
+        tool_text = str(entries)
+    except (ImportError, OSError, ValueError, TypeError, AttributeError):
+        tool_text = ""
+    from atlas.engine.atlas_runtime import _ATLAS_SOUL
+
+    # The preview path is also the production caller of the deterministic
+    # context assembler: it exercises the same instruction/file/session section
+    # policy the CLI uses, so "what would the next prompt contain" is not a
+    # second implementation. The draft itself still comes from the recorded
+    # conversation inputs below; the assembly stats are diagnostic and bounded.
+    assembly: dict[str, Any] | None = None
+    if isinstance(workspace, str) and workspace and not workspace.startswith("ssh://"):
+        try:
+            from atlas.context_assembly import AssemblyBudget, ContextAssembler
+
+            budget = AssemblyBudget(
+                total_tokens=max(16_000, min(200_000, int(model_window or 200_000))),
+            )
+            assembled = await asyncio.to_thread(
+                ContextAssembler(workspace, budget=budget).assemble,
+                system=_ATLAS_SOUL,
+                workspace=f"Primary working directory: {workspace}",
+                include_time_context=False,
+            )
+            assembly = {
+                "used_tokens": assembled.used_tokens,
+                "truncated": assembled.truncated,
+                "sections": [
+                    {
+                        "kind": render.kind.value,
+                        "label": render.label,
+                        "used_tokens": render.used_tokens,
+                        "limit_tokens": render.limit_tokens,
+                        "truncated": render.truncated,
+                        "dropped": list(render.dropped),
+                    }
+                    for render in assembled.sections
+                ],
+            }
+        except (ImportError, OSError, ValueError, TypeError, RuntimeError):
+            assembly = None
+
+    draft = preview_context_composition(
+        system=_ATLAS_SOUL,
+        project_instructions=project_text,
+        environment=f"Primary working directory: {workspace or ''}",
+        tool_definitions=tool_text,
+        conversation=messages,
+        model_window=model_window,
+    )
+    return {
+        "conversationId": conversation_id,
+        **query_context_composition(
+            recorded=recorded_context_composition(conversation_id),
+            draft=draft,
+        ),
+        **({"assembly": assembly} if assembly is not None else {}),
+    }
 
 
 @router.post("/api/conversations/{conversation_id}/handoff-summary")
@@ -1091,6 +1683,21 @@ async def create_hosted_conversation_share(
                 messages.append({"role": "thinking", "content": redact(thinking), "created_at": str(item.get("created_at") or "")})
         if req.include_tools and isinstance(metadata, dict) and metadata.get("tool_calls"):
             messages.append({"role": "tool", "content": redact(json.dumps(metadata["tool_calls"], ensure_ascii=False, indent=2)), "created_at": str(item.get("created_at") or "")})
+    if req.turn_ids:
+        selected = {str(value).strip() for value in req.turn_ids if str(value).strip()}
+        if not selected or len(selected) > 500:
+            raise HTTPException(status_code=422, detail="分享轮次选择无效")
+        turns: dict[str, list[dict[str, Any]]] = {}
+        current = 0
+        for message in messages:
+            if message["role"] == "user":
+                current += 1
+            elif current == 0:
+                current = 1
+            turns.setdefault(str(current), []).append(message)
+        if selected.difference(turns):
+            raise HTTPException(status_code=422, detail="分享轮次不存在")
+        messages = [message for turn_id, items in turns.items() if turn_id in selected for message in items]
     try:
         result = ConversationShareStore().create(conversation_id=conversation_id,
             title=str(conversation.get("title") or "Atlas conversation"), base_url=req.base_url,
@@ -1524,9 +2131,9 @@ async def update_conversation(
     assert memory is not None
     values = req.model_dump(exclude_unset=True)
     memory_options = {key: values.pop(key) for key in ("use_memories", "generate_memories") if key in values}
-    if values.get("permission_mode") not in {
-        None, "full_access", "ask_each", "ask_writes", "auto_file", "plan", "read_only",
-    }:
+    from atlas.permission_modes import is_valid_permission_mode
+
+    if not is_valid_permission_mode(values.get("permission_mode")) and values.get("permission_mode") is not None:
         raise HTTPException(status_code=400, detail="invalid permission_mode")
     paths = values.get("allowed_paths")
     if paths is not None and any(

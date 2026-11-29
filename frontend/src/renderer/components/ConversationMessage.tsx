@@ -1,5 +1,5 @@
 import { t } from '../services/i18n';
-import { Children, createElement, isValidElement, memo, useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { Children, createElement, isValidElement, memo, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { defaultRehypePlugins, defaultRemarkPlugins, Streamdown, type Components } from 'streamdown';
 import { cjk } from '@streamdown/cjk';
 import { createMathPlugin } from '@streamdown/math';
@@ -15,6 +15,8 @@ import CodeBlock, { AccessibleContextMenu, CsvMarkdownTable, type ContextAction 
 import ImagePreview from './message-actions/ImagePreview';
 import FeedbackActions from './message-actions/FeedbackActions';
 import SentMediaGallery, { type SentMediaItem } from './media/SentMediaGallery';
+import GenUiMessageContent from './gen-ui/GenUiMessageContent';
+import { hasGenUiReference, stripGenUiReferences } from './gen-ui/references';
 import { useAtlasStore } from '../store/useAtlasStore';
 import { api } from '../services/api';
 
@@ -202,7 +204,7 @@ const plainComponents = Object.fromEntries(PLAIN_TAGS.map((tag) => [tag, ({ node
 const codeLanguage = (className?: string) => className?.match(/(?:^|\s)language-([^\s]+)/)?.[1];
 
 // ```mermaid blocks become diagrams once the reply settles; every other code block renders as usual.
-function markdownComponents(streaming: boolean): Components {
+function markdownComponents(streaming: boolean, onAttachAnnotatedImage?: (pngDataUrl: string) => void | boolean): Components {
   return {
     ...plainComponents,
     code({ className, children, node, ...rest }) {
@@ -217,10 +219,10 @@ function markdownComponents(streaming: boolean): Components {
       if (!child || !isValidElement<CodeElementProps>(child)) return <pre>{children}</pre>;
       if (child.type === MermaidBlock) return <>{children}</>;
       const language = child.props['data-code-language'] ?? codeLanguage(child.props.className);
-      return <CodeBlock source={plainText(child.props.children).replace(/\n$/, '')} language={language}>{children}</CodeBlock>;
+      return <CodeBlock source={plainText(child.props.children).replace(/\n$/, '')} language={language} onAttachAnnotatedImage={onAttachAnnotatedImage}>{children}</CodeBlock>;
     },
     img({ src, alt, title }) {
-      return <ImagePreview src={typeof src === 'string' ? src : undefined} alt={alt} title={title} />;
+      return <ImagePreview src={typeof src === 'string' ? src : undefined} alt={alt} title={title} onAttachAnnotatedImage={onAttachAnnotatedImage} />;
     },
     table: ({ children }) => <CsvMarkdownTable>{children}</CsvMarkdownTable>,
     a({ href, children, node, ...rest }) {
@@ -238,8 +240,6 @@ function markdownComponents(streaming: boolean): Components {
     },
   };
 }
-const STATIC_COMPONENTS = markdownComponents(false);
-const STREAMING_COMPONENTS = markdownComponents(true);
 
 // 照 ZCode message.tsx：`1~2` 这类中文常见写法别被当成删除线（GFM 与 CJK 删除线扩展默认都开 singleTilde）。
 function disableSingleTilde(plugin: Pluggable): Pluggable {
@@ -264,10 +264,11 @@ const LINK_SAFETY = { enabled: false } as const;
  * 照 ZCode：只有真正在流式时才用 streaming 模式 + 补全未闭合语法（remend）；
  * 已结束消息一律 static，否则 remend 会把 `./src/**\/*` 误补出 `**`。
  */
-function MarkdownBody({ content, streaming }: { content: string; streaming: boolean }) {
+function MarkdownBody({ content, streaming, onAttachAnnotatedImage }: { content: string; streaming: boolean; onAttachAnnotatedImage?: (pngDataUrl: string) => void | boolean }) {
+  const components = useMemo(() => markdownComponents(streaming, onAttachAnnotatedImage), [streaming, onAttachAnnotatedImage]);
   return <div data-message-content className="prose-atlas">
     <Streamdown mode={streaming ? 'streaming' : 'static'} parseIncompleteMarkdown={streaming}
-      components={streaming ? STREAMING_COMPONENTS : STATIC_COMPONENTS} plugins={STREAMDOWN_PLUGINS}
+      components={components} plugins={STREAMDOWN_PLUGINS}
       remarkPlugins={REMARK_PLUGINS} rehypePlugins={REHYPE_PLUGINS} linkSafety={LINK_SAFETY}
       controls={false} animated={false} isAnimating={false}>{content}</Streamdown>
   </div>;
@@ -282,7 +283,7 @@ export function FormattedMessageContent({ content }: { content: string }) {
  * One chat turn. The user speaks in the UI face inside a bubble; Atlas answers in serif, unboxed.
  * memo 化：历史消息在流式输出期间属性不变，不随每次 delta 重渲染。
  */
-const ConversationMessage = memo(function ConversationMessage({ id, role, content, username, status, working = false, continued = false, note, actions, streaming = false, memoryCitations = [], createdAt, media }: {
+const ConversationMessage = memo(function ConversationMessage({ id, role, content, username, status, working = false, continued = false, note, actions, streaming = false, memoryCitations = [], createdAt, media, onAttachAnnotatedImage }: {
   id?: string;
   role: 'user' | 'assistant'; content: string; username: string; status?: string; working?: boolean;
   /** Small label above a user bubble, e.g. that it was folded into a running task. */
@@ -297,6 +298,8 @@ const ConversationMessage = memo(function ConversationMessage({ id, role, conten
   streaming?: boolean;
   memoryCitations?: string[];
   createdAt?: string;
+  /** Add an annotation-composited PNG from an inline image preview to the composer. */
+  onAttachAnnotatedImage?: (pngDataUrl: string) => void | boolean;
 }) {
   const [showTimestamp, setShowTimestamp] = useState(() => { try { return localStorage.getItem('atlas.preference.message-timestamps') === 'true'; } catch { return false; } });
   useEffect(() => { const update = () => { try { setShowTimestamp(localStorage.getItem('atlas.preference.message-timestamps') === 'true'); } catch { setShowTimestamp(false); } }; window.addEventListener('atlas:message-timestamps-changed', update); return () => window.removeEventListener('atlas:message-timestamps-changed', update); }, []);
@@ -311,6 +314,14 @@ const ConversationMessage = memo(function ConversationMessage({ id, role, conten
   const [citationDetails, setCitationDetails] = useState<Record<string, { path: string; text: string; ref: string }>>({});
   const [citationError, setCitationError] = useState('');
   const apiBaseUrl = useAtlasStore((state) => state.apiBaseUrl);
+  const genUiSessionId = useAtlasStore((state) => state.activeConversationId ?? '');
+  const genUiWorkspace = useAtlasStore((state) => {
+    const conversation = state.conversations.find((item) => item.id === state.activeConversationId);
+    return conversation?.worktree_path || conversation?.workspace || '';
+  });
+  // `::visualize` directives are a rendering instruction, not sentence text:
+  // keep them out of copied Markdown while the source view still shows them.
+  const copyContent = role === 'assistant' && hasGenUiReference(content) ? stripGenUiReferences(content, !streaming) : content;
   const loadCitations = async () => {
     if (citationOpen) { setCitationOpen(false); return; }
     setCitationOpen(true); setCitationError('');
@@ -352,8 +363,8 @@ const ConversationMessage = memo(function ConversationMessage({ id, role, conten
     return () => window.removeEventListener('mousedown', dismiss);
   }, [selectionTooltip]);
   const buildContextActions = (range = selectionRangeWithin(messageRootRef.current)): ContextAction[] => [
-      ...(content ? [{ id: 'copy-message', label: t("复制消息"), onSelect: () => navigator.clipboard.writeText(content) }] : []),
-      ...(content ? [{ id: 'copy-message-markdown', label: t("复制为 Markdown"), onSelect: () => navigator.clipboard.writeText(content) }] : []),
+      ...(copyContent ? [{ id: 'copy-message', label: t("复制消息"), onSelect: () => navigator.clipboard.writeText(copyContent) }] : []),
+      ...(copyContent ? [{ id: 'copy-message-markdown', label: t("复制为 Markdown"), onSelect: () => navigator.clipboard.writeText(copyContent) }] : []),
       ...historyContextActions(actions),
       ...(range ? [{ id: 'add-selection-to-draft', label: t("将选中文本加入消息草稿"), restoreFocus: false, onSelect: () => {
         const selection = window.getSelection();
@@ -431,10 +442,14 @@ const ConversationMessage = memo(function ConversationMessage({ id, role, conten
   </div>;
   const assistantContent = markdownSource && !streaming
     ? <pre data-message-content className="scroll-contain my-2 max-h-[70vh] overflow-auto whitespace-pre-wrap [overflow-wrap:anywhere] rounded-lg bg-code p-3 font-mono text-[12px] leading-[1.6] text-fg-2">{content}</pre>
-    : <MarkdownBody content={content} streaming={streaming} />;
+    : hasGenUiReference(content)
+      ? <GenUiMessageContent content={content} streaming={streaming}
+          renderText={(text) => <MarkdownBody content={text} streaming={streaming} onAttachAnnotatedImage={onAttachAnnotatedImage} />}
+          cardProps={{ apiBaseUrl, workspacePath: genUiWorkspace || undefined, sessionId: genUiSessionId || undefined }} />
+      : <MarkdownBody content={content} streaming={streaming} onAttachAnnotatedImage={onAttachAnnotatedImage} />;
   const assistantActions = <>
     {id && content && !streaming && <FeedbackActions messageId={id} />}
-    {content && <ClipboardAction text={content} />}
+    {copyContent && <ClipboardAction text={copyContent} />}
     {content && !streaming && <button type="button" aria-pressed={markdownSource}
       aria-label={markdownSource ? '查看渲染预览' : '查看 Markdown 源码'}
       title={markdownSource ? '查看渲染预览' : '查看 Markdown 源码'}

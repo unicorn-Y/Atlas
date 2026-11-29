@@ -66,7 +66,7 @@ def _append_session_event_row(
 
 _INBOX_MUTATION_EVENT_TYPES = (
     "inbox.enqueued", "inbox.started", "inbox.consumed", "inbox.cancelled",
-    "inbox.edited", "inbox.reordered",
+    "inbox.edited", "inbox.reordered", "inbox.queue_state",
 )
 
 
@@ -80,9 +80,10 @@ def _load_inbox_mutation_state(
     the same state. Rows without a usable ``event_id`` are skipped rather than
     failing the whole mutation.
     """
+    inbox_placeholders = ", ".join("?" for _ in _INBOX_MUTATION_EVENT_TYPES)
     rows = conn.execute(
         "SELECT event_type, payload_json FROM session_events "
-        "WHERE session_id = ? AND event_type IN (?, ?, ?, ?, ?, ?) ORDER BY seq",
+        f"WHERE session_id = ? AND event_type IN ({inbox_placeholders}) ORDER BY seq",
         (str(session_id), *_INBOX_MUTATION_EVENT_TYPES),
     ).fetchall()
     items: dict[str, dict[str, Any]] = {}
@@ -92,6 +93,9 @@ def _load_inbox_mutation_state(
         if not isinstance(payload, dict):
             continue
         kind = str(row["event_type"] or "")
+        if kind == "inbox.queue_state":
+            # Session-level auto-drain state, not an item lifecycle fact.
+            continue
         if kind == "inbox.reordered":
             lane = payload.get("lane")
             ordered = payload.get("ordered_ids")
@@ -1412,13 +1416,14 @@ class SessionPortabilityMixin:
             raise ValueError("limit must be between 1 and 10000")
 
         event_types = _INBOX_MUTATION_EVENT_TYPES
+        placeholders = ", ".join("?" for _ in event_types)
         with self._lock:
             self._conn.execute("BEGIN")
             try:
                 rows = self._conn.execute(
                     "SELECT seq, session_id, event_type, payload_json, created_at "
                     "FROM session_events WHERE session_id = ? AND seq > ? "
-                    "AND event_type IN (?, ?, ?, ?, ?, ?) ORDER BY seq LIMIT ?",
+                    f"AND event_type IN ({placeholders}) ORDER BY seq LIMIT ?",
                     (session_id, after_seq, *event_types, limit),
                 ).fetchall()
                 high_water = int(self._conn.execute(

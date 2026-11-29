@@ -6,25 +6,30 @@ import { localizeTable, t } from '../../services/i18n';
  * Local/remote server configuration patterns also referenced anomalyco/opencode@7b3d4ce3a7dbd2a6d3637722a0d5f22a7d086937:
  * packages/app/src/settings/servers/ (MIT).
  */
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { Fragment, useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { Cable, Check, Copy, KeyRound, LoaderCircle, Plus, RefreshCw, RotateCw, ShieldCheck, Trash2, X } from 'lucide-react';
 import styles from '../../App.module.css';
 import { Button } from '../../ui/Button';
 import { EditorDialog } from '../../ui/EditorDialog';
 import { cn } from '../../ui/cn';
 import { usePanelAlive } from './panelLifecycle';
+import { useAtlasStore } from '../../store/useAtlasStore';
 import {
   addMcpServer,
   cancelMcpOAuth,
+  loadMcpManagerOverview,
   loadMcpOAuthStatus,
   loadMcpServers,
   loadMcpStartupProgress,
+  loadMcpWorkspaceTrust,
   removeMcpServer,
   restartMcpServer,
   reconnectFailedMcpServers,
   revokeMcpOAuthToken,
+  setMcpWorkspaceTrust,
   startMcpOAuth,
   type McpOAuthStatus,
+  type McpPluginServerRow,
   type McpReconnectReport,
   type McpServerRequest,
   type McpServerRow,
@@ -64,11 +69,17 @@ function statusTone(server: McpServerRow): { dot: string; text: string } {
   return { dot: 'bg-warn', text: 'text-warn' };
 }
 
-export type McpFailureKind = 'transport' | 'auth' | 'protocol' | 'tool_list' | 'timeout' | 'permission' | 'unknown';
+export type McpFailureKind = 'transport' | 'auth' | 'protocol' | 'tool_list' | 'timeout' | 'permission' | 'unknown'
+  | 'config_invalid' | 'runtime_unavailable' | 'process_start_failed' | 'connection_timeout'
+  | 'protocol_negotiation_failed' | 'unexpected_disconnect' | 'official_origin_untrusted'
+  | 'not_authenticated' | 'coding_plan_required' | 'server_not_found' | 'server_unavailable'
+  | 'rate_limited' | 'server_internal_error' | 'protocol_error' | 'status_unavailable';
 
 export interface McpFailureDiagnostics {
   failure_kind?: string | null;
   request_id?: string | null;
+  server_request_id?: string | null;
+  plugin_id?: string | null;
   detail?: string | null;
 }
 
@@ -77,6 +88,8 @@ export interface McpFailureSummary {
   label: string;
   hint: string;
   requestId: string;
+  serverRequestId: string;
+  pluginId: string;
   detail: string;
 }
 
@@ -88,6 +101,21 @@ const FAILURE_LABELS: Record<McpFailureKind, string> = localizeTable({
   timeout: '连接超时',
   permission: '权限不足',
   unknown: '未知错误',
+  config_invalid: '配置无效',
+  runtime_unavailable: '运行时不可用',
+  process_start_failed: '进程启动失败',
+  connection_timeout: '连接超时',
+  protocol_negotiation_failed: '协议协商失败',
+  unexpected_disconnect: '连接意外断开',
+  official_origin_untrusted: '官方来源不受信任',
+  not_authenticated: '未认证',
+  coding_plan_required: '需要编码套餐',
+  server_not_found: '服务不存在',
+  server_unavailable: '服务不可用',
+  rate_limited: '请求过于频繁',
+  server_internal_error: '服务内部错误',
+  protocol_error: '协议错误',
+  status_unavailable: '状态不可用',
 });
 
 const FAILURE_HINTS: Record<McpFailureKind, string> = localizeTable({
@@ -98,6 +126,21 @@ const FAILURE_HINTS: Record<McpFailureKind, string> = localizeTable({
   timeout: '等待服务响应超时，请检查服务是否卡住或网络较慢。',
   permission: '启动命令或文件缺少执行权限，请检查权限设置。',
   unknown: '连接失败，未能识别具体原因，可查看下方详情。',
+  config_invalid: '服务配置无效或缺少必填项，请修正后重试。',
+  runtime_unavailable: 'MCP 运行时尚未就绪，请稍后重试或检查服务状态。',
+  process_start_failed: '本地进程未能启动，请检查命令、参数与依赖是否可执行。',
+  connection_timeout: '连接阶段超时，请检查服务地址、防火墙或启动耗时。',
+  protocol_negotiation_failed: '与服务端的 MCP 协议版本协商失败，请检查服务端支持版本。',
+  unexpected_disconnect: '连接过程中被服务端或网络意外断开，请重试。',
+  official_origin_untrusted: '官方服务的来源不在可信列表中，已拒绝携带凭据连接。',
+  not_authenticated: '尚未完成官方服务认证，请配置凭据或重新授权。',
+  coding_plan_required: '该官方服务需要有效的编码套餐 entitlement，请升级或检查账号。',
+  server_not_found: '请求的服务不存在，请检查服务名称或地址。',
+  server_unavailable: '服务暂时不可用，请稍后重试。',
+  rate_limited: '请求触发了服务端限流，请稍后重试。',
+  server_internal_error: '服务端返回内部错误，请查看详情或联系服务提供方。',
+  protocol_error: '协议层错误，请检查服务端实现与版本。',
+  status_unavailable: '无法读取服务状态，请稍后重试。',
 });
 
 const FAILURE_STATES = new Set([
@@ -118,33 +161,58 @@ export function mcpFailureSummary(failure?: McpFailureDiagnostics | null): McpFa
     label: FAILURE_LABELS[kind],
     hint: FAILURE_HINTS[kind],
     requestId: typeof failure?.request_id === 'string' ? failure.request_id.trim() : '',
+    serverRequestId: typeof failure?.server_request_id === 'string' ? failure.server_request_id.trim() : '',
+    pluginId: typeof failure?.plugin_id === 'string' ? failure.plugin_id.trim() : '',
     detail: typeof failure?.detail === 'string' ? failure.detail.trim() : '',
   };
 }
 
 function failureTone(kind: McpFailureKind): string {
-  if (kind === 'auth' || kind === 'permission' || kind === 'transport') return 'bg-danger-soft text-danger';
-  if (kind === 'timeout' || kind === 'tool_list' || kind === 'protocol') return 'bg-warn-soft text-warn';
+  if (kind === 'auth' || kind === 'permission' || kind === 'transport'
+    || kind === 'not_authenticated' || kind === 'official_origin_untrusted' || kind === 'server_unavailable'
+    || kind === 'server_internal_error') return 'bg-danger-soft text-danger';
+  if (kind === 'timeout' || kind === 'tool_list' || kind === 'protocol' || kind === 'protocol_error'
+    || kind === 'connection_timeout' || kind === 'protocol_negotiation_failed' || kind === 'rate_limited'
+    || kind === 'coding_plan_required' || kind === 'process_start_failed' || kind === 'config_invalid') {
+    return 'bg-warn-soft text-warn';
+  }
   return 'bg-sunken text-fg-2';
 }
 
-interface McpManagerServerRow extends McpFailureDiagnostics {
-  name?: string;
+interface McpManagerOverview {
+  diagnostics: Record<string, McpFailureDiagnostics>;
+  pluginServers: McpPluginServerRow[];
+  pluginIds: Record<string, string>;
 }
 
-/** Read the per-server diagnostics the manager status route adds on failure. */
-async function loadMcpFailureDiagnostics(baseUrl: string): Promise<Record<string, McpFailureDiagnostics>> {
+/** Read manager diagnostics plus plugin-declared server rows. */
+async function loadMcpManagerOverviewRow(baseUrl: string): Promise<McpManagerOverview> {
   try {
-    const response = await fetch(`${baseUrl}/api/mcp/manager/servers`);
-    if (!response.ok) return {};
-    const body = await response.json() as { servers?: McpManagerServerRow[] };
-    return Object.fromEntries((body.servers ?? [])
-      .filter((row): row is McpManagerServerRow & { name: string } => Boolean(row) && typeof row.name === 'string')
-      .map((row) => [row.name, { failure_kind: row.failure_kind, request_id: row.request_id, detail: row.detail }]));
+    const overview = await loadMcpManagerOverview(baseUrl);
+    return {
+      diagnostics: Object.fromEntries(overview.servers
+        .filter((row) => typeof row.name === 'string')
+        .map((row) => [row.name as string, {
+          failure_kind: row.failure_kind,
+          request_id: row.request_id,
+          server_request_id: row.server_request_id,
+          plugin_id: row.plugin_id,
+          detail: row.detail,
+        }])),
+      pluginServers: overview.pluginServers,
+      pluginIds: {
+        ...Object.fromEntries(overview.pluginServers
+          .filter((row) => row.name && row.plugin_id)
+          .map((row) => [row.name, row.plugin_id])),
+        ...Object.fromEntries(overview.servers
+          .filter((row): row is typeof row & { name: string; plugin_id: string } => typeof row.name === 'string' && typeof row.plugin_id === 'string')
+          .map((row) => [row.name, row.plugin_id])),
+      },
+    };
   } catch {
     // Diagnostics are additive: an older backend without the route must not
     // break the server list itself.
-    return {};
+    return { diagnostics: {}, pluginServers: [], pluginIds: {} };
   }
 }
 
@@ -249,8 +317,22 @@ export default function McpServersPanel({ apiBaseUrl }: { apiBaseUrl: string }) 
   const [oauthError, setOauthError] = useState('');
   const [revokeConfirm, setRevokeConfirm] = useState('');
   const [failureDiagnostics, setFailureDiagnostics] = useState<Record<string, McpFailureDiagnostics>>({});
+  const [pluginServers, setPluginServers] = useState<McpPluginServerRow[]>([]);
+  const [pluginIds, setPluginIds] = useState<Record<string, string>>({});
+  const [workspaceTrust, setWorkspaceTrust] = useState<Record<string, boolean>>({});
+  const [trustBusy, setTrustBusy] = useState('');
   const [copiedRequestId, setCopiedRequestId] = useState('');
   const oauthRequest = useRef(0);
+  const workspace = useAtlasStore((state) => state.conversations.find((item) => item.id === state.activeConversationId)?.workspace) || '';
+
+  const loadTrust = useCallback(async (names: string[]) => {
+    if (!workspace || !names.length) { setWorkspaceTrust({}); return; }
+    const entries = await Promise.all(names.map(async (name) => {
+      try { return [name, (await loadMcpWorkspaceTrust(apiBaseUrl, name, workspace)).trusted] as const; }
+      catch { return [name, false] as const; }
+    }));
+    if (alive.current) setWorkspaceTrust(Object.fromEntries(entries));
+  }, [alive, apiBaseUrl, workspace]);
 
   const loadOauth = useCallback(async (names: string[]) => {
     const request = ++oauthRequest.current;
@@ -266,28 +348,34 @@ export default function McpServersPanel({ apiBaseUrl }: { apiBaseUrl: string }) 
     setLoading(true);
     setError('');
     try {
-      const [loaded, progress, failures] = await Promise.all([
-        loadMcpServers(apiBaseUrl), loadMcpStartupProgress(apiBaseUrl), loadMcpFailureDiagnostics(apiBaseUrl),
+      const [loaded, progress, overview] = await Promise.all([
+        loadMcpServers(apiBaseUrl), loadMcpStartupProgress(apiBaseUrl), loadMcpManagerOverviewRow(apiBaseUrl),
       ]);
       if (!alive.current) return;
       setServers(loaded);
       setStartupProgress(progress.slice(-24).reverse());
-      setFailureDiagnostics(failures);
-      await loadOauth(loaded.map(({ name }) => name));
+      setFailureDiagnostics(overview.diagnostics);
+      setPluginServers(overview.pluginServers);
+      setPluginIds(overview.pluginIds);
+      await Promise.all([
+        loadOauth(loaded.map(({ name }) => name)),
+        loadTrust(loaded.map(({ name }) => name)),
+      ]);
     }
     catch (cause) { if (alive.current) setError(cause instanceof Error ? cause.message : String(cause)); }
     finally { if (alive.current) setLoading(false); }
-  }, [alive, apiBaseUrl, loadOauth]);
+  }, [alive, apiBaseUrl, loadOauth, loadTrust]);
 
   useEffect(() => { void refresh(); }, [refresh]);
   useEffect(() => {
     const timer = window.setInterval(() => {
-      void Promise.all([loadMcpServers(apiBaseUrl), loadMcpStartupProgress(apiBaseUrl), loadMcpFailureDiagnostics(apiBaseUrl)]).then(([loaded, progress, failures]) => {
-        setServers(loaded); setStartupProgress(progress.slice(-24).reverse()); setFailureDiagnostics(failures);
+      void Promise.all([loadMcpServers(apiBaseUrl), loadMcpStartupProgress(apiBaseUrl), loadMcpManagerOverviewRow(apiBaseUrl)]).then(([loaded, progress, overview]) => {
+        setServers(loaded); setStartupProgress(progress.slice(-24).reverse());
+        setFailureDiagnostics(overview.diagnostics); setPluginServers(overview.pluginServers); setPluginIds(overview.pluginIds);
       }).catch(() => undefined);
     }, busy.startsWith('restart:') || busy.startsWith('reconnect') || busy === 'add' ? 450 : 1200);
     return () => window.clearInterval(timer);
-  }, [apiBaseUrl, busy]);
+  }, [apiBaseUrl, busy, loadTrust]);
   // While a PKCE flow is waiting for its browser callback, poll the
   // secret-free status route until it settles; the panel then shows the
   // authorized record and revoke action in place.
@@ -372,6 +460,19 @@ export default function McpServersPanel({ apiBaseUrl }: { apiBaseUrl: string }) 
     } catch {
       // Clipboard permission can be denied; the id remains selectable text.
     }
+  };
+
+  const toggleWorkspaceTrust = async (name: string) => {
+    if (!workspace) return;
+    setTrustBusy(`trust:${name}`);
+    setError(''); setNotice('');
+    try {
+      const trusted = !workspaceTrust[name];
+      const result = await setMcpWorkspaceTrust(apiBaseUrl, name, workspace, trusted);
+      setWorkspaceTrust((current) => ({ ...current, [name]: result.trusted }));
+      setNotice(trusted ? t(`已信任 ${name} 在当前工作区运行。`) : t(`已撤销 ${name} 在当前工作区的信任。`));
+    } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)); }
+    finally { setTrustBusy(''); }
   };
 
   const submit = async (event: FormEvent) => {
@@ -476,7 +577,9 @@ export default function McpServersPanel({ apiBaseUrl }: { apiBaseUrl: string }) 
       </details>}
 
       <div className="set-list" aria-label={t("MCP 服务列表")} aria-busy={loading}>
-        {servers.map((server) => {
+        {[...servers]
+          .sort((a, b) => (pluginIds[a.name] || '').localeCompare(pluginIds[b.name] || '') || a.name.localeCompare(b.name))
+          .map((server, index, ordered) => {
           const tone = statusTone(server);
           const status = oauth[server.name];
           const summary = mcpOAuthSummary(status);
@@ -484,17 +587,27 @@ export default function McpServersPanel({ apiBaseUrl }: { apiBaseUrl: string }) 
           const authUrl = status?.authorization_url || '';
           const diagnostic = failureDiagnostics[server.name] ?? (server as McpServerRow & McpFailureDiagnostics);
           const failure = isFailureState(server.state) ? mcpFailureSummary(diagnostic) : null;
-          return <article key={server.name} className="set-row settings-adaptive-row">
+          const pluginId = pluginIds[server.name] || '';
+          const previousPlugin = index === 0 ? '' : (pluginIds[ordered[index - 1].name] || '');
+          return <Fragment key={server.name}>
+            {pluginId !== previousPlugin && <p data-mcp-plugin-group={pluginId || 'manual'} className="m-0 px-1 pt-2 text-[11px] font-medium uppercase tracking-wide text-fg-3">
+              {pluginId ? t(`插件 · ${pluginId}`) : t("手动配置")}
+            </p>}
+            <article className="set-row settings-adaptive-row" data-mcp-server={server.name} data-mcp-plugin={pluginId || undefined}>
             <div className="grid min-w-0 gap-1.5">
               <div className="flex min-w-0 items-center gap-2">
                 <Cable size={16} className="shrink-0 text-fg-3" aria-hidden />
                 <strong className="min-w-0 truncate font-mono text-[13px] font-medium text-fg">{server.name}</strong>
+                {pluginId && <span className="rounded-md bg-sunken px-1.5 py-0.5 text-[10px] text-fg-3">{t(`插件 ${pluginId}`)}</span>}
+                {server.always_load && <span data-mcp-always-load={server.name} className="rounded-md bg-brand-soft px-1.5 py-0.5 text-[10px] text-brand">{t("常驻工具")}</span>}
+                {server.negotiated_protocol_version && <span data-mcp-protocol={server.negotiated_protocol_version} className="rounded-md bg-sunken px-1.5 py-0.5 font-mono text-[10px] text-fg-3">{server.negotiated_protocol_version}</span>}
               </div>
-              <span className="text-[11.5px] tabular-nums text-fg-3">{t(`${server.transport === 'stdio' ? '本地 stdio' : server.transport === 'sse' ? '远程 SSE' : '传输方式未知'} · ${server.tool_count} 个工具`)}</span>
+              <span className="text-[11.5px] tabular-nums text-fg-3">{t(`${server.transport === 'stdio' ? '本地 stdio' : server.transport === 'sse' ? '远程 SSE' : '传输方式未知'} · ${server.tool_count} 个工具`)}{server.cached_tools?.length ? t(` · 缓存目录 ${server.cached_tools.length} 个`) : ''}</span>
               {server.blocking_reason && <p className="m-0 rounded-lg bg-danger-soft px-2.5 py-2 text-[12px] leading-[1.5] text-danger [overflow-wrap:anywhere]">{server.blocking_reason}</p>}
               {failure && <div data-mcp-failure={server.name} className="grid gap-1.5 rounded-lg bg-sunken px-2.5 py-2 text-[12px] leading-[1.5]">
                 <span className="flex flex-wrap items-center gap-2">
                   <span data-mcp-failure-badge={failure.kind} className={cn('inline-flex items-center rounded-md px-1.5 py-0.5 text-[11px] font-medium', failureTone(failure.kind))}>{failure.label}</span>
+                  {failure.pluginId && <span data-mcp-failure-plugin={failure.pluginId} className="rounded-md bg-sunken px-1.5 py-0.5 text-[10px] text-fg-3">{t(`插件 ${failure.pluginId}`)}</span>}
                   {failure.requestId && <>
                     <span className="text-fg-3">request ID</span>
                     <code data-mcp-request-id={failure.requestId} className="select-all font-mono text-[11px] text-fg-2 [overflow-wrap:anywhere]">{failure.requestId}</code>
@@ -502,6 +615,10 @@ export default function McpServersPanel({ apiBaseUrl }: { apiBaseUrl: string }) 
                       {copiedRequestId === failure.requestId ? <Check aria-hidden /> : <Copy aria-hidden />}
                       {copiedRequestId === failure.requestId ? t("已复制") : t("复制")}
                     </Button>
+                  </>}
+                  {failure.serverRequestId && <>
+                    <span className="text-fg-3">server request ID</span>
+                    <code data-mcp-server-request-id={failure.serverRequestId} className="select-all font-mono text-[11px] text-fg-2 [overflow-wrap:anywhere]">{failure.serverRequestId}</code>
                   </>}
                 </span>
                 <p className="m-0 text-fg-2">{failure.hint}</p>
@@ -519,6 +636,15 @@ export default function McpServersPanel({ apiBaseUrl }: { apiBaseUrl: string }) 
                 <i className={cn('size-1.5 rounded-full', tone.dot)} aria-hidden />
                 {statusLabel(server)}
               </span>
+              {workspace && <div data-mcp-workspace-trust={server.name} className="flex flex-wrap items-center justify-end gap-1.5 text-[11px]">
+                <span className={workspaceTrust[server.name] ? 'text-ok' : 'text-fg-3'}>
+                  {workspaceTrust[server.name] ? t("工作区已信任") : t("工作区未信任")}
+                </span>
+                <Button variant="ghost" size="sm" disabled={Boolean(trustBusy)} aria-label={t(`信任工作区 ${server.name}`)} onClick={() => void toggleWorkspaceTrust(server.name)}>
+                  {trustBusy === `trust:${server.name}` ? <LoaderCircle className="spin" aria-hidden /> : <ShieldCheck aria-hidden />}
+                  {workspaceTrust[server.name] ? t("撤销信任") : t("信任此工作区")}
+                </Button>
+              </div>}
               {showOauth && <div data-mcp-oauth={server.name} className="mt-1 grid w-full gap-1.5 rounded-lg bg-sunken/70 px-2.5 py-2 text-left">
                 <span className="flex flex-wrap items-center gap-1.5 text-[11.5px]">
                   <KeyRound size={12} aria-hidden className="shrink-0 text-fg-3" />
@@ -554,8 +680,24 @@ export default function McpServersPanel({ apiBaseUrl }: { apiBaseUrl: string }) 
                 </Button>
               </div>
             </div>
-          </article>;
+            </article>
+          </Fragment>;
         })}
+        {pluginServers.length > 0 && <p data-mcp-plugin-declared className="m-0 px-1 pt-3 text-[11px] font-medium uppercase tracking-wide text-fg-3">{t(`插件声明但未加载的服务（${pluginServers.length}）`)}</p>}
+        {pluginServers.map((server) => <article key={`plugin:${server.plugin_id}:${server.name}`} data-mcp-plugin-server={server.name} data-mcp-plugin={server.plugin_id} className="set-row settings-adaptive-row opacity-80">
+          <div className="grid min-w-0 gap-1.5">
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <Cable size={16} className="shrink-0 text-fg-3" aria-hidden />
+              <strong className="min-w-0 truncate font-mono text-[13px] font-medium text-fg">{server.name}</strong>
+              <span className="rounded-md bg-sunken px-1.5 py-0.5 text-[10px] text-fg-3">{t(`插件 ${server.plugin_id}`)}</span>
+              <span className="rounded-md bg-warn-soft px-1.5 py-0.5 text-[10px] text-warn">{t("未加载")}</span>
+            </div>
+            <span className="text-[11.5px] text-fg-3">
+              {server.plugin_enabled ? t("插件已启用，但该服务尚未连接") : t("插件已停用")} · {server.plugin_state}
+            </span>
+          </div>
+          <span className="self-center text-[11px] text-fg-3">{t("仅声明")}</span>
+        </article>)}
       </div>
       {!loading && !servers.length && !error && <p className="m-0 rounded-xl bg-sunken px-3.5 py-4 text-[12.5px] text-fg-3">{t(`还没有可显示的 MCP 服务。可以添加一个本地或远程服务。`)}</p>}
     </section>

@@ -9,6 +9,7 @@ import { Button } from '../../ui/Button';
 import { EditorDialog } from '../../ui/EditorDialog';
 import { cn } from '../../ui/cn';
 import { CLEAR_ENDED_DISABLED_REASON } from './clear-ended.ts';
+import { sameDraft } from './editor-draft.ts';
 import { timingIssue, triggerFromDraft, sameTrigger } from './editor-timing.ts';
 import { useRelativeClock } from './relative-clock.ts';
 import { formatScheduleFrequency, formatScheduleRelative, nextRunParts, orderScheduleRecords } from './schedule-format.ts';
@@ -27,6 +28,11 @@ interface AutomationsResponse {
 }
 
 type StatusFilter = 'active' | 'paused' | 'all';
+
+/** 编辑中触发退出时的待确认动作：关闭编辑器，或在保存/放弃后切到另一条任务。 */
+type PendingExit =
+  | { readonly kind: 'close' }
+  | { readonly kind: 'switch'; readonly record: AtlasScheduleRecord };
 
 const STATUS_TEXT: Record<TaskStatus, string> = localizeTable({
   active: '启用中',
@@ -85,6 +91,8 @@ export default function TaskManagerPage({
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('active');
   const [selectedId, setSelectedId] = useState('');
   const [editorDraft, setEditorDraft] = useState<TaskEditorDraft | null>(null);
+  const [editorBaseline, setEditorBaseline] = useState<TaskEditorDraft | null>(null);
+  const [pendingExit, setPendingExit] = useState<PendingExit | null>(null);
   const [editingId, setEditingId] = useState('');
   const [formError, setFormError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -139,43 +147,113 @@ export default function TaskManagerPage({
     if (!records.some((record) => record.id === selectedId)) setSelectedId('');
   }, [records, selectedId, loading]);
 
+  const editorDirty = editorDraft !== null && editorBaseline !== null && !sameDraft(editorDraft, editorBaseline);
+
   const startCreate = (): void => {
-    setEditorDraft(newTaskDraft(now));
+    const draft = newTaskDraft(now);
+    setEditorDraft(draft);
+    setEditorBaseline(draft);
     setEditingId('');
     setFormError('');
     setConfirmId('');
     setSelectedId('');
+    setPendingExit(null);
   };
 
   const startEdit = (record: AtlasScheduleRecord): void => {
-    setEditorDraft(taskDraft(record, now));
+    const draft = taskDraft(record, now);
+    setEditorDraft(draft);
+    setEditorBaseline(draft);
     setEditingId(record.id);
     setFormError('');
     setConfirmId('');
     setSelectedId(record.id);
+    setPendingExit(null);
   };
 
+  /** 无条件关闭编辑器；调用方负责处理未保存改动。 */
   const closeEditor = (): void => {
-    if (saving) return;
     setEditorDraft(null);
+    setEditorBaseline(null);
     setEditingId('');
     setFormError('');
   };
 
-  const save = async (event: FormEvent): Promise<void> => {
-    event.preventDefault();
-    if (editorDraft === null || saving || !connected) return;
+  /** 关闭按钮：只有实际改动才询问；取消保留草稿。 */
+  const requestCloseEditor = (): void => {
+    if (saving) return;
+    if (editorDirty) { setPendingExit({ kind: 'close' }); return; }
+    closeEditor();
+  };
+
+  /** 点击其它任务：同样尊重未保存改动；取消后继续编辑原任务。 */
+  const selectRecord = (record: AtlasScheduleRecord): void => {
+    if (saving) return;
+    if (editorDraft !== null && editingId === record.id) return;
+    if (editorDirty) { setPendingExit({ kind: 'switch', record }); return; }
+    closeEditor();
+    setSelectedId(record.id);
+    setConfirmId('');
+  };
+
+  const discardPendingExit = (): void => {
+    const pending = pendingExit;
+    setPendingExit(null);
+    if (pending === null) return;
+    closeEditor();
+    if (pending.kind === 'switch') { setSelectedId(pending.record.id); setConfirmId(''); }
+  };
+
+  const savePendingExit = async (): Promise<void> => {
+    const pending = pendingExit;
+    if (pending === null) return;
+    const saved = await persistDraft(false);
+    if (!saved) { setPendingExit(null); return; }
+    setPendingExit(null);
+    if (pending.kind === 'switch') { setSelectedId(pending.record.id); setConfirmId(''); }
+  };
+
+  const triggerRun = async (id: string, announce = true): Promise<boolean> => {
+    setBusyAction(`run:${id}`);
+    try {
+      await api<Record<string, unknown>>(
+        apiBaseUrl, `/api/automations/${encodeURIComponent(id)}/run-now`, { method: 'POST' },
+      );
+      if (announce) onToast(t("已触发一次运行"));
+      setError('');
+      return true;
+    } catch (exc) {
+      setError(errorText(exc));
+      return false;
+    } finally {
+      setBusyAction('');
+    }
+  };
+
+  const runNow = async (record: AtlasScheduleRecord): Promise<void> => {
+    await triggerRun(record.id);
+    await refresh();
+  };
+
+  /**
+   * 保存编辑器草稿。返回是否保存成功；保存失败时保留编辑器并把错误写入 formError。
+   * runAfter=true 时只有保存成功才触发运行；保存失败不会执行。
+   */
+  const persistDraft = async (runAfter = false): Promise<boolean> => {
+    if (editorDraft === null || saving || !connected) return false;
     const name = editorDraft.name.trim();
     const prompt = editorDraft.prompt.trim();
-    if (name === '') { setFormError('请填写名称。'); return; }
-    if (name.length > 120) { setFormError('名称不能超过 120 个字符。'); return; }
-    if (prompt === '') { setFormError('请填写指令。'); return; }
+    if (name === '') { setFormError('请填写名称。'); return false; }
+    if (name.length > 120) { setFormError('名称不能超过 120 个字符。'); return false; }
+    if (prompt === '') { setFormError('请填写指令。'); return false; }
     const issue = timingIssue(editorDraft);
-    if (issue !== undefined) { setFormError(issue); return; }
+    if (issue !== undefined) { setFormError(issue); return false; }
     const trigger = triggerFromDraft(editorDraft);
     setSaving(true);
     setFormError('');
     try {
+      let savedId = editingId;
+      let created = false;
       if (editingId !== '') {
         const original = records.find((record) => record.id === editingId);
         if (original === undefined) throw new Error(t("任务已不存在，请刷新后重试。"));
@@ -192,18 +270,20 @@ export default function TaskManagerPage({
         }
         if (!sameTrigger(trigger, triggerFromDraft(seeded))) patch.trigger = trigger;
         if (Object.keys(patch).length === 0) {
+          closeEditor();
+          if (runAfter) {
+            const started = await triggerRun(editingId, false);
+            await refresh();
+            onToast(started ? t("没有改动，已触发一次运行") : t("没有改动"));
+            return true;
+          }
           onToast(t("没有改动"));
-          setEditorDraft(null);
-          setEditingId('');
-          return;
+          return true;
         }
         const body = await api<{ automation: AtlasScheduleRecord }>(
           apiBaseUrl, `/api/automations/${encodeURIComponent(editingId)}`, { method: 'PATCH', json: patch },
         );
-        onToast(t("已保存计划任务"));
-        setEditorDraft(null);
-        setEditingId('');
-        setSelectedId(body.automation?.id ?? editingId);
+        savedId = body.automation?.id ?? editingId;
       } else {
         const body = await api<{ automation: AtlasScheduleRecord }>(apiBaseUrl, '/api/automations', {
           method: 'POST',
@@ -220,32 +300,36 @@ export default function TaskManagerPage({
             policy: { missed_run: 'skip' },
           },
         });
-        onToast(t("已创建计划任务"));
-        setEditorDraft(null);
-        setSelectedId(body.automation?.id ?? '');
+        savedId = body.automation?.id ?? '';
+        created = true;
       }
+      closeEditor();
       await refresh();
+      if (savedId !== '') setSelectedId(savedId);
+      if (runAfter && savedId !== '') {
+        const started = await triggerRun(savedId, false);
+        await refresh();
+        onToast(started ? t("已保存并触发一次运行") : t("已保存，但触发运行失败。"));
+      } else {
+        onToast(created ? t("已创建计划任务") : t("已保存计划任务"));
+      }
+      return true;
     } catch (exc) {
       setFormError(errorText(exc));
+      return false;
     } finally {
       setSaving(false);
     }
   };
 
-  const runNow = async (record: AtlasScheduleRecord): Promise<void> => {
-    setBusyAction(`run:${record.id}`);
-    try {
-      await api<Record<string, unknown>>(
-        apiBaseUrl, `/api/automations/${encodeURIComponent(record.id)}/run-now`, { method: 'POST' },
-      );
-      onToast(t("已触发一次运行"));
-      setError('');
-    } catch (exc) {
-      setError(errorText(exc));
-    } finally {
-      setBusyAction('');
-    }
-    await refresh();
+  const save = async (event: FormEvent): Promise<void> => {
+    event.preventDefault();
+    await persistDraft(false);
+  };
+
+  /** 保存并立即运行：保存失败时不触发执行，编辑器保持打开。 */
+  const saveAndRun = async (): Promise<void> => {
+    await persistDraft(true);
   };
 
   const togglePause = async (record: AtlasScheduleRecord): Promise<void> => {
@@ -333,9 +417,10 @@ export default function TaskManagerPage({
         {editorDraft && <EditorDialog
           title={editingId ? '编辑计划任务' : '新建计划任务'}
           description={t("填写要执行的指令，并设定首次运行及重复规则。")}
-          onClose={closeEditor} onSubmit={(event) => void save(event)}
+          onClose={requestCloseEditor} onSubmit={(event) => void save(event)}
           submitLabel={editingId ? '保存更改' : '创建任务'}
           busy={saving} disabled={!connected} error={formError}
+          secondaryAction={{ label: t("保存并运行"), onClick: () => { void saveAndRun(); }, disabled: !connected, title: t("保存成功后立即触发一次运行") }}
         >
           <TaskEditorFields draft={editorDraft} onChange={setEditorDraft} now={now} />
         </EditorDialog>}
@@ -397,7 +482,7 @@ export default function TaskManagerPage({
                           'grid w-full gap-1 px-4 py-2.5 text-left transition-[background-color,color] duration-150 ease-[var(--ease-out)]',
                           selectedId === record.id ? 'bg-selected' : 'hover:bg-hover',
                         )}
-                        onClick={() => { setSelectedId(record.id); setEditorDraft(null); setEditingId(''); setConfirmId(''); }}
+                        onClick={() => { selectRecord(record); }}
                       >
                         <span className="flex items-center gap-2">
                           <CalendarClock size={14} className={cn('shrink-0', status === 'active' ? 'text-brand' : 'text-fg-3')} />
@@ -544,6 +629,25 @@ export default function TaskManagerPage({
           </aside>
         </div>
       </div>
+      {pendingExit !== null && (
+        <div role="dialog" aria-modal="true" aria-label={t("未保存的改动")} className="fixed inset-0 z-[60] grid place-items-center bg-black/40 p-4">
+          <section className="grid w-full max-w-md gap-3 rounded-2xl bg-card p-5 ring-1 ring-line">
+            <h2 className="m-0 text-[16px] font-semibold text-heading">{t("未保存的改动")}</h2>
+            <p className="m-0 text-[12.5px] leading-relaxed text-fg-2">
+              {pendingExit.kind === 'switch'
+                ? t(`当前编辑内容有未保存的改动。保存后再切换到「${taskName(pendingExit.record)}」？`)
+                : t("当前编辑内容有未保存的改动。要先保存吗？")}
+            </p>
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button variant="ghost" disabled={saving} onClick={() => { setPendingExit(null); }}>{t("取消")}</Button>
+              <Button variant="danger" disabled={saving} onClick={discardPendingExit}>{t("放弃修改")}</Button>
+              <Button variant="primary" disabled={saving || !connected} onClick={() => { void savePendingExit(); }}>
+                {saving ? <LoaderCircle className="spin" /> : null}{t("保存")}
+              </Button>
+            </div>
+          </section>
+        </div>
+      )}
     </div>
   );
 }

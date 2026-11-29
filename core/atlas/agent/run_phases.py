@@ -44,6 +44,7 @@ from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, System
 import atlas.agent as _agent
 from atlas.agent.planning import TaskPlan, requires_plan
 from atlas.agent.verification_stop import requires_verification
+from atlas.models.modalities import project_content_for_modalities
 from atlas.runtime.hooks import run_user_hook
 
 log = structlog.get_logger()
@@ -213,14 +214,31 @@ _BREAKER_CACHE: str | None = None
 
 
 def _user_output_style_prompt() -> str:
-    """Read the user-level presentation preference for this new run only."""
+    """Read the user-level presentation preference for this new run only.
+
+    The active style id (built-in or ``~/.claude/output-styles`` file) wins;
+    ``preset``/``custom_persona`` remain the compatibility fallback so settings
+    written before style files existed keep their exact prompt bytes.
+    """
     from atlas.config import load_user_settings
+    from atlas.output_styles import (
+        compose_output_style_prompt,
+        enabled_output_style_ids,
+        resolve_enabled_output_styles,
+    )
 
     settings = load_user_settings().get("output_style")
     if not isinstance(settings, dict):
         return ""
+    styles = resolve_enabled_output_styles({"output_style": settings})
     preset = settings.get("preset")
-    if preset == "concise":
+    explicit_style = str(settings.get("active_style") or settings.get("style_id") or "").strip()
+    enabled_ids = enabled_output_style_ids({"output_style": settings})
+    if styles and (enabled_ids or explicit_style):
+        preference = compose_output_style_prompt(styles)
+        if not preference:
+            return ""
+    elif preset == "concise":
         preference = (
             "Prefer concise responses: lead with the result and omit unnecessary explanation."
         )
@@ -312,6 +330,9 @@ class RunRequest:
     # model sees it. ``None`` keeps the kernel's behaviour byte-identical.
     tool_result_finalizers: Any = None
     inbox: Any = None
+    # Durable metadata the transcript row of this user turn should carry (for
+    # example the original composer text/mentions used by message editing).
+    user_message_metadata: dict[str, Any] | None = None
 
 
 async def _apply_agent_preset_capabilities(agent, request: RunRequest, runtime) -> str | None:
@@ -478,6 +499,27 @@ async def execute_run(
     """
     from atlas.engine.session_handle import hold_turn_lease
 
+    # SUP-G03: restore this session's monotonic capability tags before the
+    # first model request and expose them to the router through a run-scoped
+    # context.  Tag updates made by tool-result persistence mutate the same
+    # active set in place, so later requests in this run see them too.
+    feature_token = None
+    if request.conversation_id and not request.ephemeral:
+        try:
+            from atlas.config import DATA_ROOT
+            from atlas.engine.session_features import (
+                activate_session_features,
+                deactivate_session_features,
+                restore_session_features,
+            )
+
+            features = await asyncio.to_thread(
+                restore_session_features, DATA_ROOT / "engine", request.conversation_id,
+            )
+            feature_token = activate_session_features(request.conversation_id, features)
+        except Exception:  # noqa: BLE001 - attribution must never block a run
+            log.debug("agent.session_features_restore_failed", exc_info=True)
+
     holder: dict[str, Any] = {}
     try:
         async with hold_turn_lease(request):
@@ -487,6 +529,13 @@ async def execute_run(
                 async for event in events:
                     yield event
     finally:
+        if feature_token is not None:
+            try:
+                from atlas.engine.session_features import deactivate_session_features
+
+                deactivate_session_features(feature_token)
+            except Exception:  # noqa: BLE001, S110 - teardown must not fail a run
+                pass
         _release_run_interactions(holder)
 
 
@@ -787,6 +836,22 @@ async def _phase_begin(agent, state: _RunState) -> AsyncIterator[dict[str, Any]]
     from atlas.tools.acp_fs import current as current_acp_filesystem
     runtime.acp_filesystem = current_acp_filesystem()
     state.runtime = runtime
+    # SUP-G06: cold-resume hydration.  The first run of a process for a
+    # conversation restores read-file state, tool-search announcement/discovery
+    # state, canonical message parts and the persisted token-usage baseline.
+    # Later turns already hold the live equivalents; the cache prevents a
+    # second full-history scan in the same process.
+    if request.conversation_id and not request.ephemeral:
+        try:
+            from atlas.config import DATA_ROOT
+            from atlas.engine.session_sync import hydrate_session_history
+
+            runtime.session_hydration = await asyncio.to_thread(
+                hydrate_session_history, DATA_ROOT / "engine", request.conversation_id, cache=True,
+            )
+            runtime.session_usage_baseline = runtime.session_hydration.get("token_usage_baseline")
+        except Exception:  # noqa: BLE001 - hydration is an optimization, never a gate
+            log.debug("agent.session_hydration_failed", exc_info=True)
     # ZCode interaction broker parity: a child run routes AskUserQuestion,
     # permission prompts and ExitPlanMode to the parent session's channels,
     # while a root run publishes its channels for any child it will spawn.
@@ -821,6 +886,22 @@ async def _phase_begin(agent, state: _RunState) -> AsyncIterator[dict[str, Any]]
     from atlas.models import ModelManager
 
     if isinstance(agent._model_mgr, ModelManager):
+        # Provider-registry validation: a disabled provider or an unsupported
+        # API wire must reject the run before any request is attempted. Missing
+        # credentials remain advisory here (the availability check below owns
+        # the provider-specific credential message).
+        blockers = agent._model_mgr.model_selection_blockers(
+            runtime.model, reasoning_level=request.reasoning_effort,
+        )
+        if blockers:
+            detail = "; ".join(
+                str(item.get("message") or item.get("code") or "not selectable")
+                for item in blockers
+            )
+            yield {"type": "error", "category": "model",
+                   "detail": f"模型当前不可选：{detail}", "code": "MODEL_NOT_SELECTABLE"}
+            state.abort = True
+            return
         availability = agent._model_mgr.model_availability(runtime.model)
         if not availability.get("available"):
             reason = availability.get("reason")
@@ -1250,6 +1331,44 @@ async def _phase_context(agent, state: _RunState) -> AsyncIterator[dict[str, Any
         return
 
 
+def _projected_media_content(
+    agent,
+    message: str,
+    image_attachments: list[str] | None,
+    video_attachments: list[str] | None,
+    file_attachments: list[str] | None,
+    capabilities: Any,
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Build transient multimodal content and project it onto the model modality set.
+
+    Unsupported image/video/audio/PDF blocks are replaced with a visible text
+    placeholder before the request is assembled. Missing capability metadata is
+    deliberately fail-open: it must never silently drop a user attachment.
+    """
+    content = agent._multimodal_content(
+        message, image_attachments or [], video_attachments, file_attachments,
+    )
+    projection = project_content_for_modalities(content, capabilities)
+    return projection.blocks, projection.summary()
+
+
+async def _publish_media_projection(state: _RunState, omitted: dict[str, int]) -> None:
+    if not omitted:
+        return
+    runtime = state.runtime
+    queue = getattr(runtime, "event_queue", None)
+    if queue is None:
+        return
+    try:
+        await queue.put({
+            "type": "media_projected",
+            "omitted": dict(omitted),
+            "note": "；".join(f"{kind} x{count}" for kind, count in omitted.items()),
+        })
+    except Exception:  # noqa: BLE001 - telemetry must never block a turn
+        log.debug("agent.media_projection_event_failed", exc_info=True)
+
+
 async def _build_messages(agent, state: _RunState) -> list[BaseMessage]:
     """Assemble the initial system + history messages for the engine turn."""
     request = state.request
@@ -1318,6 +1437,19 @@ async def _build_messages(agent, state: _RunState) -> list[BaseMessage]:
             "没有采用任何记忆时不要输出该注释。不要在正文中展示这个标记。\n可用 ref："
             + ",".join(memory_refs)
         )))
+    # Saved Gen UI page state the user tweaked in this conversation. It is
+    # volatile (changes every time a page posts state), so it rides in the turn
+    # context rather than the cacheable system prefix.
+    if request.workspace and request.conversation_id and not stable_system_prefix:
+        try:
+            from atlas.genui.runtime import build_gen_ui_model_context
+
+            gen_ui_block = build_gen_ui_model_context(request.workspace, request.conversation_id)
+        except Exception:  # noqa: BLE001 - a page-state read must not break a turn
+            gen_ui_block = ""
+        if gen_ui_block:
+            initial_messages.append(SystemMessage(
+                content=_VOLATILE_PREFIX + gen_ui_block))
     if request.mode == "plan" and not stable_system_prefix:
         initial_messages.append(SystemMessage(content=(
             "You are in read-only Plan mode. Inspect as needed, then return a concrete "
@@ -1450,27 +1582,11 @@ async def _build_messages(agent, state: _RunState) -> list[BaseMessage]:
     )
     if has_media and initial_messages and isinstance(initial_messages[-1], HumanMessage):
         capabilities = state.selected_config.get("capabilities")
-        if (
-            request.image_attachments
-            and isinstance(capabilities, dict)
-            and capabilities.get("supports_vision") is False
-        ):
-            if request.video_attachments or request.file_attachments:
-                # Video/PDF input does not depend on vision support; keep those
-                # blocks and only omit the images with a visible note.
-                initial_messages[-1] = HumanMessage(content=agent._multimodal_content(
-                    state.message + "\n\n[Atlas: 当前选择的模型不支持图片输入，图片未随消息发送。]",
-                    [], request.video_attachments, request.file_attachments,
-                ))
-            else:
-                initial_messages[-1] = HumanMessage(content=(
-                    state.message + "\n\n[Atlas: 当前选择的模型不支持图片输入，请切换视觉模型后重试。]"
-                ))
-        else:
-            initial_messages[-1] = HumanMessage(content=agent._multimodal_content(
-                state.message, request.image_attachments or [],
-                request.video_attachments, request.file_attachments,
-            ))
+        blocks, _omitted = _projected_media_content(
+            agent, state.message, request.image_attachments,
+            request.video_attachments, request.file_attachments, capabilities,
+        )
+        initial_messages[-1] = HumanMessage(content=blocks)
     if state.runtime is not None and getattr(state.runtime, "event_queue", None) is not None:
         sources = [
             *[{"kind": "resident_memory", "path": str(path), "loaded": True}
@@ -1561,14 +1677,14 @@ async def _engine_turn(agent, state: _RunState) -> dict[str, Any]:
             data_dir=DATA_ROOT,
             model_manager=agent._model_mgr,
         )
-        model_input = (
-            agent._multimodal_content(
-                state.message, request.image_attachments or [],
+        model_input = None
+        if request.image_attachments or request.video_attachments or request.file_attachments:
+            model_input, omitted_media = _projected_media_content(
+                agent, state.message, request.image_attachments,
                 request.video_attachments, request.file_attachments,
+                state.selected_config.get("capabilities"),
             )
-            if request.image_attachments or request.video_attachments or request.file_attachments
-            else None
-        )
+            await _publish_media_projection(state, omitted_media)
         last_automatic_title: str | None = None
         terminal_error: dict[str, Any] | None = None
         automatic_title_candidates = {
@@ -1655,6 +1771,7 @@ async def _engine_turn(agent, state: _RunState) -> dict[str, Any]:
             steer_queue=callbacks.steer_queue,
             atlas_agent=agent,
             atlas_context=runtime,
+            user_message_metadata=request.user_message_metadata,
             reasoning_effort=request.reasoning_effort,
             max_output_tokens=agent._model_mgr.output_tokens_for_model(
                 runtime.model, None, state.selected_config.get("max_output_tokens"),

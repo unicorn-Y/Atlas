@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  cacheHitRate, cacheReadTokens, cacheWriteTokens, clearUsageQueryCache, contextTokens,
-  getCachedUsage, isNumber, modelTokenSlices, outputTokens, usageRhythm,
+  appUsageRange, cacheHitRate, cacheReadTokens, cacheWriteTokens, clearUsageQueryCache,
+  contextTokens, getCachedUsage, heatmapCells, isNumber, modelTokenSlices, outputTokens,
+  usageRhythm, usageRhythmFromHeatmap,
 } from './stats-usage';
 
 describe('stats-usage', () => {
@@ -111,5 +112,38 @@ describe('stats-usage', () => {
     expect(rhythm.activeDays).toBe(5);
     expect(rhythm.longestStreak).toBe(3);
     expect(rhythm.peakDay).toEqual({ key: '2026-11-05', tokens: 150 });
+  });
+
+  it('maps the dashboard range pills to the ZCode AppUsageRange', () => {
+    expect(appUsageRange(7)).toBe('7d');
+    expect(appUsageRange(30)).toBe('30d');
+    expect(appUsageRange(null)).toBe('all');
+    expect(appUsageRange(14)).toBe('all');
+  });
+
+  it('flattens padded AppUsage heatmap weeks and skips null padding', () => {
+    const heatmap = {
+      startDate: '2026-11-01', endDate: '2026-11-09', maxTokens: 100,
+      weeks: [
+        { weekIndex: 0, days: [
+          { date: '2026-11-01', level: 1 as const, totalTokens: 10, turnCount: 1, toolCallCount: 0 },
+          { date: '2026-11-02', level: 4 as const, totalTokens: 100, turnCount: 3, toolCallCount: 2 },
+          null, null, null, null, null,
+        ] },
+        { weekIndex: 1, days: [
+          { date: '2026-11-08', level: 0 as const, totalTokens: 0, turnCount: 0, toolCallCount: 0 },
+          { date: '2026-11-09', level: 2 as const, totalTokens: 25, turnCount: 1, toolCallCount: 1 },
+          null, null, null, null, null,
+        ] },
+      ],
+    };
+    const cells = heatmapCells(heatmap);
+    expect(cells.map((cell) => cell.date)).toEqual([
+      '2026-11-01', '2026-11-02', '2026-11-08', '2026-11-09',
+    ]);
+    const rhythm = usageRhythmFromHeatmap(heatmap);
+    expect(rhythm.activeDays).toBe(3);
+    expect(rhythm.longestStreak).toBe(2);
+    expect(rhythm.peakDay).toEqual({ key: '2026-11-02', tokens: 100 });
   });
 });

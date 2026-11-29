@@ -45,6 +45,10 @@ class MCPClientAdapter:
     async def list_tools(self) -> tuple[Any, ...]:
         return tuple(self.client.tools)
 
+    def cached_tools(self) -> list[dict[str, Any]]:
+        """Last persisted catalog, surfaced while a reconnect is in flight."""
+        return self.client.cached_tools()
+
     async def call_tool(
         self, name: str, arguments: Mapping[str, Any] | None = None,
     ) -> Any:

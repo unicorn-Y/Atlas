@@ -5,10 +5,18 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ConversationSummary } from '@atlas/backend-adapter';
 
 vi.mock('./SidePane', () => ({ default: () => 'side pane content' }));
-const { default: PaneWorkspace } = await import('./PaneWorkspace');
+const { default: PaneWorkspace, paneDropTarget } = await import('./PaneWorkspace');
 
 describe('PaneWorkspace', () => {
   afterEach(() => { Reflect.deleteProperty(globalThis, 'localStorage'); vi.unstubAllGlobals(); });
+
+  it('classifies pane drop targets and keeps the center as focus-only', () => {
+    expect(paneDropTarget(0.5, 0.5)).toBe('center');
+    expect(paneDropTarget(0.1, 0.5)).toBe('left');
+    expect(paneDropTarget(0.9, 0.5)).toBe('right');
+    expect(paneDropTarget(0.5, 0.05)).toBe('top');
+    expect(paneDropTarget(0.5, 0.95)).toBe('bottom');
+  });
 
   it('renders a persisted recursive layout containing the primary and side sessions', () => {
     const tree = {

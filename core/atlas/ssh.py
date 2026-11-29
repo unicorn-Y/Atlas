@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import difflib
 import glob
 import hashlib
 import inspect
@@ -1633,6 +1634,93 @@ class SSHWorkspaceManager:
                     await sftp.remove(canonical_target)
             restored.append(relative)
         return {"id": checkpoint_id, "restored": restored}
+
+    async def delete_checkpoint(self, workspace: str, checkpoint_id: str) -> dict[str, Any]:
+        """Remove one remote checkpoint directory; the id is validated first."""
+        if PurePosixPath(checkpoint_id).name != checkpoint_id or checkpoint_id in {"", ".", ".."}:
+            raise ValueError("invalid checkpoint id")
+        host, root = self.parse_workspace(workspace)
+        parent = posixpath.join(root, ".atlas-checkpoints")
+        target = posixpath.join(parent, checkpoint_id)
+        conn = await self._connect(host)
+        async with conn.client.start_sftp_client() as sftp:
+            await sftp.rmtree(target)
+        return {"id": checkpoint_id, "deleted": True}
+
+    async def diff_checkpoint(
+        self, workspace: str, checkpoint_id: str, *, max_diff_bytes: int = 200_000,
+    ) -> dict[str, Any]:
+        """Compare a remote checkpoint with the workspace's current bytes."""
+        if PurePosixPath(checkpoint_id).name != checkpoint_id or checkpoint_id in {"", ".", ".."}:
+            raise ValueError("invalid checkpoint id")
+        host, root = self.parse_workspace(workspace)
+        parent = posixpath.join(root, ".atlas-checkpoints", checkpoint_id)
+        manifest = json.loads(
+            (await self.read_bytes(host, posixpath.join(parent, "manifest.json"))).decode()
+        )
+        changes: list[dict[str, Any]] = []
+        counts = {"added": 0, "deleted": 0, "modified": 0, "unchanged": 0}
+        for item in manifest.get("files", []):
+            if item.get("directory"):
+                continue
+            relative = str(item.get("path") or "")
+            target = self._remote_path(root, relative)
+            canonical = posixpath.relpath(target, root)
+            source = posixpath.join(parent, "files", canonical)
+            before: bytes | None = None
+            if item.get("exists"):
+                try:
+                    before = await self.read_bytes(host, source)
+                except (*_SSH_FILE_ERRORS, RemoteWorkspaceFileError):
+                    before = None
+            after: bytes | None = None
+            try:
+                after = await self.read_bytes(host, target)
+            except (*_SSH_FILE_ERRORS, RemoteWorkspaceFileError):
+                after = None
+            if before is None and after is None:
+                continue
+            status = (
+                "added" if before is None
+                else "deleted" if after is None
+                else "unchanged" if before == after
+                else "modified"
+            )
+            counts[status] += 1
+            row: dict[str, Any] = {
+                "path": canonical,
+                "status": status,
+                "before_sha256": hashlib.sha256(before).hexdigest() if before is not None else None,
+                "after_sha256": hashlib.sha256(after).hexdigest() if after is not None else None,
+                "before_bytes": None if before is None else len(before),
+                "after_bytes": None if after is None else len(after),
+                "binary": False,
+                "diff": "",
+                "truncated": False,
+            }
+            if status != "unchanged":
+                check = before if after is None else after
+                if (check is not None and b"\x00" not in check
+                        and (before is None or b"\x00" not in before)
+                        and len(check) <= 1024 * 1024):
+                    patch = "".join(difflib.unified_diff(
+                        (before or b"").decode("utf-8", errors="replace").splitlines(keepends=True),
+                        (after or b"").decode("utf-8", errors="replace").splitlines(keepends=True),
+                        fromfile=f"a/{canonical}" if before is not None else "/dev/null",
+                        tofile=f"b/{canonical}" if after is not None else "/dev/null",
+                    ))
+                    row["diff"] = patch[:max_diff_bytes]
+                    row["truncated"] = len(patch) > max_diff_bytes
+                else:
+                    row["binary"] = True
+            changes.append(row)
+        return {
+            "id": checkpoint_id,
+            "workspace": workspace,
+            "created_at": manifest.get("created_at"),
+            "changes": changes,
+            "summary": counts,
+        }
 
     async def remote_os(self, host: str, *, expected_authority_id: str | None = None) -> str:
         conn = await self._connect(host, expected_authority_id=expected_authority_id)

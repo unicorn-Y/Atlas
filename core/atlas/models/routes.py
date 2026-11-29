@@ -58,13 +58,15 @@ def _provider_payload(mgr: Any, provider: dict[str, Any]) -> dict[str, Any]:
         "keys": keys,
         "api_mode_override": mgr.get_api_mode_override(pid),
         "api_mode_probe": mgr.get_api_mode_probe(pid),
-        # 已配密钥或有 base_url 覆盖都算已配置。
-        "configured": bool(keys) or bool(config.get("base_url")),
+        # 已配密钥或有 base_url 覆盖都算已配置；自定义服务商自带默认地址也算已配置。
+        "configured": bool(keys) or bool(config.get("base_url")) or bool(
+            provider.get("custom") and provider.get("default_base_url")
+        ),
     }
 
 
-def _require_provider(get_provider: Any, pid: str) -> dict[str, Any]:
-    provider = get_provider(pid)
+def _require_provider(mgr: Any, pid: str) -> dict[str, Any]:
+    provider = mgr.provider_entry(pid)
     if provider is None:
         raise HTTPException(status_code=404, detail=f"未知服务商：{pid}")
     return provider
@@ -79,10 +81,9 @@ def _require_provider(get_provider: Any, pid: str) -> dict[str, Any]:
 async def list_providers(
     services: Annotated[AppServices, Depends(get_app_services)],
 ) -> list[dict[str, Any]]:
-    """All catalog providers with per-provider base_url and key-slot state."""
+    """All built-in and custom providers with per-provider base_url and key-slot state."""
     mgr = _mgr(services)
-    PROVIDERS, _ = _catalog()
-    return [_provider_payload(mgr, provider) for provider in PROVIDERS]
+    return [_provider_payload(mgr, provider) for provider in mgr.list_provider_entries()]
 
 
 _PROVIDER_ACCOUNT_LINKS = {
@@ -202,8 +203,7 @@ async def update_provider_config(
     pid: str, req: ProviderConfigUpdateRequest,
     services: Annotated[AppServices, Depends(get_app_services)],
 ) -> dict[str, Any]:
-    _, get_provider = _catalog()
-    _require_provider(get_provider, pid)
+    _require_provider(_mgr(services), pid)
     base_url = req.base_url
     if base_url is not None and not base_url.strip().startswith(("http://", "https://")):
         raise HTTPException(status_code=422, detail="服务地址必须以 http:// 或 https:// 开头")
@@ -225,8 +225,7 @@ async def add_provider_key(
     pid: str, req: ProviderKeyCreateRequest,
     services: Annotated[AppServices, Depends(get_app_services)],
 ) -> dict[str, Any]:
-    _, get_provider = _catalog()
-    _require_provider(get_provider, pid)
+    _require_provider(_mgr(services), pid)
     secret = req.secret.strip()
     if not secret:
         raise HTTPException(status_code=422, detail="密钥内容不能为空")
@@ -241,8 +240,7 @@ async def list_provider_keys(
     pid: str, services: Annotated[AppServices, Depends(get_app_services)],
 ) -> dict[str, Any]:
     """密钥元数据列表（前端按 {"keys": [...]} 解析）；永不包含密钥原文。"""
-    _, get_provider = _catalog()
-    _require_provider(get_provider, pid)
+    _require_provider(_mgr(services), pid)
     return {"keys": _mgr(services).list_keys(pid)}
 
 
@@ -251,14 +249,138 @@ async def remove_provider_key(
     pid: str, key_id: str,
     services: Annotated[AppServices, Depends(get_app_services)],
 ) -> Response:
-    _, get_provider = _catalog()
-    _require_provider(get_provider, pid)
+    _require_provider(_mgr(services), pid)
     mgr = _mgr(services)
     if key_id not in {key["id"] for key in mgr.list_keys(pid)}:
         raise HTTPException(status_code=404, detail=f"未知密钥：{key_id}")
     mgr.remove_key(pid, key_id)
     log.info("provider.key_removed", provider=pid)
     return Response(status_code=204)
+
+
+# ---------------------------------------------------------------------------
+# Custom providers and account connections
+# ---------------------------------------------------------------------------
+
+
+class CustomProviderRequest(BaseModel):
+    id: str
+    label: str
+    api_mode: str = "openai"
+    default_base_url: str = ""
+    template: str | None = None
+    docs_url: str | None = None
+    notes: str | None = None
+
+
+class CustomProviderPatch(BaseModel):
+    label: str | None = None
+    api_mode: str | None = None
+    default_base_url: str | None = None
+    template: str | None = None
+    docs_url: str | None = None
+    notes: str | None = None
+
+
+@models_router.get("/api/provider-templates")
+async def list_provider_templates(
+    services: Annotated[AppServices, Depends(get_app_services)],
+) -> list[dict[str, Any]]:
+    """Provider-family templates offered when creating a custom provider."""
+    return _mgr(services).provider_templates()
+
+
+@models_router.post("/api/providers/custom", status_code=201)
+async def create_custom_provider(
+    req: CustomProviderRequest,
+    services: Annotated[AppServices, Depends(get_app_services)],
+) -> dict[str, Any]:
+    try:
+        entry = _mgr(services).create_custom_provider(req.model_dump(exclude_unset=True))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return _provider_payload(_mgr(services), entry)
+
+
+@models_router.put("/api/providers/custom/{pid}")
+async def update_custom_provider(
+    pid: str, req: CustomProviderPatch,
+    services: Annotated[AppServices, Depends(get_app_services)],
+) -> dict[str, Any]:
+    try:
+        entry = _mgr(services).update_custom_provider(pid, req.model_dump(exclude_unset=True))
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return _provider_payload(_mgr(services), entry)
+
+
+@models_router.delete("/api/providers/custom/{pid}", status_code=204)
+async def delete_custom_provider(
+    pid: str, services: Annotated[AppServices, Depends(get_app_services)],
+) -> Response:
+    try:
+        _mgr(services).delete_custom_provider(pid)
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return Response(status_code=204)
+
+
+class ProviderAccountConnectRequest(BaseModel):
+    access_token: str | None = None
+    entitlement: str | None = None
+    label: str | None = None
+
+
+@models_router.get("/api/providers/{pid}/account")
+async def get_provider_account(
+    pid: str, services: Annotated[AppServices, Depends(get_app_services)],
+) -> dict[str, Any]:
+    """Account-connection state for one provider (never returns token material)."""
+    mgr = _mgr(services)
+    entry = _require_provider(mgr, pid)
+    account = mgr.provider_account(str(entry["id"]))
+    return {
+        **account,
+        "provider_id": str(entry["id"]),
+        "oauth_supported": False,
+        "message": "该服务商未提供内置 OAuth 授权流程；可粘贴订阅访问令牌或使用 API 密钥连接。",
+    }
+
+
+@models_router.post("/api/providers/{pid}/account/connect")
+async def connect_provider_account(
+    pid: str, req: ProviderAccountConnectRequest,
+    services: Annotated[AppServices, Depends(get_app_services)],
+) -> dict[str, Any]:
+    """Connect a provider account with an OAuth/subscription access token.
+
+    This stores the token through the provider keyring slot (never in settings)
+    and records the account state used by the provider registry.
+    """
+    mgr = _mgr(services)
+    entry = _require_provider(mgr, pid)
+    token = str(req.access_token or "").strip()
+    if not token:
+        raise HTTPException(status_code=422, detail="请粘贴服务商签发的访问令牌")
+    try:
+        mgr.add_key(str(entry["id"]), token, str(req.label or "OAuth 访问令牌"))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc) or "访问令牌写入系统凭据库失败") from exc
+    account = mgr.set_provider_account(
+        str(entry["id"]), connected=True,
+        entitlement=req.entitlement, label=req.label or "OAuth 访问令牌",
+    )
+    return {**account, "provider_id": str(entry["id"]), "connected": True}
+
+
+@models_router.post("/api/providers/{pid}/account/disconnect")
+async def disconnect_provider_account(
+    pid: str, services: Annotated[AppServices, Depends(get_app_services)],
+) -> dict[str, Any]:
+    mgr = _mgr(services)
+    entry = _require_provider(mgr, pid)
+    account = mgr.set_provider_account(str(entry["id"]), connected=False)
+    return {**account, "provider_id": str(entry["id"]), "connected": False}
 
 
 # ---------------------------------------------------------------------------

@@ -26,6 +26,7 @@ __all__ = [
     "SlashContext",
     "SlashHandler",
     "dispatch_slash",
+    "handle_dwf",
     "is_exit_word",
 ]
 
@@ -49,6 +50,11 @@ class SlashContext:
     model_selector: Callable[[str], Any] | None = None
     on_conversation_changed: Callable[[str], None] | None = None
     extra_handlers: Mapping[str, SlashHandler] | None = None
+    #: Optional durable-run hooks; the CLI injects a real resume callback and
+    #: tests can replace all three. Defaults read/cancel the workflow journal.
+    workflow_run_lister: Callable[[str, int], Sequence[Mapping[str, Any]]] | None = None
+    workflow_cancel: Callable[[str], Any] | None = None
+    workflow_resume: Callable[[str], Any] | None = None
 
     def write(self, text: str = "") -> None:
         """Write one plain line."""
@@ -221,6 +227,133 @@ async def _resume(context: SlashContext, argument: str) -> bool:
     return True
 
 
+def _run_label(row: Mapping[str, Any]) -> str:
+    graph = row.get("graph") if isinstance(row.get("graph"), dict) else {}
+    label = str(graph.get("goal") or graph.get("name") or "").strip()
+    if not label and isinstance(graph.get("args"), dict):
+        label = str(graph["args"].get("name") or "").strip()
+    return (label[:80] or str(row.get("workflow_id") or "")[:12])
+
+
+def _run_resumable(row: Mapping[str, Any]) -> bool:
+    return str(row.get("status") or "") in {"paused", "stopped"}
+
+
+async def handle_dwf(context: SlashContext, argument: str) -> bool:
+    """``/dwf``: list, cancel, or resume this session's durable workflow runs.
+
+    Viewing and cancelling touch the journal directly.  Resuming starts an
+    engine, so it is delegated to the injected callback; without one the
+    command explains which surface can do it instead of pretending.
+    """
+
+    import shlex
+
+    from atlas.workflow.journal import WorkflowJournal
+
+    try:
+        tokens = shlex.split(argument or "")
+    except ValueError:
+        tokens = (argument or "").split()
+    action = tokens[0].lower() if tokens else "list"
+    if action in {"list", "ls"} and len(tokens) <= 1:
+        try:
+            lister = context.workflow_run_lister
+            rows = list(lister(context.session.conversation_id, 20)) if lister else list(
+                WorkflowJournal().runs_for_conversation(
+                    context.session.conversation_id, limit=20,
+                )
+            )
+        except Exception as exc:  # noqa: BLE001 - a broken journal prints, never crashes
+            context.write_error(f"工作流运行列表不可用：{exc}")
+            return True
+        if not rows:
+            context.write("本会话还没有动态工作流运行。")
+            return True
+        context.write("本会话的工作流运行：")
+        for row in rows:
+            status = str(row.get("status") or "")
+            resumable = "可恢复" if _run_resumable(row) else "不可恢复"
+            updated = str(row.get("updated_at") or "")
+            context.write(
+                f"  {row.get('workflow_id')} · {_run_label(row)} · {status} · "
+                f"{resumable} · 更新于 {updated}"
+            )
+        context.write("用法：/dwf cancel [runId]；/dwf resume <runId>")
+        return True
+    if action == "cancel":
+        run_id = tokens[1] if len(tokens) > 1 else ""
+        try:
+            lister = context.workflow_run_lister
+            rows = list(lister(context.session.conversation_id, 20)) if lister else list(
+                WorkflowJournal().runs_for_conversation(
+                    context.session.conversation_id, limit=20,
+                )
+            )
+        except Exception as exc:  # noqa: BLE001
+            context.write_error(f"工作流运行列表不可用：{exc}")
+            return True
+        live = [row for row in rows if str(row.get("status") or "") in {"running", "paused"}]
+        if not run_id:
+            if len(live) == 1:
+                run_id = str(live[0].get("workflow_id") or "")
+            elif not live:
+                context.write("没有正在运行或已暂停的工作流。")
+                return True
+            else:
+                context.write("有多个可取消的运行，请指定 runId：")
+                for row in live:
+                    context.write(f"  /dwf cancel {row.get('workflow_id')}")
+                return True
+        try:
+            if context.workflow_cancel is not None:
+                outcome = context.workflow_cancel(run_id)
+                if inspect.isawaitable(outcome):
+                    await outcome
+            else:
+                WorkflowJournal().request_cancel(run_id)
+        except KeyError:
+            context.write_error(f"找不到工作流运行：{run_id}")
+            return True
+        except Exception as exc:  # noqa: BLE001
+            context.write_error(f"取消工作流失败：{exc}")
+            return True
+        context.write(f"已请求取消工作流 {run_id}。")
+        return True
+    if action == "resume":
+        if len(tokens) < 2:
+            context.write("用法：/dwf resume <runId>")
+            return True
+        run_id = tokens[1]
+        if context.workflow_resume is None:
+            context.write_error(
+                "当前终端没有工作流恢复通道；请在 Atlas 桌面端的运行面板恢复，"
+                "或使用 Atlas 服务 API。"
+            )
+            return True
+        try:
+            outcome = context.workflow_resume(run_id)
+            if inspect.isawaitable(outcome):
+                outcome = await outcome
+        except KeyError:
+            context.write_error(f"找不到工作流运行：{run_id}")
+            return True
+        except Exception as exc:  # noqa: BLE001
+            context.write_error(f"恢复工作流失败：{exc}")
+            return True
+        status = ""
+        if isinstance(outcome, Mapping):
+            status = f"（{outcome.get('status') or outcome.get('outcome') or '已接受'}）"
+        context.write(f"已请求恢复工作流 {run_id}{status}。")
+        return True
+    context.write("用法：/dwf [list|cancel [runId]|resume <runId>]")
+    return True
+
+
+async def _dwf(context: SlashContext, argument: str) -> bool:
+    return await handle_dwf(context, argument)
+
+
 async def _daybreak(context: SlashContext, argument: str) -> bool:
     choice = (argument or "").strip().lower()
     if choice not in _DAYBREAK_CHOICES:
@@ -247,6 +380,7 @@ DEFAULT_SLASH_HANDLERS: Mapping[str, SlashHandler] = {
     "/sessions": _sessions,
     "/resume": _resume,
     "/daybreak": _daybreak,
+    "/dwf": _dwf,
 }
 
 

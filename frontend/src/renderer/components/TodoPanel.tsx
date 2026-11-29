@@ -5,6 +5,7 @@ import { Check, ChevronDown, GripVertical, ListChecks, LoaderCircle, Plus, Rotat
 import { cn } from '../ui/cn';
 import { Tip } from '../ui/Tooltip';
 import type { TodoItem, TodoStatus } from './runInsights';
+import { todoFocusWindow } from './todoFocus';
 
 const COLLAPSE_KEY = 'atlas.todoPanel.collapsed';
 const readCollapsed = () => { try { return localStorage.getItem(COLLAPSE_KEY) === '1'; } catch { return false; } };
@@ -42,6 +43,7 @@ export default function TodoPanel({ todos, revisionKey, running, onSubmit }: Tod
   const [adding, setAdding] = useState('');
   const [dragId, setDragId] = useState<string | null>(null);
   const [overId, setOverId] = useState<string | null>(null);
+  const [showAll, setShowAll] = useState(false);
   const addRef = useRef<HTMLInputElement>(null);
 
   // A new list from the Agent replaces the draft unless the user is in the middle of editing it.
@@ -53,6 +55,8 @@ export default function TodoPanel({ todos, revisionKey, running, onSubmit }: Tod
   }, [revisionKey]);
 
   const list = dirty ? draft : todos;
+  const focusWindow = showAll ? null : todoFocusWindow(list);
+  const visibleList = focusWindow ? list.slice(focusWindow.start, focusWindow.end) : list;
   const done = list.filter((item) => item.status === 'completed').length;
   const countable = list.filter((item) => item.status !== 'cancelled').length;
   const current = list.find((item) => item.status === 'in_progress') ?? list.find((item) => item.status === 'pending');
@@ -118,7 +122,12 @@ export default function TodoPanel({ todos, revisionKey, running, onSubmit }: Tod
 
     {!collapsed && <div className="anim-fade border-t border-line">
       <ol className="m-0 max-h-[38vh] list-none overflow-y-auto px-1.5 py-1.5">
-        {list.map((item) => {
+        {focusWindow && focusWindow.start > 0 && <li className="px-1 py-0.5">
+          <button type="button" onClick={() => setShowAll(true)} className="w-full rounded-md px-2 py-1 text-left text-[11.5px] text-fg-3 hover:bg-hover">
+            {t(`上方还有 ${focusWindow.start} 项，展开全部`)}
+          </button>
+        </li>}
+        {visibleList.map((item) => {
           const child = Boolean(item.parent);
           const finished = item.status === 'completed' || item.status === 'cancelled';
           return <li key={item.id}
@@ -154,6 +163,16 @@ export default function TodoPanel({ todos, revisionKey, running, onSubmit }: Tod
             </span>}
           </li>;
         })}
+        {focusWindow && focusWindow.end < list.length && <li className="px-1 py-0.5">
+          <button type="button" onClick={() => setShowAll(true)} className="w-full rounded-md px-2 py-1 text-left text-[11.5px] text-fg-3 hover:bg-hover">
+            {t(`下方还有 ${list.length - focusWindow.end} 项，展开全部`)}
+          </button>
+        </li>}
+        {!focusWindow && list.length > 8 && <li className="px-1 py-0.5">
+          <button type="button" onClick={() => setShowAll(false)} className="w-full rounded-md px-2 py-1 text-left text-[11.5px] text-fg-3 hover:bg-hover">
+            {t(`收起，只看当前 ${Math.min(3, list.length)} 项`)}
+          </button>
+        </li>}
       </ol>
       <form className="flex items-center gap-2 px-3.5 pb-2.5" onSubmit={(event) => { event.preventDefault(); add(); }}>
         <Plus size={14} className="shrink-0 text-fg-3" />

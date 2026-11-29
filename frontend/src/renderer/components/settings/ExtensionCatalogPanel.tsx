@@ -10,6 +10,7 @@ import { api } from '../../services/api';
 import { Button } from '../../ui/Button';
 import { cn } from '../../ui/cn';
 import PluginVersionPanel from './PluginVersionPanel';
+import PluginConfigControls, { type PluginConfigField } from './PluginConfigControls';
 import type { ExtensionPackageSource, PackageResourceKind } from './ExtensionPackagesPanel';
 import { usePanelAlive } from './panelLifecycle';
 
@@ -28,6 +29,7 @@ type Resource = {
   enabled?: boolean;
   toggleDisabled?: boolean;
   enabledInherited?: boolean;
+  userConfig?: PluginConfigField[];
 };
 type PackageSource = ExtensionPackageSource & {
   runtime_supported?: boolean;
@@ -54,6 +56,8 @@ export default function ExtensionCatalogPanel({ apiBaseUrl, onToast }: { apiBase
   const [scope, setScope] = useState<'user' | 'workspace'>('user');
   const [projects, setProjects] = useState<Project[]>([]);
   const [workspace, setWorkspace] = useState('');
+  const [officialCatalog, setOfficialCatalog] = useState<{ plugins?: Array<Record<string, unknown>>; counts?: Record<string, number>; cdnUrl?: string } | null>(null);
+  const [referenceSummary, setReferenceSummary] = useState<{ total: number; conflicts: number; disabled: number; untrusted: number } | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -70,12 +74,14 @@ export default function ExtensionCatalogPanel({ apiBaseUrl, onToast }: { apiBase
 
   const load = async (announce = false) => {
     setBusy(true);
-    const [pluginsResult, skillsResult, installedResult, skillSourcesResult, sourcesResult] = await Promise.allSettled([
+    const [pluginsResult, skillsResult, installedResult, skillSourcesResult, sourcesResult, officialResult, referencesResult] = await Promise.allSettled([
       api<{ plugins: Record<string, unknown>[] }>(apiBaseUrl, `/api/plugins${scope === 'workspace' && workspace ? `?workspace=${encodeURIComponent(workspace)}` : ''}`),
-      api<{ skills: Record<string, unknown>[] }>(apiBaseUrl, '/api/skills'),
+      api<{ skills: Record<string, unknown>[] }>(apiBaseUrl, '/api/skills?include_disabled=true'),
       api<{ skills: SkillInstall[] }>(apiBaseUrl, '/api/skills/market/installed'),
       api<{ sources: SkillMarketSource[] }>(apiBaseUrl, '/api/skills/market/sources'),
       api<{ sources: PackageSource[]; scope_capabilities?: { project?: { available: boolean; reason: string } } }>(apiBaseUrl, '/api/extension-packages'),
+      api<{ plugins?: Array<Record<string, unknown>>; counts?: Record<string, number>; cdnUrl?: string }>(apiBaseUrl, '/api/plugins/official/catalog'),
+      api<{ references?: Array<Record<string, unknown>> }>(apiBaseUrl, `/api/plugins/references?include_disabled=true${workspace ? `&workspace=${encodeURIComponent(workspace)}` : ''}`),
     ]);
     const rows: Resource[] = [];
     const nextErrors: string[] = [];
@@ -105,26 +111,39 @@ export default function ExtensionCatalogPanel({ apiBaseUrl, onToast }: { apiBase
           toggle: 'plugin', enabled,
           toggleDisabled: scope === 'workspace' && !workspace,
           enabledInherited: item.enabled_inherited !== false,
+          userConfig: Array.isArray(item.user_config) ? item.user_config as PluginConfigField[] : [],
         });
       }
     } else nextErrors.push(`扩展目录：${pluginsResult.reason instanceof Error ? pluginsResult.reason.message : String(pluginsResult.reason)}`);
+    if (officialResult.status === 'fulfilled') {
+      setOfficialCatalog(officialResult.value);
+    } else nextErrors.push(`官方插件种子：${officialResult.reason instanceof Error ? officialResult.reason.message : String(officialResult.reason)}`);
+    if (referencesResult.status === 'fulfilled') {
+      const refs = referencesResult.value.references ?? [];
+      setReferenceSummary({
+        total: refs.length,
+        conflicts: refs.filter((item) => item.conflict === true || item.ambiguous === true).length,
+        disabled: refs.filter((item) => item.disabled_in_session === true).length,
+        untrusted: refs.filter((item) => item.untrusted_source === true).length,
+      });
+    } else nextErrors.push(`插件引用目录：${referencesResult.reason instanceof Error ? referencesResult.reason.message : String(referencesResult.reason)}`);
 
     if (skillsResult.status === 'fulfilled') {
       for (const item of skillsResult.value.skills ?? []) {
         const name = String(item.name ?? item.id ?? rows.length);
         const installs = installedByName.get(name) ?? [];
-        const isUnambiguousUserMarketSkill = installs.length === 1 && installs[0].scope === 'user';
         const install = installs.length === 1 ? installs[0] : undefined;
         const status = String(install?.status ?? item.status ?? 'available');
+        const skillEnabled = item.enabled !== false;
         rows.push({
           id: `skill:${name}`, name, description: String(item.description ?? ''), kind: 'skill',
           source: String(item.source ?? item.origin_kind ?? install?.source ?? 'Atlas SkillManager'),
           scope: install?.scope === 'project' ? '项目 · SkillMarket 使用配置的默认工作区' : '用户 · SkillManager',
-          state: status === 'active' ? '已启用' : status === 'disabled' ? '已停用' : status,
-          details: installs.length > 1 ? '同名技能有多个安装范围；为避免误改，目录不开启合并状态的切换。' : String(install?.origin_kind ?? ''),
-          toggle: isUnambiguousUserMarketSkill ? 'skill' : undefined,
-          enabled: status !== 'disabled',
-          toggleDisabled: Boolean(install?.scope === 'project'),
+          state: skillEnabled ? (status === 'active' ? '已启用' : status === 'disabled' ? '已停用' : status) : '已停用',
+          details: installs.length > 1 ? '同名技能有多个安装范围；目录只切换当前 SkillManager 的可见性。' : String(install?.origin_kind ?? ''),
+          toggle: 'skill',
+          enabled: skillEnabled,
+          toggleDisabled: false,
         });
       }
     } else nextErrors.push(`技能目录：${skillsResult.reason instanceof Error ? skillsResult.reason.message : String(skillsResult.reason)}`);
@@ -174,7 +193,7 @@ export default function ExtensionCatalogPanel({ apiBaseUrl, onToast }: { apiBase
         });
       } else if (item.toggle === 'skill') {
         const name = item.id.slice('skill:'.length);
-        await api(apiBaseUrl, `/api/skills/market/${encodeURIComponent(name)}/enabled`, { method: 'PATCH', json: { enabled: !item.enabled } });
+        await api(apiBaseUrl, `/api/skills/${encodeURIComponent(name)}/enabled`, { method: 'POST', json: { enabled: !item.enabled } });
       } else {
         const sourceId = item.id.slice('source:'.length, item.id.lastIndexOf(':'));
         await api(apiBaseUrl, `/api/extension-packages/${encodeURIComponent(sourceId)}/enabled`, { method: 'POST', json: { enabled: !item.enabled } });
@@ -231,6 +250,19 @@ export default function ExtensionCatalogPanel({ apiBaseUrl, onToast }: { apiBase
       <p className="text-[11.5px] leading-relaxed text-fg-3">{t(`项目开关作为独立覆盖保存；清除覆盖后会继承用户设置。实际插件贡献仍由当前进程按用户级配置加载。`)}</p>
     </section>
 
+    <section className="grid gap-2 rounded-xl bg-sunken p-3 shadow-[inset_0_0_0_1px_var(--line)]">
+      <div className="flex flex-wrap items-center justify-between gap-3"><div className="flex items-center gap-2"><PackageSearch size={17} className="text-brand" /><div><p className="text-[12.5px] font-medium text-fg">{t("官方插件种子")}</p><p className="text-[11px] text-fg-3">{t(`内置第一方插件定义；不会把同名本地插件自动标记为官方。CDN：${officialCatalog?.cdnUrl || '未配置'}`)}</p></div></div><span className="text-[11px] text-fg-3">{t(`已安装 ${officialCatalog?.counts?.installed ?? 0} / ${officialCatalog?.counts?.seeds ?? 0}`)}</span></div>
+      {officialCatalog?.plugins?.length ? <div className="flex flex-wrap gap-1.5">{officialCatalog.plugins.map((entry) => {
+        const name = String(entry.name ?? '');
+        const installed = Boolean(entry.installed);
+        const complete = Boolean(entry.complete);
+        return <span key={name} data-official-seed={name} className={cn('inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px]', installed ? (complete ? 'bg-ok/10 text-ok' : 'bg-warn-soft text-warn') : 'bg-sunken text-fg-3')} title={String(entry.displayName ?? name)}>
+          {name}{installed ? (complete ? ` ${String(entry.installedVersion ?? '')}` : ` ${t("缺少种子文件")}`) : ` · ${t("仅种子")}`}
+        </span>;
+      })}</div> : <p className="m-0 text-[11.5px] text-fg-3">{t("官方插件种子目录暂不可用。")}</p>}
+      {referenceSummary && <p className="m-0 text-[11px] text-fg-3">{t(`引用目录 ${referenceSummary.total} 项 · 冲突 ${referenceSummary.conflicts} · 会话停用 ${referenceSummary.disabled} · 非官方来源 ${referenceSummary.untrusted}`)}</p>}
+    </section>
+
     <div className="flex flex-wrap gap-2"><select aria-label={t("资源类型筛选")} value={kind} onChange={(event) => setKind(event.target.value as CatalogKind)} className={control}><option value="all">{t(`所有类型`)}</option>{Object.entries(kindLabels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select><input aria-label={t("搜索目录")} value={search} onChange={(event) => setSearch(event.target.value)} placeholder={t("搜索名称、说明或来源")} className={cn(control, 'min-w-60 flex-1')} /><span className="self-center text-[11px] text-fg-3">{t(`${filtered.length} 项${lastLoaded && ` · ${lastLoaded} 更新`}`)}</span></div>
 
     {errors.length > 0 && <div role="status" className="grid gap-1 rounded-lg bg-danger-soft p-2.5 text-[11.5px] text-danger">{errors.map((error, index) => <p key={`${index}-${error}`}>{error}</p>)}</div>}
@@ -238,6 +270,7 @@ export default function ExtensionCatalogPanel({ apiBaseUrl, onToast }: { apiBase
       <div className="min-w-0"><div className="flex flex-wrap items-center gap-2"><h3 className="truncate text-[13px] font-medium text-fg">{item.name}</h3><span className="rounded-md bg-sunken px-1.5 py-0.5 text-[10px] text-fg-3">{kindLabels[item.kind]}</span>{item.kind === 'extension' && <span className="rounded-md bg-sunken px-1.5 py-0.5 font-mono text-[10px] text-fg-2">{t(`版本 ${item.version || '未声明'}`)}</span>}<span className="text-[10px] text-fg-3">{item.scope} · {item.state}</span></div><p className="mt-1 text-[11.5px] text-fg-3">{item.description || '—'}</p><p className="mt-1 truncate font-mono text-[10.5px] text-fg-3" title={item.source}>{item.source}</p>{item.details && <p className="mt-1 text-[10.5px] leading-relaxed text-fg-3">{item.details}</p>}</div>
       {item.toggle ? <div className="flex items-center gap-1"><Button size="sm" variant={item.enabled ? 'primary' : 'ghost'} disabled={busy || item.toggleDisabled} onClick={() => void toggle(item)}>{item.enabled ? <ToggleRight /> : <ToggleLeft />}{item.enabled ? t("停用") : t("启用")}</Button>{scope === 'workspace' && item.enabledInherited === false && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void restorePluginInheritance(item)}>{t(`恢复继承`)}</Button>}</div> : <span className="self-center text-[10px] uppercase tracking-wide text-fg-3">{item.id.startsWith('source:') ? 'metadata' : 'local'}</span>}
       {item.kind === 'extension' && <PluginVersionPanel apiBaseUrl={apiBaseUrl} name={item.id.slice('plugin:'.length)} version={item.version ?? ''} onInstalled={load} />}
+      {item.kind === 'extension' && Boolean(item.userConfig?.length) && <div className="col-span-2"><PluginConfigControls apiBaseUrl={apiBaseUrl} pluginName={item.id.slice('plugin:'.length)} onSaved={onToast} /></div>}
     </article>)}</div> : <div className="grid min-h-32 place-items-center rounded-xl border border-dashed border-line text-[12px] text-fg-3">{busy ? t("正在读取目录…") : t("没有符合筛选条件的资源。")}</div>}
   </section>;
 }

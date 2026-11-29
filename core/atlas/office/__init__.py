@@ -8,7 +8,9 @@ there is exactly one import surface:
 * :mod:`atlas.office.engine` — LibreOffice process plumbing and binary lookup;
 * :mod:`atlas.office.kit` — the unified ``office_kit`` service mirroring the DSH
   ``office-kit`` contract (``convert``, ``recalculate``, ``render_images``,
-  ``inspect``).
+  ``inspect``);
+* :mod:`atlas.office.document_service` — workspace-scoped document sessions with
+  outline/search anchors, 4 MiB chunk reads, viewer state, and save conflicts.
 
 ``atlas.libreoffice`` is kept as a true module alias of
 :mod:`atlas.office.engine` for the CLI and tool callers that still import it;
@@ -26,6 +28,7 @@ import tempfile as tempfile
 from pathlib import Path
 
 from atlas.office import kit as office_kit
+from atlas.office.docx_review import list_comments, list_revisions, review_docx
 from atlas.office.kit import (
     DEFAULT_DPI,
     MAX_DPI,
@@ -33,6 +36,28 @@ from atlas.office.kit import (
     inspect,
     recalculate,
     render_images,
+)
+from atlas.office.pptx_design import (
+    DESIGN_TEMPLATES,
+    EXTERNAL_DESIGN_ASSETS,
+    DesignPalette,
+    DesignTemplate,
+    PptxDesignError,
+    apply_template,
+    create_presentation_from_template,
+    get_template,
+    list_templates,
+    read_design,
+)
+from atlas.office.xlsx_charts import (
+    CHART_TYPES,
+    EXTERNAL_CHART_ASSETS,
+    ChartSeries,
+    ChartSpec,
+    XlsxChartError,
+    add_chart,
+    list_charts,
+    render_svg,
 )
 from atlas.office.preview import (
     MAX_OOXML_MEMBER_BYTES,
@@ -52,7 +77,41 @@ from atlas.office.preview import (
     render_office,
 )
 
+#: Deep vendor assets Atlas intentionally does not reimplement. Everything in
+#: this module tree is Atlas-native; these entries name the EXTERNAL boundary.
+EXTERNAL_OFFICE_ASSETS: dict[str, tuple[str, ...]] = {
+    "xlsx_charts": EXTERNAL_CHART_ASSETS,
+    "pptx_design": EXTERNAL_DESIGN_ASSETS,
+    "rendering": (
+        "LibreOffice headless conversion/render fidelity",
+        "Microsoft Excel COM recalculation",
+        "Office/suite native UI editing surfaces",
+    ),
+    "docx_review": (
+        "Word track-changes UI and compare/merge engine",
+    ),
+}
+
 __all__ = [
+    "CHART_TYPES",
+    "DESIGN_TEMPLATES",
+    "EXTERNAL_CHART_ASSETS",
+    "EXTERNAL_DESIGN_ASSETS",
+    "EXTERNAL_OFFICE_ASSETS",
+    "ChartSeries",
+    "ChartSpec",
+    "DesignPalette",
+    "DesignTemplate",
+    "PptxDesignError",
+    "XlsxChartError",
+    "add_chart",
+    "apply_template",
+    "create_presentation_from_template",
+    "get_template",
+    "list_charts",
+    "list_templates",
+    "read_design",
+    "render_svg",
     "DEFAULT_DPI",
     "MAX_DPI",
     "MAX_OOXML_MEMBERS",
@@ -70,12 +129,15 @@ __all__ = [
     "create_presentation",
     "create_spreadsheet",
     "inspect",
+    "list_comments",
+    "list_revisions",
     "office_kit",
     "read_office",
     "recalculate",
     "render_images",
     "render_isolated_preview",
     "render_office",
+    "review_docx",
 ]
 
 

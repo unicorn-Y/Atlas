@@ -218,12 +218,17 @@ def test_alias_specs_are_exposed_for_registration():
         item["function"]["name"]: item["function"]
         for item in workflow_alias_tool_schemas()
     }
-    assert set(schemas) == {"CreateWorkflow", "EvalWorkflowSnippet"}
+    assert set(schemas) == {
+        "CreateWorkflow", "AmendWorkflow", "SaveWorkflow",
+        "ListSavedWorkflows", "EvalWorkflowSnippet",
+    }
     assert schemas["EvalWorkflowSnippet"]["parameters"]["properties"]["timeoutMs"][
         "maximum"
     ] == workflow_tool.EVAL_WORKFLOW_SNIPPET_MAX_TIMEOUT_MS
     assert EVAL_WORKFLOW_SNIPPET_TOOL_SPEC["name"] == "EvalWorkflowSnippet"
     assert WORKFLOW_TOOL_EXECUTORS["CreateWorkflow"] is execute_create_workflow_tool
+    assert WORKFLOW_TOOL_EXECUTORS["AmendWorkflow"] is workflow_tool.execute_amend_workflow_tool
+    assert WORKFLOW_TOOL_EXECUTORS["SaveWorkflow"] is workflow_tool.execute_save_workflow_tool
     assert (
         WORKFLOW_TOOL_EXECUTORS["EvalWorkflowSnippet"]
         is execute_eval_workflow_snippet_tool

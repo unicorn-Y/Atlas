@@ -333,6 +333,52 @@ def test_tool_result_with_image_blocks_survives_scrub():
     ]
 
 
+def test_tool_result_with_pdf_document_blocks_survives_scrub():
+    messages = [
+        {"role": "user", "content": "read"},
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "tool_use", "id": "t1", "name": "read_pdf", "input": {}},
+            ],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "t1",
+            "content": [
+                {
+                    "type": "document",
+                    "source": {
+                        "type": "base64",
+                        "media_type": "application/pdf",
+                        "data": "JVBERi0xLjQ=",
+                    },
+                },
+                {
+                    "type": "file",
+                    "file": {"url": "https://example.invalid/doc.pdf"},
+                },
+            ],
+        },
+    ]
+    payload = wire.build_anthropic_payload("claude-sonnet-4-5", messages)
+    result = next(
+        block for block in payload["messages"][-1]["content"] if block["type"] == "tool_result"
+    )
+    assert result["content"] == [
+        {
+            "type": "document",
+            "source": {
+                "type": "base64", "media_type": "application/pdf", "data": "JVBERi0xLjQ=",
+            },
+        },
+        {
+            "type": "document",
+            "source": {"type": "url", "url": "https://example.invalid/doc.pdf"},
+        },
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Endpoint classification, replay policy, headers
 # ---------------------------------------------------------------------------

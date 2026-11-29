@@ -1,6 +1,6 @@
 import { localizeTable, t, readLocale } from '../services/i18n';
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
-import { Accessibility, ArrowLeft, ArrowRight, ArrowUp, AtSign, Camera, CircleHelp, Code2, ExternalLink, File as FileIcon, Film, Hash, ImagePlus, Image as ImageIcon, Keyboard, MessageCircle, Mic, Paperclip, Quote, Repeat, Search, Sparkles, RotateCcw, Save, Trash2, X, type LucideIcon } from 'lucide-react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react';
+import { Accessibility, ArrowLeft, ArrowRight, ArrowUp, AtSign, Camera, ChevronDown, ChevronRight, CircleHelp, Code2, Ellipsis, ExternalLink, File as FileIcon, Film, Hash, ImagePlus, Image as ImageIcon, Keyboard, MessageCircle, Mic, Paperclip, Quote, Repeat, Search, Sparkles, RotateCcw, Save, Trash2, X, type LucideIcon } from 'lucide-react';
 import type { ModelInfo, ReasoningEffort } from '@atlas/backend-adapter';
 import { fuzzyScore } from '../services/fuzzy';
 import { hasFileDropPayload, readDroppedItems } from '../services/fileDrop';
@@ -8,6 +8,7 @@ import { matchSlashCommands, registerSlashCommands, resolveSlashAvailability, ty
 import { detectComposerTrigger, LatestComposerLookup } from './composerInput';
 import ModelEffortMenu from './composerInput/ModelEffortMenu';
 import { resolveMessageSkillReferences } from './skillMentions';
+import { planShortcutArgument } from '../services/planShortcut';
 import { cn } from '../ui/cn';
 import { isImeComposing, isSubmitEnter } from '../ui/inputModality';
 import { ESCAPE_PRIORITY, isTopEscapeLayer, registerEscapeHandler } from '../ui/escapeLayers';
@@ -17,12 +18,13 @@ import type { UsageSummary } from './runInsights';
 import { Dialog } from '../ui/Dialog';
 import { Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } from '../ui/Menu';
 import { Tip } from '../ui/Tooltip';
-import DrawingPad from './DrawingPad';
+import WhiteboardLauncher from './whiteboard/WhiteboardLauncher';
 import { ExpertModeToggle, useExpertMode } from './settings/ExpertModePanel';
 import { backend, useAtlasStore } from '../store/useAtlasStore';
 import { api } from '../services/api';
 
 import { applyVimOperator, lineBounds, moveVimCursor } from '../services/vimEditor';
+import type { AttachmentItemState } from '../services/attachmentQueue';
 import type { CaptureWindowOption, RecentScreenshot } from '../../shared/ipc';
 
 type Intent = { label: string; icon: LucideIcon; note?: string };
@@ -41,7 +43,56 @@ export function guessIntent(text: string): Intent | null {
 }
 
 /** Something an @ or # mention can refer to. */
-export interface MentionItem { kind: 'file' | 'conversation' | 'resource' | 'element' | 'quote'; id: string; label: string; hint?: string }
+export interface MentionItem { kind: 'file' | 'conversation' | 'resource' | 'element' | 'quote'; id: string; label: string; hint?: string; group?: string; groupLabel?: string; groupCurrent?: boolean }
+
+/** A toolbar control that can move into the overflow menu as the composer narrows. */
+export interface ComposerToolItem {
+  id: string;
+  /** Larger numbers stay in the row longer. */
+  priority: number;
+  node: ReactNode;
+  /** Controls such as permissions stay visible even below the measured budget. */
+  pinned?: boolean;
+  label?: string;
+}
+
+const TOOL_GAP = 6;
+const TOOL_OVERFLOW_WIDTH = 30;
+
+/**
+ * Decide which toolbar items remain inline for a measured width. Pure so the
+ * width breakpoints can be tested without a browser layout engine.
+ */
+export function fitComposerToolIds(
+  availableWidth: number,
+  widths: Readonly<Record<string, number>>,
+  items: readonly ComposerToolItem[],
+  options: { gap?: number; overflowWidth?: number } = {},
+): { visible: string[]; hidden: string[] } {
+  const gap = options.gap ?? TOOL_GAP;
+  const total = items.reduce((sum, item, index) => sum + (widths[item.id] ?? 0) + (index ? gap : 0), 0);
+  let budget = availableWidth;
+  if (total > availableWidth && items.length) budget -= options.overflowWidth ?? TOOL_OVERFLOW_WIDTH;
+  const chosen = new Set<ComposerToolItem>();
+  let used = 0;
+  const take = (item: ComposerToolItem) => {
+    const width = widths[item.id] ?? 0;
+    const extra = chosen.size ? gap : 0;
+    if (used + extra + width <= budget) { chosen.add(item); used += extra + width; return true; }
+    return false;
+  };
+  // Pinned controls are contracted to stay visible even when the row cannot fit them.
+  for (const item of items) if (item.pinned) { chosen.add(item); used += (chosen.size > 1 ? gap : 0) + (widths[item.id] ?? 0); }
+  const ranked = items
+    .map((item, index) => ({ item, index }))
+    .filter(({ item }) => !item.pinned)
+    .sort((left, right) => right.item.priority - left.item.priority || left.index - right.index);
+  for (const { item } of ranked) take(item);
+  return {
+    visible: items.filter((item) => chosen.has(item)).map((item) => item.id),
+    hidden: items.filter((item) => !chosen.has(item)).map((item) => item.id),
+  };
+}
 
 /** The @, #, or $ query being typed at the end of the draft, if any. */
 export function mentionAt(value: string): { trigger: '@' | '#' | '$'; query: string; start: number } | null {
@@ -131,6 +182,37 @@ interface SkillSuggestion {
   hint?: string;
   group: string;
   source: string;
+}
+
+export type ComposerSuggestion = SlashCommand | MentionItem | SkillSuggestion;
+export type SuggestionRow = { type: 'group'; key: string; group: string; label: string; current: boolean; count: number; collapsed: boolean }
+  | { type: 'item'; key: string; item: ComposerSuggestion; index: number };
+
+/** Turn grouped mention candidates into render rows; collapsed groups keep only their header. */
+export function buildSuggestionRows(suggestionCandidates: readonly ComposerSuggestion[], collapsedGroups: Readonly<Record<string, boolean>>): SuggestionRow[] {
+  const rows: SuggestionRow[] = [];
+  let previousGroup: string | undefined;
+  let itemIndex = 0;
+  for (const item of suggestionCandidates) {
+    const grouped = 'kind' in item && item.group ? item : null;
+    if (grouped?.group) {
+      if (grouped.group !== previousGroup) {
+        rows.push({
+          type: 'group', key: `group:${grouped.group}`, group: grouped.group,
+          label: grouped.groupLabel ?? grouped.group,
+          current: Boolean(grouped.groupCurrent),
+          count: suggestionCandidates.filter((entry) => 'kind' in entry && entry.group === grouped.group).length,
+          collapsed: Boolean(collapsedGroups[grouped.group]),
+        });
+        previousGroup = grouped.group;
+      }
+      if (!collapsedGroups[grouped.group]) rows.push({ type: 'item', key: item.id, item, index: itemIndex++ });
+    } else {
+      previousGroup = undefined;
+      rows.push({ type: 'item', key: item.id, item, index: itemIndex++ });
+    }
+  }
+  return rows;
 }
 
 /** Commands matching a `/query` draft; only while the draft is a single command word (plus an argument for argument commands). */
@@ -225,6 +307,8 @@ function commandFrequency(history: readonly string[]): Record<string, number> {
 interface ComposerProps {
   value: string;
   onChange: (value: string) => void;
+  /** Live caret/selection in the textarea, used by voice insertion to land at the right place. */
+  onSelectionChange?: (start: number, end: number) => void;
   onSubmit: () => void;
   placeholder: string;
   attachments: string[];
@@ -276,14 +360,20 @@ interface ComposerProps {
   onLongPaste?: (text: string) => void;
   onExternalEditor?: () => void;
   attachmentProgress?: string;
+  /** Per-file states for large batches; when present the status row renders one line per item. */
+  attachmentItems?: ComposerAttachmentItemStatus[];
   failedAttachmentCount?: number;
   onRetryFailedAttachments?: () => void;
   onCancelAttachmentUpload?: () => void;
   failedAttachments?: Array<{ id: string; name: string }>;
   onRetryAttachment?: (id: string) => void;
   onCancelAttachment?: (id: string) => void;
+  onRetryAttachmentItem?: (id: string) => void;
+  onCancelAttachmentItem?: (id: string) => void;
   /** Extra toolbar controls next to the attach button (working directory, plan mode). */
   tools?: ReactNode;
+  /** Structured toolbar controls, ordered into an overflow menu by measured width. */
+  toolItems?: ComposerToolItem[];
   onEnhancePrompt?: (text: string) => Promise<string>;
   onRefineLastAnswer?: () => Promise<string>;
   onAttachDrawing?: (dataUrl: string) => boolean;
@@ -298,20 +388,55 @@ interface ComposerProps {
   onDeleteRecentScreenshot?: (id: string) => void;
 }
 
-export function ComposerAttachmentStatus({ progress, failedCount = 0, failedAttachments = [], onCancel, onRetry, onRetryAttachment, onCancelAttachment }: {
+export interface ComposerAttachmentItemStatus {
+  id: string;
+  name: string;
+  state: AttachmentItemState;
+  loaded?: number;
+  total?: number;
+  error?: string;
+}
+
+const ATTACHMENT_STATE_LABEL: Record<AttachmentItemState, string> = {
+  waiting: '等待',
+  reading: '读取',
+  uploading: '上传',
+  submitting: '提交',
+  done: '完成',
+  error: '失败',
+};
+
+export function ComposerAttachmentStatus({ progress, items = [], failedCount = 0, failedAttachments = [], onCancel, onRetry, onRetryAttachment, onCancelAttachment, onRetryItem, onCancelItem }: {
   progress?: string;
+  items?: ComposerAttachmentItemStatus[];
   failedCount?: number;
   failedAttachments?: Array<{ id: string; name: string }>;
   onCancel?: () => void;
   onRetry?: () => void;
   onRetryAttachment?: (id: string) => void;
   onCancelAttachment?: (id: string) => void;
+  onRetryItem?: (id: string) => void;
+  onCancelItem?: (id: string) => void;
 }) {
-  if (!progress && failedCount <= 0 && !failedAttachments.length) return null;
-  return <div className="mt-2 flex items-center gap-2 text-[12px] tabular-nums text-fg-3" role="status" aria-live="polite">
-    {progress && <span>{progress}</span>}
-    {progress && onCancel && <button type="button" onClick={onCancel} className="text-brand hover:underline">{t(`取消`)}</button>}
-    {failedCount > 0 && !failedAttachments.length && <><span>{t(`${failedCount} 个附件读取失败`)}</span><button type="button" onClick={onRetry} className="inline-flex items-center gap-1 text-brand hover:underline"><RotateCcw size={12} />{t("重试")}</button></>}
+  if (!progress && !items.length && failedCount <= 0 && !failedAttachments.length) return null;
+  return <div className="mt-2 space-y-1 text-[12px] tabular-nums text-fg-3" role="status" aria-live="polite">
+    {items.length > 0 && <div className="space-y-1">
+      {items.map((item) => {
+        const percent = item.total ? Math.min(100, Math.round((item.loaded ?? 0) / item.total * 100)) : item.state === 'done' ? 100 : 0;
+        const active = item.state === 'reading' || item.state === 'uploading' || item.state === 'submitting';
+        return <div key={item.id} className="flex items-center gap-2" data-attachment-state={item.state}>
+          <span className="min-w-0 max-w-56 truncate" title={item.name}>{item.name}</span>
+          <span className={cn('shrink-0', item.state === 'error' ? 'text-danger' : item.state === 'done' ? 'text-success' : '')}>
+            {t(ATTACHMENT_STATE_LABEL[item.state])}{item.state === 'reading' || item.state === 'uploading' ? ` ${percent}%` : ''}
+          </span>
+          {active && <span className="h-1 w-16 overflow-hidden rounded-full bg-line"><i className="block h-full rounded-full bg-brand transition-[width]" style={{ width: `${percent}%` }} /></span>}
+          {item.state === 'error' && onRetryItem && <button type="button" aria-label={t(`重试 ${item.name}`)} onClick={() => onRetryItem(item.id)} className="inline-flex items-center gap-1 text-brand hover:underline"><RotateCcw size={12} />{t(`重试`)}</button>}
+          {item.state !== 'done' && onCancelItem && <button type="button" aria-label={t(`取消 ${item.name}`)} onClick={() => onCancelItem(item.id)} className="text-fg-3 hover:underline">{t(`取消`)}</button>}
+        </div>;
+      })}
+    </div>}
+    {progress && <div className="flex items-center gap-2"><span>{progress}</span>{onCancel && <button type="button" onClick={onCancel} className="text-brand hover:underline">{t(`取消`)}</button>}</div>}
+    {failedCount > 0 && !failedAttachments.length && <div className="flex items-center gap-2"><span>{t(`${failedCount} 个附件读取失败`)}</span><button type="button" onClick={onRetry} className="inline-flex items-center gap-1 text-brand hover:underline"><RotateCcw size={12} />{t("重试")}</button></div>}
     {failedAttachments.map((file) => <span key={file.id} className="inline-flex items-center gap-1.5 rounded bg-sunken px-1.5 py-1">
       <span className="max-w-36 truncate" title={file.name}>{t(`${file.name} 读取失败`)}</span>
       {onRetryAttachment && <button type="button" aria-label={t(`重试 ${file.name}`)} onClick={() => onRetryAttachment(file.id)} className="text-brand hover:underline">{t(`重试`)}</button>}
@@ -413,7 +538,8 @@ export default function Composer(props: ComposerProps) {
   const suggestionListId = useId();
   const fileRef = useRef<HTMLInputElement>(null);
   const intent = guessIntent(props.value);
-  const attachmentBlocked = Boolean(props.attachmentProgress || (props.failedAttachmentCount ?? 0) > 0);
+  const attachmentBlocked = Boolean(props.attachmentProgress || (props.failedAttachmentCount ?? 0) > 0
+    || props.attachmentItems?.some((item) => item.state !== 'done'));
   const canSend = !attachmentBlocked && Boolean(props.value.trim() || props.attachments.length || props.files?.length || props.mentions?.length);
   const storeWorkspaceRoot = useAtlasStore((state) => props.workspaceRoot ?? composerWorkspaceRoot(state));
   // 连接状态这类重要提示优先显示；意图提示只在它后面补位，不把它挤掉。
@@ -478,20 +604,47 @@ export default function Composer(props: ComposerProps) {
   const [rewritePreview, setRewritePreview] = useState<{ mode: 'prompt' | 'answer'; base: string; text: string } | null>(null);
   const [dragging, setDragging] = useState(false);
   const [found, setFound] = useState<MentionItem[]>([]);
+  const [collapsedMentionGroups, setCollapsedMentionGroups] = useState<Record<string, boolean>>({});
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
   const [shortcutHelpOpen, setShortcutHelpOpen] = useState(false);
   const [shellConfirmation, setShellConfirmation] = useState<string | null>(null);
   const shortcutHelpButtonRef = useRef<HTMLButtonElement>(null);
-  // The tool row scrolls when crowded; fade the clipped edge so hidden controls are discoverable.
+  // The tool row drops lower-priority controls into an overflow menu as it narrows,
+  // so attach/send/model/permission controls never scroll out of reach.
   const toolsRef = useRef<HTMLDivElement>(null);
-  const [toolsFade, setToolsFade] = useState({ left: false, right: false });
-  const measureTools = () => {
+  const toolItemRefs = useRef(new Map<string, HTMLDivElement>());
+  const toolWidthsRef = useRef<Record<string, number>>({});
+  const [visibleToolIds, setVisibleToolIds] = useState<string[] | null>(null);
+  const [toolOverflowOpen, setToolOverflowOpen] = useState(false);
+  const toolOverflowRef = useRef<HTMLDivElement>(null);
+  const toolItems = useMemo<ComposerToolItem[]>(
+    () => props.toolItems ?? (props.tools ? [{ id: 'legacy-tools', priority: 0, node: props.tools }] : []),
+    [props.toolItems, props.tools],
+  );
+  const toolSignature = toolItems.map((item) => item.id).join('|');
+  const toolItemsRef = useRef(toolItems);
+  toolItemsRef.current = toolItems;
+  const renderedToolIds = new Set(visibleToolIds ?? []);
+  // Newly mounted controls have no cached width yet; render them once so they
+  // can be measured before the next fit decision hides them again.
+  for (const item of toolItems) if (!(item.id in toolWidthsRef.current)) renderedToolIds.add(item.id);
+  const renderedToolItems = toolItems.filter((item) => renderedToolIds.has(item.id));
+  const hiddenToolItems = toolItems.filter((item) => !renderedToolIds.has(item.id));
+  const measureTools = useCallback(() => {
     const row = toolsRef.current;
-    if (!row) return;
-    const left = row.scrollLeft > 1;
-    const right = row.scrollLeft + row.clientWidth < row.scrollWidth - 1;
-    setToolsFade((current) => current.left === left && current.right === right ? current : { left, right });
-  };
+    const items = toolItemsRef.current;
+    if (!row || !items.length) return;
+    const hadUnmeasured = items.some((item) => !(item.id in toolWidthsRef.current));
+    for (const [id, element] of toolItemRefs.current) {
+      if (element.offsetWidth > 0) toolWidthsRef.current[id] = element.offsetWidth;
+    }
+    const fitted = fitComposerToolIds(row.clientWidth, toolWidthsRef.current, items);
+    setVisibleToolIds((current) => hadUnmeasured
+      ? [...fitted.visible]
+      : current && current.length === fitted.visible.length && current.every((id, index) => id === fitted.visible[index]) ? current : fitted.visible);
+    if (!fitted.hidden.length) setToolOverflowOpen(false);
+  }, []);
+  useLayoutEffect(() => { measureTools(); }, [measureTools, toolSignature]);
   useEffect(() => {
     const row = toolsRef.current;
     if (!row || typeof ResizeObserver === 'undefined') return;
@@ -500,7 +653,18 @@ export default function Composer(props: ComposerProps) {
     for (const child of Array.from(row.children)) observer.observe(child);
     measureTools();
     return () => observer.disconnect();
-  });
+  }, [measureTools, toolSignature]);
+  useEffect(() => {
+    if (!toolOverflowOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Element | null;
+      if (toolOverflowRef.current?.contains(target as Node | null)) return;
+      if (target?.closest?.('[data-radix-popper-content-wrapper]')) return;
+      setToolOverflowOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => document.removeEventListener('pointerdown', onPointerDown);
+  }, [toolOverflowOpen]);
   const shortcutHelpCloseRef = useRef<HTMLButtonElement>(null);
   const previewOpen = previewIndex !== null;
   const previewTriggerRef = useRef<HTMLButtonElement | null>(null);
@@ -532,7 +696,7 @@ export default function Composer(props: ComposerProps) {
       if (trigger !== '@' || query.trim() !== '' || items.some((item) => item.kind === 'file')) return items;
       signal?.throwIfAborted();
       const files = await builtInMentionFinder('@', query, signal);
-      return [...files, ...items].slice(0, 12);
+      return [...files, ...items].slice(0, 120);
     };
   }, [props.findMentions, builtInMentionFinder]);
   const mention = parsedMention?.trigger === '$' || mentionFinder ? parsedMention : null;
@@ -551,16 +715,18 @@ export default function Composer(props: ComposerProps) {
     const query = mention.query;
     const timer = window.setTimeout(() => {
       void mentionLookup.run((signal) => mentionFinder(trigger, query, signal)).then((result) => {
-        if (result.status === 'current') setFound(result.value.slice(0, 8));
+        if (result.status === 'current') setFound(result.value.slice(0, 120));
       }).catch(() => undefined);
     }, 120);
     return () => { window.clearTimeout(timer); mentionLookup.cancel(); };
   }, [mentionKey, mention?.trigger, mention?.query, mentionFinder, mentionLookup]);
   // Slash commands and mentions share one popup; a draft can only be in one of the two states.
-  const matches: Array<SlashCommand | MentionItem | SkillSuggestion> = suggestionsDismissed ? [] : commandMatches.length
+  const suggestionCandidates: ComposerSuggestion[] = suggestionsDismissed ? [] : commandMatches.length
     ? commandMatches
     : mention?.trigger === '$' ? skillMatches : mention ? found : [];
+  const matches = suggestionCandidates.filter((item) => !('kind' in item && item.group && collapsedMentionGroups[item.group]));
   const matchCount = matches.length;
+  const suggestionRows = buildSuggestionRows(suggestionCandidates, collapsedMentionGroups);
   const activeSuggestion = matchCount ? matches[Math.min(cursor, matchCount - 1)] : null;
   const activeSuggestionLabel = activeSuggestion?.label ?? '';
   const activeSuggestionHint = activeSuggestion?.hint ?? '';
@@ -630,7 +796,7 @@ export default function Composer(props: ComposerProps) {
 
   const runCommand = (command: SlashCommand) => {
     if (command.disabledReason) return;
-    const argument = props.value.replace(/^\/\S*\s?/, '');
+    const argument = props.value.replace(/^\s*\/\S*\s?/, '');
     slashHistoryRef.current = appendSlashHistory(`${command.label}${argument ? ` ${argument}` : ''}`, storeWorkspaceRoot);
     setSlashHistoryIndex(null);
     props.onChange('');
@@ -664,6 +830,13 @@ export default function Composer(props: ComposerProps) {
   };
   const submit = (event?: FormEvent, confirmedShell = false) => {
     event?.preventDefault();
+    // `/plan` is an exact action even when the suggestion cursor points at a
+    // fuzzy match; the command itself decides toggle vs. plan-and-submit.
+    const planArgument = planShortcutArgument(props.value);
+    const exactPlan = planArgument !== null
+      ? registeredCommands.find((command) => command.id === 'plan')
+      : undefined;
+    if (exactPlan && !exactPlan.disabledReason) { runCommand(exactPlan); return; }
     // Exact, argument-free built-ins are commands even if the suggestion cursor
     // currently points at another fuzzy match (e.g. `/title`).
     const exactTitle = props.value.trim() === '/title'
@@ -852,6 +1025,9 @@ export default function Composer(props: ComposerProps) {
     if (event.key === 'Escape' && slashHistoryIndex !== null) {
       event.preventDefault(); setSlashHistoryIndex(null); props.onChange(slashHistoryDraftRef.current); return;
     }
+    if (event.key === 'Escape' && !matches.length && suggestionCandidates.length && !isImeComposing(event)) {
+      event.preventDefault(); setDismissedSuggestions(props.value); return;
+    }
     if (matches.length && !isImeComposing(event)) {
       if (event.key === 'ArrowDown') { event.preventDefault(); setCursor((value) => (value + 1) % matches.length); return; }
       if (event.key === 'ArrowUp') { event.preventDefault(); setCursor((value) => (value - 1 + matches.length) % matches.length); return; }
@@ -888,35 +1064,44 @@ export default function Composer(props: ComposerProps) {
     className={cn('composer-shell relative rounded-2xl bg-raised p-2.5',
       expert && 'shadow-[var(--shadow-raised),0_0_0_1.5px_var(--brand-soft)]',
       dragging && 'shadow-[var(--shadow-raised),0_0_0_2px_var(--brand)]')}>
-    {matches.length > 0 && <div id={suggestionListId} role="listbox" aria-label={mention && !commandMatches.length ? (mention.trigger === '@' ? '引用文件' : mention.trigger === '#' ? '引用对话' : '技能文本提及') : '命令'} className="pop scroll-contain absolute right-0 bottom-[calc(100%+8px)] left-0 z-30 max-h-[300px] overflow-auto rounded-xl p-1.5">
-      {matches.map((item, index) => <button id={`${suggestionListId}-${index}`} key={item.id} type="button" role="option"
-        disabled={'disabledReason' in item && Boolean(item.disabledReason)}
-        aria-selected={index === cursor} aria-posinset={index + 1} aria-setsize={matchCount} tabIndex={screenReaderMode ? -1 : undefined}
-        onMouseMove={() => setCursor(index)} onMouseDown={(event) => { event.preventDefault(); choose(item); }}
-        className={cn('flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left text-[13.5px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand disabled:cursor-not-allowed disabled:opacity-45', index === cursor && 'bg-selected')}>
-        {'skillName' in item ? <span className="flex shrink-0 items-center gap-1.5 font-mono text-[13px] text-fg"><Sparkles size={13} className="text-brand" />{item.label}</span>
-          : 'run' in item ? <span className="shrink-0 font-mono text-[13px] text-fg">{item.label}</span>
-          : <span className="flex min-w-0 shrink-0 items-center gap-1.5 text-fg">{item.kind === 'conversation' ? <Hash size={13} className="text-fg-3" /> : <AtSign size={13} className="text-fg-3" />}<span className="max-w-[260px] truncate" title={item.hint ?? item.label}>{item.label}</span></span>}
-        {('run' in item || 'skillName' in item) && item.source && <span className="shrink-0 rounded bg-sunken px-1.5 py-0.5 text-[10.5px] text-fg-3">{item.source}</span>}
-        {('run' in item || 'skillName' in item) && item.group && <span className="shrink-0 rounded bg-sunken px-1.5 py-0.5 text-[10.5px] text-fg-3">{item.group}</span>}
-        {'run' in item && item.takesArgument && <span className="shrink-0 font-mono text-[11px] text-fg-3">{`<${item.argumentHint || t("参数")}>`}</span>}
-        {item.hint && <span className="min-w-0 truncate text-[12.5px] text-fg-3">{'run' in item ? item.disabledReason || item.hint : item.hint}</span>}
-      </button>)}
+    {suggestionCandidates.length > 0 && <div id={suggestionListId} role="listbox" aria-label={mention && !commandMatches.length ? (mention.trigger === '@' ? '引用文件' : mention.trigger === '#' ? '引用对话' : '技能文本提及') : '命令'} className="pop scroll-contain absolute right-0 bottom-[calc(100%+8px)] left-0 z-30 max-h-[300px] overflow-auto rounded-xl p-1.5">
+      {suggestionRows.map((row) => row.type === 'group'
+        ? <button key={row.key} type="button" aria-expanded={!row.collapsed} onMouseDown={(event) => event.preventDefault()}
+          onClick={() => setCollapsedMentionGroups((current) => ({ ...current, [row.group]: !current[row.group] }))}
+          className="flex w-full items-center gap-1.5 rounded-lg px-2.5 pt-1.5 pb-1 text-left text-[11.5px] font-medium text-fg-3 hover:bg-hover">
+          {row.collapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+          <span className="min-w-0 truncate">{row.label}</span>
+          {row.current && <span className="shrink-0 rounded bg-brand-soft px-1.5 py-0.5 text-[10px] text-brand">{row.group.startsWith('project:') ? t('当前项目') : t('当前工作区')}</span>}
+          <span className="ml-auto shrink-0 tabular-nums">{row.count}</span>
+        </button>
+        : <button id={`${suggestionListId}-${row.index}`} key={row.key} type="button" role="option"
+          disabled={'disabledReason' in row.item && Boolean(row.item.disabledReason)}
+          aria-selected={row.index === cursor} aria-posinset={row.index + 1} aria-setsize={matchCount} tabIndex={screenReaderMode ? -1 : undefined}
+          onMouseMove={() => setCursor(row.index)} onMouseDown={(event) => { event.preventDefault(); choose(row.item); }}
+          className={cn('flex w-full items-center gap-3 rounded-lg px-2.5 py-2 text-left text-[13.5px] focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand disabled:cursor-not-allowed disabled:opacity-45', row.index === cursor && 'bg-selected')}>
+          {'skillName' in row.item ? <span className="flex shrink-0 items-center gap-1.5 font-mono text-[13px] text-fg"><Sparkles size={13} className="text-brand" />{row.item.label}</span>
+            : 'run' in row.item ? <span className="shrink-0 font-mono text-[13px] text-fg">{row.item.label}</span>
+            : <span className="flex min-w-0 shrink-0 items-center gap-1.5 text-fg">{row.item.kind === 'conversation' ? <Hash size={13} className="text-fg-3" /> : <AtSign size={13} className="text-fg-3" />}<span className="max-w-[260px] truncate" title={row.item.hint ?? row.item.label}>{row.item.label}</span></span>}
+          {('run' in row.item || 'skillName' in row.item) && row.item.source && <span className="shrink-0 rounded bg-sunken px-1.5 py-0.5 text-[10.5px] text-fg-3">{row.item.source}</span>}
+          {('run' in row.item || 'skillName' in row.item) && row.item.group && <span className="shrink-0 rounded bg-sunken px-1.5 py-0.5 text-[10.5px] text-fg-3">{row.item.group}</span>}
+          {'run' in row.item && row.item.takesArgument && <span className="shrink-0 font-mono text-[11px] text-fg-3">{`<${row.item.argumentHint || t("参数")}>`}</span>}
+          {row.item.hint && <span className="min-w-0 truncate text-[12.5px] text-fg-3">{'run' in row.item ? row.item.disabledReason || row.item.hint : row.item.hint}</span>}
+        </button>)}
     </div>}
     {dragging && <div className="pointer-events-none absolute inset-0 z-20 grid place-items-center rounded-[inherit] bg-brand-soft text-[13.5px] font-medium text-fg">{t(`松开添加附件`)}</div>}
     {props.header}
     <textarea id={textareaId} ref={textRef} value={props.value} rows={1} placeholder={props.placeholder.replace(/\.{3}/g, '…')} aria-label={t("消息内容")}
       aria-describedby={screenReaderMode ? `${textareaId}-help ${textareaId}-screen-reader-help` : `${textareaId}-help ${textareaId}-status`}
       aria-keyshortcuts={screenReaderMode && matches.length ? 'ArrowDown ArrowUp Enter Escape' : undefined}
-      aria-autocomplete={matches.length ? 'list' : undefined}
-      aria-expanded={matches.length > 0} aria-controls={matches.length ? suggestionListId : undefined}
-      aria-activedescendant={matches.length ? `${suggestionListId}-${cursor}` : undefined}
-      onChange={(event) => { setCaret(event.currentTarget.selectionStart); props.onChange(event.currentTarget.value); }}
-      onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
-      onKeyUp={(event) => setCaret(event.currentTarget.selectionStart)}
-      onPointerUp={(event) => setCaret(event.currentTarget.selectionStart)}
+      aria-autocomplete={suggestionCandidates.length ? 'list' : undefined}
+      aria-expanded={suggestionCandidates.length > 0} aria-controls={suggestionCandidates.length ? suggestionListId : undefined}
+      aria-activedescendant={matches.length ? `${suggestionListId}-${Math.min(cursor, matches.length - 1)}` : undefined}
+      onChange={(event) => { setCaret(event.currentTarget.selectionStart); props.onChange(event.currentTarget.value); props.onSelectionChange?.(event.currentTarget.selectionStart, event.currentTarget.selectionEnd); }}
+      onSelect={(event) => { setCaret(event.currentTarget.selectionStart); props.onSelectionChange?.(event.currentTarget.selectionStart, event.currentTarget.selectionEnd); }}
+      onKeyUp={(event) => { setCaret(event.currentTarget.selectionStart); props.onSelectionChange?.(event.currentTarget.selectionStart, event.currentTarget.selectionEnd); }}
+      onPointerUp={(event) => { setCaret(event.currentTarget.selectionStart); props.onSelectionChange?.(event.currentTarget.selectionStart, event.currentTarget.selectionEnd); }}
       onCompositionStart={() => setComposing(true)}
-      onCompositionEnd={(event) => { setComposing(false); setCaret(event.currentTarget.selectionStart); }}
+      onCompositionEnd={(event) => { setComposing(false); setCaret(event.currentTarget.selectionStart); props.onSelectionChange?.(event.currentTarget.selectionStart, event.currentTarget.selectionEnd); }}
       onKeyDown={onKey}
       onBlur={() => {
         // 正在翻发送历史时点到别处：结束翻阅，把原来的草稿放回来。
@@ -972,9 +1157,11 @@ export default function Composer(props: ComposerProps) {
         <button type="button" aria-label={t(`移除 ${file.name}`)} onClick={() => props.onRemoveFile?.(index)} className="grid size-5 place-items-center rounded-md hover:bg-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand"><X size={12} /></button>
       </span>)}
     </div>}
-    <ComposerAttachmentStatus progress={props.attachmentProgress} failedCount={props.failedAttachmentCount} failedAttachments={props.failedAttachments}
+    <ComposerAttachmentStatus progress={props.attachmentProgress} items={props.attachmentItems}
+      failedCount={props.failedAttachmentCount} failedAttachments={props.failedAttachments}
       onCancel={props.onCancelAttachmentUpload} onRetry={props.onRetryFailedAttachments}
-      onRetryAttachment={props.onRetryAttachment} onCancelAttachment={props.onCancelAttachment} />
+      onRetryAttachment={props.onRetryAttachment} onCancelAttachment={props.onCancelAttachment}
+      onRetryItem={props.onRetryAttachmentItem} onCancelItem={props.onCancelAttachmentItem} />
     <input ref={fileRef} hidden type="file" multiple onChange={(event) => { props.onPickImages(event.target.files); event.currentTarget.value = ''; }} />
 
     <div className={cn('@container flex items-center gap-2', hero ? 'mt-3' : 'mt-2')}>
@@ -1012,12 +1199,31 @@ export default function Composer(props: ComposerProps) {
         </MenuContent>
         </Menu>
       </Tip>
-      {/* Narrow composers (split view, wide task panel): the tool row scrolls rather than pushing send out of view. */}
-      {props.tools && <div ref={toolsRef} onScroll={measureTools} onWheel={(event) => { if (!event.deltaX && event.deltaY) event.currentTarget.scrollLeft += event.deltaY; }}
-        className={cn('flex min-w-0 shrink items-center gap-1.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden',
-          toolsFade.left && toolsFade.right ? '[mask-image:linear-gradient(90deg,transparent,#000_20px,#000_calc(100%-20px),transparent)]'
-            : toolsFade.right ? '[mask-image:linear-gradient(90deg,#000_calc(100%-24px),transparent)]'
-            : toolsFade.left ? '[mask-image:linear-gradient(90deg,transparent,#000_24px)]' : '')}>{props.tools}</div>}
+      {/* Narrow composers (split view, wide task panel): lower-priority controls move
+          into the overflow menu instead of scrolling away. Pinned controls never hide. */}
+      {toolItems.length > 0 && <div ref={toolsRef} className="flex min-w-0 shrink items-center gap-1.5 overflow-hidden">
+        {renderedToolItems.map((item) => (
+          <div key={item.id} ref={(element) => {
+            if (element) toolItemRefs.current.set(item.id, element);
+            else toolItemRefs.current.delete(item.id);
+          }} className="flex shrink-0 items-center" data-composer-tool-id={item.id}>{item.node}</div>
+        ))}
+        {hiddenToolItems.length > 0 && <div ref={toolOverflowRef} className="relative flex shrink-0 items-center">
+          <button type="button" aria-label={t("更多工具")} title={t("更多工具")} aria-haspopup="menu" aria-expanded={toolOverflowOpen}
+            onClick={() => setToolOverflowOpen((open) => !open)}
+            className={cn('pressable grid size-7 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand', toolOverflowOpen && 'bg-selected text-fg')}>
+            <Ellipsis size={16} />
+          </button>
+          {toolOverflowOpen && <div role="menu" aria-label={t("更多工具")}
+            className="pop anim-pop absolute bottom-[calc(100%+8px)] left-0 z-40 flex w-[min(320px,80vw)] flex-col gap-1 overflow-auto rounded-xl p-1.5">
+            {hiddenToolItems.map((item) => (
+              <div key={item.id} role="menuitem" aria-label={item.label} className="flex min-w-0 items-center gap-1.5 rounded-lg px-1 py-1 hover:bg-hover">
+                {item.node}
+              </div>
+            ))}
+          </div>}
+        </div>}
+      </div>}
 
       {props.contextUsage && <ContextUsageControl context={props.contextUsage} files={props.contextFiles} />}
 
@@ -1052,7 +1258,8 @@ export default function Composer(props: ComposerProps) {
         disabled={!props.models.length} reasoningEffort={props.reasoningEffort}
         onSelectReasoningEffort={props.onSelectReasoningEffort} reasoningEfforts={props.reasoningEfforts} />
 
-      {props.onAttachDrawing && <DrawingPad key={props.contextKey} onAttach={props.onAttachDrawing} />}
+      {props.onAttachDrawing && <WhiteboardLauncher key={props.contextKey} contextKey={props.contextKey}
+        onAttachImage={(dataUrl) => props.onAttachDrawing?.(dataUrl) ?? false} />}
       <Tip label={props.speechInputMode === 'hold' ? '按住说话，松开结束识别' : props.listening ? '停止语音输入' : '语音输入'}>
         <button type="button" aria-label={props.speechInputMode === 'hold' ? '按住说话' : props.listening ? '停止语音输入' : '开始语音输入'} aria-pressed={props.listening}
           onClick={props.speechInputMode === 'hold' ? undefined : props.onToggleMic}

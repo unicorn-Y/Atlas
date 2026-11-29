@@ -95,6 +95,9 @@ def model_facing_tools(agent) -> list[dict[str, Any]]:
         from atlas.tools.x2.browser import get_browser_tool_schemas
 
         tools.extend(get_browser_tool_schemas())
+    from atlas.automation.chat_tools import cron_tool_schemas
+
+    tools.extend(cron_tool_schemas())
     tools.append({"type": "function", "function": {
         "name": "automation_manage",
         "description": (
@@ -485,6 +488,46 @@ def model_facing_tools(agent) -> list[dict[str, Any]]:
             "parameters": {"type": "object", "properties": {
                 "path": {"type": "string"},
             }, "required": ["path"], "additionalProperties": False},
+        }},
+        {"type": "function", "function": {
+            "name": "document_viewer",
+            "description": (
+                "Open a DOCX/PDF/PPTX/XLSX workspace document in the Atlas viewer "
+                "panel and read its outline, text window, search matches or revision "
+                "state. Use open first; later actions accept the returned document_id "
+                "or a path to open it again."
+            ),
+            "parameters": {"type": "object", "properties": {
+                "action": {"type": "string", "enum": [
+                    "open", "text", "search", "show", "check", "list",
+                ]},
+                "path": {"type": "string", "description": "Workspace-relative office document."},
+                "document_id": {"type": "string", "description": "Id returned by action=open."},
+                "viewer_id": {"type": "string", "description": "Viewer session id (default viewer)."},
+                "anchor": {"type": "string", "description": "Outline anchor, e.g. p:12 or slide:3."},
+                "query": {"type": "string", "description": "Search text for action=search."},
+                "limit": {"type": "integer", "minimum": 1},
+                "max_chars": {"type": "integer", "minimum": 1},
+            }, "required": ["action"], "additionalProperties": False},
+        }},
+        {"type": "function", "function": {
+            "name": "review_document",
+            "description": (
+                "Read or edit DOCX review markup: list/add comments and list/insert/"
+                "delete/accept/reject tracked changes. Use paragraph (1-based body "
+                "paragraph) or quote (exact text in a unique paragraph) to locate a change."
+            ),
+            "parameters": {"type": "object", "properties": {
+                "path": {"type": "string", "description": ".docx in the workspace."},
+                "action": {"type": "string", "enum": [
+                    "list", "list_revisions", "add", "insert", "delete", "accept", "reject",
+                ]},
+                "paragraph": {"type": "integer", "minimum": 1},
+                "quote": {"type": "string", "description": "Exact text that identifies one paragraph."},
+                "text": {"type": "string", "description": "Comment body or inserted text."},
+                "author": {"type": "string", "description": "Review author shown by Word."},
+                "out_path": {"type": "string", "description": "Write elsewhere instead of in place."},
+            }, "required": ["path", "action"], "additionalProperties": False},
         }},
         {"type": "function", "function": {
             "name": "export_pdf",

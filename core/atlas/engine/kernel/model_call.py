@@ -24,10 +24,23 @@ from urllib.parse import urlsplit
 import httpx
 
 from atlas.engine.kernel.repair import normalize_tool_results
+from atlas.engine.kernel.stream_guards import (
+    DEFAULT_STREAM_EVENT_HIGH_WATER,
+    ModelStreamEventQueue,
+    StreamEventQueueWriteError,
+    StreamRecoveryController,
+    select_recovery_anchor,
+    wait_task_or_cancel,
+)
+from atlas.models.request_admission import admission_key, get_request_admission
 
 # One retry authority: the ledger, reason classification, backoff cap and the
 # provider-neutral fault classes live in ``atlas.models.retry_ledger``. This
 # module re-exports the fault names every caller already imports from here.
+from atlas.models.provider_tool_rounds import (
+    ProviderToolRoundTracker,
+    provider_tool_events_from_chunk,
+)
 from atlas.models.retry_ledger import (
     DEFAULT_MAX_DELAY_S,
     FAULT_AUTH,
@@ -141,6 +154,9 @@ class ModelCallResult:
     # Durable retry ledger snapshot for this call (attempts, reasons, delays,
     # fallback decisions and metered tokens); empty only for manual construction.
     retry_state: dict[str, Any] = field(default_factory=dict)
+    # Ordered provider-executed builtin tool rounds observed in this response.
+    # Each entry is a persisted part snapshot with ``providerExecuted`` metadata.
+    provider_tool_rounds: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass(slots=True)
@@ -162,6 +178,10 @@ class ModelCallError(RuntimeError):
         self.retry_after_seconds = retry_after_seconds
         # Filled by complete_stream from classify_fault; empty on manually built errors.
         self.fault = ""
+        # Provider/CLI-supplied turn fault code (``x-turn-fault``), preserved so
+        # an external host's cancellation/fault taxonomy survives the retry
+        # ledger instead of being flattened into a local category.
+        self.external_fault_code = ""
 
 
 _RATE_LIMIT_RETRY_RE = re.compile(
@@ -864,6 +884,156 @@ def _wire_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return result
 
 
+def _project_messages_for_modalities(
+    messages: list[dict[str, Any]], capabilities: Any, *, api_mode: str = "",
+) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Replace media blocks a route cannot accept with visible text placeholders.
+
+    The projection is applied per candidate route so a fallback model never
+    receives attachments that only the primary model supports. A route without
+    declared modalities keeps the message unchanged (fail-open). Tool-role
+    messages additionally pass through the tool-result media policy: video/PDF
+    become text for chat-completions wires and paired image refs get a text
+    citation even when the image itself is sent natively.
+    """
+    from atlas.models.modalities import project_content_for_modalities
+    from atlas.models.tool_result_media_projection import project_tool_result_messages
+
+    projected: list[dict[str, Any]] = []
+    omitted: dict[str, int] = {}
+    for message in messages:
+        candidates = [message]
+        if isinstance(message, dict) and str(message.get("role") or "") == "tool":
+            candidates = project_tool_result_messages(
+                message, capabilities=capabilities, api_mode=api_mode,
+            )
+        for candidate in candidates:
+            content = candidate.get("content") if isinstance(candidate, dict) else None
+            if not isinstance(content, list):
+                projected.append(candidate)
+                continue
+            projection = project_content_for_modalities(content, capabilities)
+            if not projection.changed:
+                projected.append(candidate)
+                continue
+            projected.append({**candidate, "content": projection.blocks})
+            for kind, count in projection.summary().items():
+                omitted[kind] = omitted.get(kind, 0) + count
+    return projected, omitted
+
+
+def _option_map_patch_for_route(
+    agent: Any,
+    route: Any,
+    *,
+    reasoning_level: str | None,
+    max_output_tokens: int | None,
+) -> dict[str, Any]:
+    """Evaluate declared model-config option maps for one route.
+
+    The patch is applied to the final provider request body by the router. This
+    keeps Atlas' provider-profile code as the default and lets per-model rules
+    override reasoning/max-output shaping without a new hard-coded family.
+    """
+    model_mgr = getattr(agent, "_model_mgr", None)
+    model_id = str(getattr(route, "model_id", "") or "")
+    resolver = getattr(model_mgr, "model_option_map_patches", None)
+    if not model_id or not callable(resolver):
+        return {}
+    try:
+        result = resolver(
+            model_id,
+            reasoning_level=reasoning_level,
+            max_output_tokens=max_output_tokens,
+        )
+    except Exception:  # noqa: BLE001 - optional shaping must not break a request
+        logging.getLogger(__name__).debug("model_call.option_map_failed", exc_info=True)
+        return {}
+    body = result.get("body") if isinstance(result, dict) else None
+    if not isinstance(body, dict) or not body:
+        return {}
+    # A first-party Anthropic route owns its thinking contract (manual budget
+    # matrix or adaptive + output_config). A declarative legacy budget map must
+    # not override the family-aware wire shaping.
+    if str(getattr(route, "api_mode", "")) == "anthropic_messages":
+        provider = str(getattr(route, "provider", "") or "").lower()
+        try:
+            from atlas.models.anthropic_wire import thinking_policy
+
+            policy = thinking_policy(
+                getattr(route, "wire_model", "") or getattr(route, "model", ""),
+                provider,
+            )
+        except Exception:  # noqa: BLE001 - policy is optional
+            policy = None
+        first_party = provider in {"anthropic", "claude"} or (
+            policy is not None and policy.mode == "adaptive"
+        )
+        if first_party:
+            body = {key: value for key, value in body.items()
+                    if key not in {"thinking", "output_config"}}
+    return body
+
+
+def _structured_output_for_route(
+    route: Any,
+    schema: dict[str, Any] | None,
+    *,
+    mode: str,
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Structured-output kwargs for one route; empty when its wire has no channel."""
+    if schema is None and str(mode or "auto").strip().lower() == "auto":
+        return {}, []
+    api_mode = str(getattr(route, "api_mode", "") or "")
+    if api_mode not in {"openai", "chat_completions", "codex_responses", "gemini_native"}:
+        if api_mode == "anthropic_messages" and schema is not None:
+            return {}, [{
+                "code": "structured-output-wire-unsupported",
+                "message": "Anthropic Messages 路由没有 response_format 通道；已忽略结构化输出要求。",
+                "severity": "warning",
+            }]
+        return {}, []
+    from atlas.models.structured_output import resolve_structured_output
+
+    decision = resolve_structured_output(
+        getattr(route, "capabilities", {}) or {},
+        schema,
+        mode=mode,
+    )
+    return decision.kwargs, decision.issues
+
+
+def _trace_tool_names(tools: Any) -> list[str]:
+    """Flat tool names for the optional model-IO record."""
+    names: list[str] = []
+    for tool in tools or []:
+        if not isinstance(tool, dict):
+            continue
+        function = tool.get("function") if isinstance(tool.get("function"), dict) else {}
+        name = function.get("name") or tool.get("name")
+        if name:
+            names.append(str(name))
+    return names
+
+
+def _trace_response_payload(
+    *, finish_reason: str | None, text: str, reasoning: str, refusal: str,
+    tool_deltas: dict[int, "_ToolDelta"], usage: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Normalized success/partial payload handed to ``observability.model_io``."""
+    return {
+        "finish_reason": finish_reason,
+        "text": text,
+        "reasoning_text": reasoning,
+        "refusal": refusal,
+        "tool_calls": [
+            {"id": call.call_id, "name": call.name, "arguments": call.arguments}
+            for _, call in sorted(tool_deltas.items()) if call.name
+        ],
+        "usage": usage or {},
+    }
+
+
 async def complete_stream(
     agent: Any,
     model_id: str,
@@ -872,6 +1042,9 @@ async def complete_stream(
     *,
     reasoning_effort: str | None = None,
     max_output_tokens: int | None = None,
+    response_json_schema: dict[str, Any] | None = None,
+    response_schema: dict[str, Any] | None = None,
+    structured_output_mode: str = "auto",
     sdk_betas: Any = None,
     cancel_event: asyncio.Event | None = None,
     max_retries: int | None = None,
@@ -888,11 +1061,36 @@ async def complete_stream(
     usage_budget: Any = None,
     bypass_prompt_cache: bool = False,
     cache_bypass_nonce: str | None = None,
+    stream_event_sink: Callable[[dict[str, Any]], Awaitable[None] | None] | None = None,
+    stream_event_high_water: int = DEFAULT_STREAM_EVENT_HIGH_WATER,
 ) -> ModelCallResult:
-    """Stream one model response through Atlas ModelRouter and HTTPX transport."""
+    """Stream one model response through Atlas ModelRouter and HTTPX transport.
+
+    ``stream_event_sink`` turns on the ordered model-stream journal: every
+    lifecycle/delta event published on ``on_event`` is also appended through a
+    bounded :class:`ModelStreamEventQueue` before the call returns.  The sink is
+    the persistence boundary (for example ``append_session_event`` offloaded to
+    a thread); the queue applies high-water backpressure to the provider read
+    loop so a slow journal can never grow memory without bound.  Omitting the
+    sink keeps the previous zero-overhead behaviour.
+
+    ``response_json_schema`` (alias ``response_schema``) enables main-turn
+    structured output: the decision is gated on the resolved route's
+    ``supports_json_schema_output`` fact and becomes a ``response_format`` (or
+    provider-native equivalent) request field. ``structured_output_mode`` is
+    ``auto``/``json_schema``/``json_object``/``none``.
+    """
     from atlas.models.credential_pool.cooldown import is_cooling, record_failure, record_success
 
     router = agent._model_router
+    if response_json_schema is None:
+        inherited_schema = getattr(agent, "response_json_schema", None)
+        if isinstance(inherited_schema, dict):
+            response_json_schema = inherited_schema
+    if str(structured_output_mode or "auto") == "auto":
+        structured_output_mode = str(
+            getattr(agent, "structured_output_mode", None) or "auto"
+        )
     retry_source = str(retry_source or getattr(agent, "source", "foreground")).lower()
     from atlas.config import load_user_settings
     fast_requested = load_user_settings().get("fast_mode") is True
@@ -941,6 +1139,22 @@ async def complete_stream(
         snapshot["tokens"] = meter.totals()
         record_retry_state(call_id, snapshot)
 
+    stream_queue = (
+        ModelStreamEventQueue(
+            stream_event_sink,
+            high_water=stream_event_high_water,
+            name=call_id,
+        )
+        if stream_event_sink is not None else None
+    )
+    stream_recovery = StreamRecoveryController()
+
+    async def _publish_event(event: dict[str, Any]) -> None:
+        """Journal first, then publish to the kernel callback in the same order."""
+        if stream_queue is not None:
+            await stream_queue.put(event)
+        await _publish(on_event, event)
+
     # A 401/402 is a credential verdict for THIS provider endpoint, not for every
     # configured candidate. Remember which one failed so the outer loop can still
     # reach a fallback hosted elsewhere while never retrying the same endpoint.
@@ -950,6 +1164,21 @@ async def complete_stream(
         return (
             f"{getattr(value, 'provider', '') or ''}\0"
             f"{urlsplit(str(getattr(value, 'base_url', '') or '')).hostname or ''}"
+        )
+
+    def _admission_key(value: Any) -> str:
+        return admission_key(
+            getattr(value, "provider", "default"), getattr(value, "base_url", ""),
+        )
+
+    def _admission_limit(value: Any) -> int:
+        from atlas.config import get_config
+
+        configured = get_config().get("models.provider_concurrency", {}) or {}
+        provider = str(getattr(value, "provider", "default") or "default").lower()
+        return get_request_admission().limit_for(
+            _admission_key(value),
+            configured.get(provider, 8) if isinstance(configured, dict) else 8,
         )
 
     def _stream_retry_sink(record: dict[str, Any]) -> None:
@@ -1005,6 +1234,23 @@ async def complete_stream(
                 "status": last_error.status,
                 "detail": str(last_error),
             })
+        if candidate_index and last_error is not None:
+            # A fallback is a new transport, not a retry of the same stream.
+            # Publish the same safe resume anchor a stream recovery would use
+            # so the client can drop unreferenced partial state and the journal
+            # records why the primary was abandoned.
+            anchor = select_recovery_anchor(request_messages)
+            await _publish_event({
+                "type": "ModelFallbackStarted",
+                "attempt": total_attempts + 1,
+                "from_model": candidates[candidate_index - 1],
+                "model": candidate,
+                "reason": last_error.category or "stream_error",
+                "error": str(last_error),
+                "anchor": anchor.as_dict() if anchor is not None else None,
+                "tailDiscarded": True,
+                "policy": "partial_output_never_enters_assistant_history",
+            })
         try:
             route = await router.resolve(candidate, "conversation")
         except Exception as exc:
@@ -1020,6 +1266,7 @@ async def complete_stream(
                 "provider": str(route.provider or ""),
                 "model": str(route.model_id or candidate),
                 "base_url": str(route.base_url or ""),
+                "api_mode": str(getattr(route, "api_mode", "") or ""),
             }
         except (AttributeError, TypeError):  # a foreign/frozen agent object must not break model calls
             logging.getLogger(__name__).debug("model.route_attr_unavailable")
@@ -1034,10 +1281,26 @@ async def complete_stream(
             continue
         if fast_requested and not fast_tier_supported and not fast_downgrade_notified:
             fast_downgrade_notified = True
-            await _publish(on_event, {
+            await _publish_event({
                 "type": "service_tier_downgraded", "model": route.model_id or candidate,
                 "requested": "priority", "used": "default",
             })
+        structured_schema = response_json_schema if response_json_schema is not None else response_schema
+        structured_kwargs, structured_issues = _structured_output_for_route(
+            route, structured_schema, mode=structured_output_mode,
+        )
+        if structured_issues:
+            await _publish_event({
+                "type": "structured_output_issue",
+                "model": route.model_id or candidate,
+                "issues": structured_issues,
+            })
+        option_map_patch = _option_map_patch_for_route(
+            agent, route,
+            reasoning_level=reasoning_effort,
+            max_output_tokens=max_output_tokens,
+        )
+        media_projection_notified = False
         if getattr(route, "missing_credential", False) and not route.key:
             last_error = ModelCallError(
                 "Model route has no credential and no anonymous endpoint; the request was not sent",
@@ -1068,10 +1331,21 @@ async def complete_stream(
                 raise asyncio.CancelledError
             total_attempts += 1
             request_id = uuid.uuid4().hex
-            estimated = _budget_input_estimate(
-                request_messages, route=route, wire_model=wire_model,
+            attempt_messages, media_omitted = _project_messages_for_modalities(
+                request_messages, route_capabilities,
+                api_mode=str(getattr(route, "api_mode", "") or ""),
             )
-            attempt_image_tokens = _image_token_estimate(request_messages, route)
+            if media_omitted and not media_projection_notified:
+                media_projection_notified = True
+                await _publish_event({
+                    "type": "media_projected",
+                    "model": route.model_id or candidate,
+                    "omitted": media_omitted,
+                })
+            estimated = _budget_input_estimate(
+                attempt_messages, route=route, wire_model=wire_model,
+            )
+            attempt_image_tokens = _image_token_estimate(attempt_messages, route)
             if usage_budget is not None and not usage_budget.reserve(
                 request_id, estimated, purpose="conversation",
                 model=route.model_id or candidate, wire_model=wire_model,
@@ -1080,12 +1354,14 @@ async def complete_stream(
                     "本次任务的 Token 或费用预算已达上限；下一次模型请求未发送。调整运行上限后可以继续。",
                     category="budget",
                 )
-            await _publish(on_event, {
+            await _publish_event({
                 "type": "attempt_started", "attempt": total_attempts,
                 "attempt_id": request_id,
                 "model": route.model_id or candidate, "provider": route.provider,
             })
             stream = None
+            admission_ticket = None
+            admission_route_key = _admission_key(route)
             attempt_text = ""
             attempt_reasoning = ""
             attempt_refusal = ""
@@ -1098,15 +1374,57 @@ async def complete_stream(
             attempt_tools: dict[int, _ToolDelta] = {}
             attempt_usage: dict[str, Any] = {}
             attempt_reasoning_details: list[dict[str, Any]] = []
+            # Provider-executed builtin tools are server-side rounds: they are
+            # observed per attempt and settled to ``interrupted`` when this
+            # attempt is cancelled or fails before reporting a result.
+            attempt_rounds = ProviderToolRoundTracker(
+                provider=str(route.provider or ""),
+                attempt_id=request_id,
+                id_namespace=f"{request_id}:",
+            )
+
+            async def _publish_round_transition(
+                transition: Any, *, attempt_number: int, attempt_id: str,
+            ) -> None:
+                await _publish_event({
+                    "type": "provider_tool_round",
+                    "attempt": attempt_number,
+                    "attempt_id": attempt_id,
+                    "phase": transition.status,
+                    "previous_status": transition.previous_status,
+                    "round": transition.round.as_part(),
+                    "ui_event": transition.round.as_timeline_event(),
+                })
+
+            async def _settle_open_rounds(reason: str) -> None:
+                for transition in attempt_rounds.settle_interrupted(reason):
+                    try:
+                        await _publish_round_transition(
+                            transition, attempt_number=total_attempts,
+                            attempt_id=request_id,
+                        )
+                    except Exception:  # noqa: BLE001 - never mask the real failure
+                        logging.getLogger(__name__).debug(
+                            "provider_tool_round_settlement_publish_failed",
+                            exc_info=True,
+                        )
+
             finish_reason: str | None = None
             attempt_started = time.monotonic()
             trace_started_at = datetime.now(timezone.utc).isoformat()
             first_token_ms: int | None = None
             got_chunk = False
             first_chunk_limit, idle_limit = _stream_limits()
+            # Snapshots for the optional model-IO diagnostic record. They stay
+            # empty until the provider-visible messages are constructed, so an
+            # early transport failure can still record whatever was known.
+            trace_messages: list[dict[str, Any]] = []
+            trace_tool_names: list[str] = []
             try:
-                wire_messages = _wire_messages(request_messages)
+                wire_messages = _wire_messages(attempt_messages)
                 wire_tools = _stable_tool_definitions(tools)
+                trace_messages = wire_messages
+                trace_tool_names = _trace_tool_names(wire_tools)
                 if route.api_mode == "anthropic_messages" and not bypass_prompt_cache:
                     from atlas.agent.prompt_cache_boundary import find_stable_prefix
                     from atlas.agent.prompt_caching import build_prompt_cache_plan
@@ -1132,6 +1450,10 @@ async def complete_stream(
                     kwargs["max_tokens"] = max_output_tokens
                 if reasoning_effort:
                     kwargs["reasoning_config"] = {"effort": reasoning_effort}
+                if structured_kwargs:
+                    kwargs.update(structured_kwargs)
+                if option_map_patch:
+                    kwargs["_atlas_option_map_patch"] = option_map_patch
                 if fast_requested and fast_tier_supported:
                     kwargs["service_tier"] = "priority"
                 try:
@@ -1152,6 +1474,38 @@ async def complete_stream(
                     )
                 except Exception:
                     logging.getLogger(__name__).debug("model request trace write failed", exc_info=True)
+                # ZCode's request admission: every attempt (including a retry)
+                # acquires one provider slot before the transport is opened and
+                # releases it when the attempt ends. Queue waits are reported as
+                # their own events so a slow provider is visible instead of
+                # looking like a stalled stream.
+                admission = get_request_admission()
+
+                async def _queued(payload: dict[str, Any]) -> None:
+                    await _publish_event({
+                        "type": "model_request_queued",
+                        "attempt": total_attempts,
+                        "attempt_id": request_id,
+                        **payload,
+                    })
+
+                async def _admitted(payload: dict[str, Any]) -> None:
+                    await _publish_event({
+                        "type": "model_request_admitted",
+                        "attempt": total_attempts,
+                        "attempt_id": request_id,
+                        **payload,
+                    })
+
+                acquire_task = asyncio.create_task(admission.acquire(
+                    admission_route_key,
+                    limit=_admission_limit(route),
+                    on_queued=_queued,
+                    on_admitted=_admitted,
+                ))
+                if not await wait_task_or_cancel(acquire_task, cancel_event):
+                    raise asyncio.CancelledError
+                admission_ticket = acquire_task.result()
                 stream = await asyncio.to_thread(
                     router.stream, route, wire_messages,
                     _atlas_allow_transport_retries=usage_budget is None,
@@ -1219,6 +1573,15 @@ async def complete_stream(
                         first_token_ms = int((time.monotonic() - attempt_started) * 1000)
                     if usage is not None:
                         attempt_usage = _usage_dict(usage)
+                    # Provider-executed builtin tools arrive as explicit
+                    # server_tool_use / web_search_call markers on the chunk.
+                    # Ordinary client tool calls are never classified here.
+                    for provider_event in provider_tool_events_from_chunk(chunk):
+                        for transition in attempt_rounds.observe(provider_event):
+                            await _publish_round_transition(
+                                transition, attempt_number=total_attempts,
+                                attempt_id=request_id,
+                            )
                     if text_delta is not None:
                         piece = str(text_delta)
                         attempt_text += piece
@@ -1228,7 +1591,7 @@ async def complete_stream(
                             combined_text = merged
                             if on_text is not None:
                                 await _invoke_consumer_callback(on_text, delta)
-                            await _publish(on_event, {
+                            await _publish_event({
                                 "type": "text_delta", "delta": delta, "attempt": total_attempts,
                                 "attempt_id": request_id,
                             })
@@ -1238,7 +1601,7 @@ async def complete_stream(
                         if merged.startswith(combined_reasoning) and len(merged) > len(combined_reasoning):
                             delta = merged[len(combined_reasoning):]
                             combined_reasoning = merged
-                            await _publish(on_event, {
+                            await _publish_event({
                                 "type": "reasoning_delta", "delta": delta, "attempt": total_attempts,
                                 "attempt_id": request_id,
                             })
@@ -1248,7 +1611,7 @@ async def complete_stream(
                         if merged.startswith(combined_refusal) and len(merged) > len(combined_refusal):
                             delta = merged[len(combined_refusal):]
                             combined_refusal = merged
-                            await _publish(on_event, {
+                            await _publish_event({
                                 "type": "refusal_delta", "delta": delta, "attempt": total_attempts,
                                 "attempt_id": request_id,
                             })
@@ -1278,7 +1641,7 @@ async def complete_stream(
                             current.name += name
                             current.arguments += arguments
                             if call_id or name or arguments:
-                                await _publish(on_event, {
+                                await _publish_event({
                                     "type": "tool_call_delta", "attempt": total_attempts,
                                     "attempt_id": request_id,
                                     "index": index,
@@ -1296,7 +1659,8 @@ async def complete_stream(
                         "Model stream ended before a completion marker",
                         category="connection", retryable=True,
                     )
-                if not combined_text.strip() and not attempt_tools and not combined_refusal.strip():
+                if (not combined_text.strip() and not attempt_tools
+                        and not combined_refusal.strip() and not len(attempt_rounds)):
                     raise ModelCallError(
                         "Model completed without assistant text, refusal, or tool call",
                         category="empty_response", retryable=True,
@@ -1309,6 +1673,36 @@ async def complete_stream(
                     finish_model_request(request_id, duration_ms=int((time.monotonic() - attempt_started) * 1000), status="ok")
                 except Exception:
                     logging.getLogger(__name__).debug("model request trace update failed", exc_info=True)
+                try:
+                    from atlas.observability import model_io as model_io_trace
+                    model_io_trace.record_model_io(
+                        request_id=request_id,
+                        run_id=str(run_id or getattr(agent, "run_id", "") or ""),
+                        session_id=str(getattr(agent, "conversation_id", "") or ""),
+                        attempt=total_attempts,
+                        started_at=trace_started_at,
+                        duration_ms=int((time.monotonic() - attempt_started) * 1000),
+                        model_id=route.model_id or candidate,
+                        provider_id=route.provider,
+                        query_source=model_io_trace.infer_query_source(
+                            trace_messages or request_messages,
+                            retry_source=retry_source,
+                            purpose=str(getattr(route, "purpose", "") or ""),
+                        ),
+                        status="ok",
+                        messages=trace_messages or request_messages,
+                        tool_names=trace_tool_names,
+                        response=_trace_response_payload(
+                            finish_reason=finish_reason,
+                            text=combined_text,
+                            reasoning=combined_reasoning,
+                            refusal=combined_refusal,
+                            tool_deltas=attempt_tools,
+                            usage=attempt_usage or last_usage,
+                        ),
+                    )
+                except Exception:
+                    logging.getLogger(__name__).debug("model io trace write failed", exc_info=True)
                 result_usage = dict(last_usage)
                 if bypass_prompt_cache:
                     cache_hit_value = next((last_usage.get(key) for key in (
@@ -1331,6 +1725,16 @@ async def complete_stream(
                         "cache_hit_tokens": cache_hit_tokens,
                         "cache_hit_reported": cache_hit_tokens is not None,
                     }
+                # A provider round still open after a *successful* finish means
+                # the provider omitted its result block. Settle it as
+                # interrupted once instead of losing the card or replaying it.
+                for transition in attempt_rounds.settle_interrupted(
+                    "provider stream ended without a result",
+                ):
+                    await _publish_round_transition(
+                        transition, attempt_number=total_attempts,
+                        attempt_id=request_id,
+                    )
                 result = ModelCallResult(
                     combined_text,
                     _tool_calls(attempt_tools, truncated=finish_reason in {"length", "max_tokens"},
@@ -1338,6 +1742,7 @@ async def complete_stream(
                     result_usage, total_attempts, duration_ms, route.model_id or candidate,
                     route.provider, combined_reasoning, attempt_reasoning_details,
                     finish_reason,
+                    provider_tool_rounds=attempt_rounds.parts(),
                 )
                 usage_details = last_usage.get("input_tokens_details") or last_usage.get("prompt_tokens_details") or {}
                 # DeepSeek 及其中转（如 d1api）用 prompt_cache_hit_tokens 报命中，优先读取。
@@ -1380,7 +1785,7 @@ async def complete_stream(
                 result.retry_state = ledger.snapshot()
                 result.retry_state["tokens"] = meter.totals()
                 record_retry_state(call_id, result.retry_state)
-                await _publish(on_event, ledger.event())
+                await _publish_event(ledger.event())
                 if on_attempt is not None:
                     event = {"ok": True, "attempt": total_attempts,
                              "model": route.model_id or candidate,
@@ -1390,13 +1795,26 @@ async def complete_stream(
                              "reasoning_chars": len(attempt_reasoning),
                              "usage": result_usage}
                     await _invoke_consumer_callback(on_attempt, event)
-                await _publish(on_event, {
+                await _publish_event({
                     "type": "attempt_committed", "attempt": total_attempts,
                     "attempt_id": request_id,
                     "model": route.model_id or candidate,
                 })
+                stream_recovery.reset()
+                if stream_queue is not None:
+                    # A committed reply is only returned after every streamed
+                    # event behind it is durable in order.
+                    await stream_queue.flush()
                 return result
+            except StreamEventQueueWriteError:
+                # The journal, not the provider, failed. Retrying the provider
+                # would duplicate output; surface the persistence failure.
+                raise
             except asyncio.CancelledError:
+                # Settlement is idempotent and happens before the attempt is
+                # reported as discarded: every open provider round becomes an
+                # interrupted part exactly once.
+                await _settle_open_rounds("cancelled")
                 try:
                     from atlas.diagnostic_store import finish_model_request
                     finish_model_request(request_id, duration_ms=int((time.monotonic() - attempt_started) * 1000), status="cancelled")
@@ -1415,10 +1833,11 @@ async def complete_stream(
                     fault="cancelled", reason="cancelled", error="operation cancelled",
                 )
                 _publish_retry_state()
-                await _publish(on_event, {
+                await _publish_event({
                     "type": "attempt_discarded", "attempt": total_attempts,
-                    "attempt_id": request_id, "category": "cancelled", "retry": False,
-                    "retry_denied_reason": "cancelled", "partial_text": attempt_text,
+                    "attempt_id": request_id, "category": "cancelled", "fault": "cancelled",
+                    "retry": False, "retry_denied_reason": "cancelled",
+                    "partial_text": attempt_text,
                 })
                 raise
             except (httpx.HTTPError, OSError, ValueError, TypeError, KeyError, AttributeError,
@@ -1427,6 +1846,7 @@ async def complete_stream(
                 # control flow, not provider failures, and must not be converted
                 # into retries (or swallowed by the fallback loop).
                 if cancel_event is not None and cancel_event.is_set():
+                    await _settle_open_rounds("cancelled")
                     try:
                         from atlas.diagnostic_store import finish_model_request
                         finish_model_request(
@@ -1440,10 +1860,11 @@ async def complete_stream(
                         )
                     if usage_budget is not None:
                         usage_budget.release(request_id)
-                    await _publish(on_event, {
+                    await _publish_event({
                         "type": "attempt_discarded", "attempt": total_attempts,
-                        "attempt_id": request_id, "category": "cancelled", "retry": False,
-                        "retry_denied_reason": "cancelled", "partial_text": attempt_text,
+                        "attempt_id": request_id, "category": "cancelled", "fault": "cancelled",
+                        "retry": False, "retry_denied_reason": "cancelled",
+                        "partial_text": attempt_text,
                     })
                     raise asyncio.CancelledError from None
                 if usage_budget is not None:
@@ -1457,12 +1878,47 @@ async def complete_stream(
                     _provider_error_detail(exc, secret=str(_get(route, "key") or "")),
                     category=category, status=status, retryable=retryable,
                 )
+                # An attempt that dies mid-round leaves the provider round
+                # interrupted; publish the settlement before the retry loop
+                # starts the next attempt.
+                await _settle_open_rounds(f"model attempt failed: {category}")
                 try:
                     from atlas.diagnostic_store import finish_model_request
                     finish_model_request(request_id, duration_ms=int((time.monotonic() - attempt_started) * 1000),
                                          status="error", error_category=category, error_detail=str(error))
                 except Exception:
                     logging.getLogger(__name__).debug("model request trace update failed", exc_info=True)
+                try:
+                    from atlas.observability import model_io as model_io_trace
+                    model_io_trace.record_model_io(
+                        request_id=request_id,
+                        run_id=str(run_id or getattr(agent, "run_id", "") or ""),
+                        session_id=str(getattr(agent, "conversation_id", "") or ""),
+                        attempt=total_attempts,
+                        started_at=trace_started_at,
+                        duration_ms=int((time.monotonic() - attempt_started) * 1000),
+                        model_id=route.model_id or candidate,
+                        provider_id=route.provider,
+                        query_source=model_io_trace.infer_query_source(
+                            trace_messages or request_messages,
+                            retry_source=retry_source,
+                            purpose=str(getattr(route, "purpose", "") or ""),
+                        ),
+                        status="error",
+                        messages=trace_messages or request_messages,
+                        tool_names=trace_tool_names,
+                        response=_trace_response_payload(
+                            finish_reason=finish_reason,
+                            text=combined_text or attempt_text,
+                            reasoning=combined_reasoning or attempt_reasoning,
+                            refusal=combined_refusal or attempt_refusal,
+                            tool_deltas=attempt_tools,
+                            usage=attempt_usage,
+                        ),
+                        error={"category": category, "detail": str(error), "status": error.status},
+                    )
+                except Exception:
+                    logging.getLogger(__name__).debug("model io trace write failed", exc_info=True)
                 unsupported_tier_text = str(error).casefold()
                 if (kwargs.get("service_tier") == "priority" and error.status in {400, 422}
                         and "service_tier" in unsupported_tier_text):
@@ -1478,7 +1934,7 @@ async def complete_stream(
                         error=str(error),
                         extra_secrets=(str(_get(route, "key") or ""),),
                     )
-                    await _publish(on_event, {
+                    await _publish_event({
                         "type": "service_tier_downgraded", "model": route.model_id or candidate,
                         "requested": "priority", "used": "default",
                     })
@@ -1495,6 +1951,11 @@ async def complete_stream(
                 host = urlsplit(str(route.base_url or "")).hostname or ""
                 error.service = host or route.provider
                 error.retry_after_seconds = _retry_after(exc)
+                error.external_fault_code = str(
+                    _header(exc, "x-turn-fault")
+                    or _header(exc, "x-atlas-turn-fault")
+                    or ""
+                ).strip()
                 fault = classify_fault(
                     error.category, status=error.status, retryable=error.retryable,
                     retry_after_s=error.retry_after_seconds,
@@ -1660,6 +2121,12 @@ async def complete_stream(
                         retry_denied_reason = "wait_budget_exhausted"
                     else:
                         delay = min(delay if delay is not None else 0.0, remaining_task_wait)
+                if will_retry:
+                    # The admission layer records the same cooldown the retry
+                    # sleeps, so a queued request can report why it is parked.
+                    get_request_admission().note_retry(
+                        admission_route_key, float(delay or 0.0),
+                    )
                 if not will_retry and retry_denied_reason is None:
                     retry_denied_reason = "retry_policy_denied"
                 attempts_used_after_decision = task_retry_count + int(will_retry)
@@ -1736,10 +2203,35 @@ async def complete_stream(
                     # decision is durable while the delay is in progress, exactly
                     # as dsh-llm-retry appends ``llm/retry`` before its wait.
                     _publish_retry_state()
-                await _publish(on_event, {
+                if will_retry and error.category in {
+                    "connection", "timeout", "empty_response",
+                    "malformed_response", "stream",
+                }:
+                    recovered = stream_recovery.recover(
+                        attempt=total_attempts,
+                        reason=error.category or "stream_error",
+                        error=str(error),
+                        messages=request_messages,
+                        partial_text=attempt_text,
+                        partial_reasoning=attempt_reasoning,
+                        partial_tool_call_ids=[
+                            call.call_id for call in attempt_tools.values() if call.call_id
+                        ],
+                    )
+                    if recovered is not None:
+                        for recovery_event in recovered.events:
+                            await _publish_event(recovery_event)
+                    elif stream_recovery.remaining == 0:
+                        await _publish_event(stream_recovery.exhausted_event(
+                            attempt=total_attempts,
+                            reason=error.category or "stream_error",
+                            error=str(error),
+                        ))
+                await _publish_event({
                     "type": "attempt_discarded", "attempt": total_attempts,
                     "attempt_id": request_id,
                     "category": error.category, "fault": fault.fault,
+                    "external_fault_code": error.external_fault_code,
                     "retry_reason": retry_reason,
                     "retry": will_retry,
                     "retry_kind": retry_kind,
@@ -1763,6 +2255,7 @@ async def complete_stream(
                              "model": route.model_id or candidate,
                              "provider": route.provider, "category": error.category,
                              "fault": fault.fault,
+                             "external_fault_code": error.external_fault_code,
                              "status": error.status, "detail": str(error),
                              "duration_ms": int((time.monotonic() - attempt_started) * 1000),
                              "retry": will_retry,
@@ -1814,6 +2307,14 @@ async def complete_stream(
                     if status == 529 or error.category == "overloaded":
                         overloaded_retry_count += 1
             finally:
+                if admission_ticket is not None:
+                    try:
+                        get_request_admission().release(admission_ticket)
+                    except Exception:  # noqa: BLE001 - admission bookkeeping never masks an attempt error
+                        logging.getLogger(__name__).debug(
+                            "model admission release failed", exc_info=True,
+                        )
+                    admission_ticket = None
                 if stream is not None:
                     await _close_stream_async(stream)
                     stream = None
@@ -1840,7 +2341,7 @@ async def complete_stream(
                 status=last_error.status, error=str(last_error),
             )
             _publish_retry_state()
-            await _publish(on_event, ledger.event())
+            await _publish_event(ledger.event())
         raise last_error
     raise ModelCallError("No available model route", category="route")
 

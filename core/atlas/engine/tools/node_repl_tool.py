@@ -95,9 +95,15 @@ def node_repl_tool_schemas() -> list[dict[str, Any]]:
                     "can reuse earlier state. Each eval runs in a node:vm context in a "
                     "child process whose working directory is the active workspace and "
                     "whose environment has credential variables removed. Calls default "
-                    "to a 10000 ms timeout. action=eval evaluates code; action=close "
-                    "terminates a session; action=list reports live sessions. This is a "
-                    "write-capable tool and is refused in read-only and plan runs."
+                    "to a 10000 ms timeout. Inside code, nodeRepl.write(value) writes "
+                    "to stdout and nodeRepl.emitImage(dataUrlOrObject) returns a "
+                    "base64 image data URL as a tool-result image (max 4 per call). "
+                    "Inside code, agent.browsers.listTabs/openTab/closeTab/goto/evaluate/"
+                    "screenshot drive the attached browser bridge and reject when none is "
+                    "configured. Pass freshKernel=true to run this eval in a fresh vm kernel "
+                    "(bindings do not leak between calls). action=eval evaluates code; "
+                    "action=close terminates a session; action=list reports live sessions. "
+                    "This is a write-capable tool and is refused in read-only and plan runs."
                 ),
                 "parameters": {
                     "type": "object",
@@ -129,6 +135,13 @@ def node_repl_tool_schemas() -> list[dict[str, Any]]:
                             "description": (
                                 "Per-eval execution timeout in milliseconds; defaults to "
                                 "10000. Exceeding it resets the session."
+                            ),
+                        },
+                        "freshKernel": {
+                            "type": "boolean",
+                            "description": (
+                                "Evaluate in a fresh vm kernel so declarations from earlier "
+                                "evals are not visible. Defaults to the manager setting."
                             ),
                         },
                     },
@@ -212,7 +225,11 @@ async def dispatch_node_repl(
     session_id = _session_id(arguments, runtime)
 
     if action == "list":
-        return _ok({"sessions": manager.list_sessions()})
+        status = getattr(manager, "status", None)
+        payload: dict[str, Any] = {"sessions": manager.list_sessions()}
+        if callable(status):
+            payload["status"] = status()
+        return _ok(payload)
 
     if action == "close":
         try:
@@ -253,6 +270,11 @@ async def dispatch_node_repl(
             code,
             timeout=timeout,
             workspace=workspace or None,
+            fresh_kernel=(
+                bool(arguments["freshKernel"])
+                if isinstance(arguments.get("freshKernel"), bool)
+                else None
+            ),
         )
     except NodeReplSessionLimitError as exc:
         return _err(str(exc), code="session_limit")
@@ -263,8 +285,22 @@ async def dispatch_node_repl(
     except (OSError, ValueError, RuntimeError) as exc:
         return _err(f"node_repl failed: {type(exc).__name__}: {exc}", code="node_repl_error")
     payload = result.as_dict()
+    images = payload.pop("images", [])
+    media = [
+        {
+            "type": "image_url",
+            "image_url": {"url": str(image.get("data_url") or "")},
+            "name": str(image.get("name") or "image"),
+            "image_ref": str(image.get("name") or "image"),
+        }
+        for image in images
+        if isinstance(image, dict) and str(image.get("data_url") or "").startswith("data:image/")
+    ]
+    if media:
+        payload["media"] = media
+    note = f"\n[{len(media)} image(s) emitted by nodeRepl.emitImage]" if media else ""
     response: dict[str, Any] = {
-        "content": json.dumps(payload, ensure_ascii=False, default=str),
+        "content": json.dumps(payload, ensure_ascii=False, default=str) + note,
         "data": payload,
         "is_error": not result.ok,
         "outcome": "completed" if result.ok else "failed",

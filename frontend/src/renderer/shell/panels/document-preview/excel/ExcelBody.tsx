@@ -22,6 +22,17 @@ import {
 /** 表格最多显示多少列；更多列解析时已裁剪，这里再限制 DOM 数量。 */
 export const MAX_DISPLAY_COLUMNS = 128;
 
+/** 工作表 tab 的键盘导航：方向键循环，Home/End 跳到首尾。 */
+export function nextSheetIndex(current: number, key: string, count: number): number | undefined {
+  if (count <= 0) return undefined;
+  const last = count - 1;
+  if (key === 'ArrowRight') return current >= last ? 0 : current + 1;
+  if (key === 'ArrowLeft') return current <= 0 ? last : current - 1;
+  if (key === 'Home') return 0;
+  if (key === 'End') return last;
+  return undefined;
+}
+
 type State =
   | { readonly kind: 'parsing'; readonly progress?: ExcelParseProgress }
   | { readonly kind: 'failed'; readonly message: string }
@@ -139,11 +150,26 @@ export function ExcelBody({ path, content, onCiteToChat }: DocumentBodyProps): R
     </div>}
     {state?.kind === 'ready' && sheet !== undefined && <>
       {state.preview.sheets.length > 1 && <div className="flex shrink-0 gap-1 overflow-x-auto border-b border-line px-2 py-1" role="tablist" aria-label={t("工作表")}>
-        {state.preview.sheets.map((item, index) => <button key={`${index}:${item.name}`} role="tab" aria-selected={index === sheetIndex}
-          onClick={() => { setSheetIndex(index); setPageIndex(0); }}
-          className={cn('shrink-0 rounded-md px-2 py-1 text-[11.5px]', index === sheetIndex ? 'bg-overlay text-fg shadow-sm' : 'text-fg-3 hover:bg-hover hover:text-fg')}>
-          {item.name}{item.hidden ? t("（隐藏）") : ''}
-        </button>)}
+        {state.preview.sheets.map((item, index) => {
+          const select = (next: number): void => {
+            setSheetIndex(next);
+            setPageIndex(0);
+          };
+          return <button key={`${index}:${item.name}`} role="tab" aria-selected={index === sheetIndex}
+            tabIndex={index === sheetIndex ? 0 : -1}
+            onClick={() => select(index)}
+            onKeyDown={(event) => {
+              const next = nextSheetIndex(index, event.key, state.preview.sheets.length);
+              if (next === undefined) return;
+              event.preventDefault();
+              select(next);
+              const tabs = event.currentTarget.parentElement?.querySelectorAll<HTMLElement>('[role="tab"]');
+              tabs?.[next]?.focus();
+            }}
+            className={cn('shrink-0 rounded-md px-2 py-1 text-[11.5px]', index === sheetIndex ? 'bg-overlay text-fg shadow-sm' : 'text-fg-3 hover:bg-hover hover:text-fg')}>
+            {item.name}{item.hidden ? t("（隐藏）") : ''}
+          </button>;
+        })}
       </div>}
       <ExcelNotices preview={state.preview} sheet={sheet} />
       <div className="min-h-0 flex-1 overflow-auto" data-excel-scroll>

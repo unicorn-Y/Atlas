@@ -1,9 +1,10 @@
 // electron-builder afterPack hook: write the Atlas icon into Atlas.exe.
 //
-// `signAndEditExecutable` is off (electron-builder's resource editing pulls the winCodeSign
-// bundle, whose symlinks fail to extract on a normal Windows account), which also skipped
-// the icon: the exe and every shortcut showed Electron's default icon. resedit is pure JS
-// (already installed with electron-builder), so the icon is embedded here instead.
+// electron-builder is configured with `signExecutable: false` by default, which keeps
+// code signing off but still edits executable resources. This resedit pass remains as
+// a deterministic icon embed: it guarantees the exe and every shortcut show the Atlas
+// icon regardless of electron-builder's resource-edit path. When signing is enabled
+// (ATLAS_WIN_CERT_FILE set), electron-builder signs the executable after this hook runs.
 const fs = require('node:fs');
 const path = require('node:path');
 const ResEdit = require('resedit');

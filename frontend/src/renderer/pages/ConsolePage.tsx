@@ -759,6 +759,22 @@ export function PluginsPanel({ apiBaseUrl }: { apiBaseUrl: string }) {
               }}>
               {t("更新来源")}
             </button>}
+            <button className={styles.quietButton} disabled={busy || !market.name}
+              onClick={() => {
+                const name = market.name;
+                if (!name || !window.confirm(`移除市场来源「${name}」？已安装的插件会保留。`)) return;
+                void act(`/api/plugin-marketplaces/${encodeURIComponent(name)}?plugins=keep`, { method: 'DELETE' }, '市场来源已移除，已安装插件保留');
+              }}>
+              {t("移除来源")}
+            </button>
+            <button className={styles.quietButton} disabled={busy || !market.name}
+              onClick={() => {
+                const name = market.name;
+                if (!name || !window.confirm(`移除市场来源「${name}」并卸载从它安装的插件？`)) return;
+                void act(`/api/plugin-marketplaces/${encodeURIComponent(name)}?plugins=uninstall`, { method: 'DELETE' }, '市场来源已移除，相关插件已卸载');
+              }}>
+              {t("移除并卸载插件")}
+            </button>
           </div>
           <small role="status">{marketplaceStatuses[market.name ?? ''] ?? (market.type === 'git' ? t("git 来源，尚未更新") : t("本地来源，无需更新"))}</small>
           <details style={{ margin: '4px 0 0' }}>

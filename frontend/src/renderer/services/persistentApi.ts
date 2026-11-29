@@ -194,13 +194,19 @@ export interface AutomationPayload {
   worktree_branch?: string;
   base_branch?: string;
 }
-export interface AutomationDelivery { mode: 'none' | 'channel'; channel?: string; target?: string }
+export interface AutomationDelivery { mode: 'none' | 'channel'; channel?: string; target?: string; bot_id?: string; provider?: string; thread_id?: string; root_message_id?: string }
 export interface AutomationPolicy { missed_run?: 'catchup' | 'skip'; max_catchup?: number; delete_after_run?: boolean; consecutive_error_disable?: number }
 export interface AutomationRecord {
   id: string;
   name: string;
   enabled: boolean;
   owner_agent_id?: string;
+  /** ZCode session binding: runs execute inside this task/conversation. */
+  target_task_id?: string;
+  location_kind?: 'local' | 'worktree' | string;
+  schedule_edited_by_user?: boolean;
+  max_runs?: number;
+  end_at?: string;
   trigger: AutomationTrigger;
   payload: AutomationPayload;
   delivery?: AutomationDelivery;
@@ -213,6 +219,8 @@ export interface AutomationRecord {
   paused_reason?: string | null;
 }
 export interface AutomationRun { workflow_id?: string; workflow_run_id?: string; started_at?: string; status?: string; result?: unknown; [key: string]: unknown }
+/** `/api/automations/{id}/runs` 单次最多返回 200 条；详情页一次装载完整快照后在前端分页。 */
+export const AUTOMATION_RUN_HISTORY_LIMIT = 200;
 export interface AutomationInboxRun {
   run_key: string; automation_id: string; automation_name: string; source: 'automation' | 'heartbeat' | 'script' | string;
   status: string; trigger: string; summary: string; result_url: string; conversation_id: string;

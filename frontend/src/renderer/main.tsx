@@ -12,7 +12,15 @@ import { BOOT_MANIFEST_GLOBAL, resolveBootMode } from './boot/entry';
 import { LOCAL_BOOT_MODULES } from './boot/localModules';
 import { runBootManifest } from './boot/runtime';
 import { useAtlasStore } from './store/useAtlasStore';
+import { installRendererLogging, rendererLogger } from './services/logger';
 import './styles/app.css';
+
+// Start the persistent renderer log before the boot manifest runs, so a boot
+// failure is captured in memory (and posted to renderer.log when reachable).
+installRendererLogging();
+rendererLogger().log('info', 'renderer.boot.start', {
+  mode: typeof window !== 'undefined' ? window.location.protocol : '',
+});
 
 // Dev-only handle for inspecting app state from the devtools console.
 if (import.meta.env.DEV) (window as unknown as { __atlas: typeof useAtlasStore }).__atlas = useAtlasStore;

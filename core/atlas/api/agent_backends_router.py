@@ -157,8 +157,17 @@ async def list_external_agents(
 async def list_agent_types(
     services: Annotated[AppServices, Depends(get_app_services)],
     root: str | None = Query(default=None),
+    q: str | None = Query(default=None, description="Search name, description, source or tools"),
+    limit: int = Query(default=20, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
 ) -> dict[str, Any]:
-    """List built-in and imported sub-agent definitions for a workspace."""
+    """List built-in and imported sub-agent definitions for a workspace.
+
+    The directory can outgrow the initial viewport, so callers get an explicit
+    total plus a stable offset/limit window. ``q`` filters before pagination;
+    it matches the fields a user sees in the subagent directory instead of
+    forcing the client to download every definition first.
+    """
     from atlas.agent.definitions import list_agent_types as load_types
 
     workspace = Path(root).expanduser().resolve() if root else None
@@ -168,7 +177,19 @@ async def list_agent_types(
         get_config().db_path.parent, workspace, trusted,
         plugin_agent_dirs=_server()._plugin_agent_dirs(),
     )
-    return {"types": types[:20]}
+    if q and q.strip():
+        needle = q.strip().lower()
+
+        def matches(item: dict[str, Any]) -> bool:
+            values = (
+                item.get("name"), item.get("description"), item.get("source"),
+                " ".join(str(tool) for tool in item.get("tools") or ()),
+            )
+            return any(needle in str(value).lower() for value in values if value is not None)
+
+        types = [item for item in types if matches(item)]
+    total = len(types)
+    return {"types": types[offset:offset + limit], "total": total, "limit": limit, "offset": offset}
 
 
 @router.post("/api/agent/backends/{name}/sessions")
@@ -283,6 +304,36 @@ async def create_agent_backend_task(
     _task_store(host)[task_id] = task
     task["worker"] = asyncio.create_task(_consume_agent_task(host, task))
     return {key: task[key] for key in ("id", "backend", "session_id", "status", "created_at")}
+
+
+@router.get("/api/agent/tasks")
+async def list_agent_backend_tasks(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    status: str | None = None,
+    limit: int = 50,
+) -> dict[str, Any]:
+    """List recent external-agent tasks for the task monitor.
+
+    ``result`` and event bodies stay out of the list; fetch the result endpoint
+    for the settled payload. Tasks are newest-first and bounded.
+    """
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 200:
+        raise HTTPException(status_code=422, detail="limit must be between 1 and 200")
+    if status is not None and status not in {"running", "completed", "failed", "cancelled"}:
+        raise HTTPException(
+            status_code=422, detail="status must be running, completed, failed, or cancelled",
+        )
+    host = _service("agent_backend_host", services)
+    tasks = list(_task_store(host).values()) if host is not None else []
+    rows = [
+        {key: task[key] for key in (
+            "id", "backend", "session_id", "status", "created_at", "updated_at", "error",
+        )}
+        for task in tasks
+        if status is None or task.get("status") == status
+    ]
+    rows.sort(key=lambda row: float(row.get("created_at") or 0), reverse=True)
+    return {"count": len(rows), "tasks": rows[:limit]}
 
 
 @router.get("/api/agent/tasks/{task_id}")

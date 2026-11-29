@@ -15,16 +15,21 @@ import secrets
 import time
 import uuid
 from collections import deque
+from pathlib import Path
 from datetime import UTC, datetime
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 
 from atlas.api.app_services import AppServices
 from atlas.api.dependencies import get_app_services
-from atlas.office import office_kit
+from atlas.api.office_viewer_router import router as office_viewer_router
+from atlas.office import docx_review, office_kit
 
 router = APIRouter(prefix="/api/office", tags=["office-addin"])
+# Workspace document sessions / viewer panels share the office prefix so the
+# application only registers one router; the child router owns /viewer/*.
+router.include_router(office_viewer_router)
 _MAX_CONTEXT_CHARS = 50_000
 _PAIRING_TTL_SECONDS = 300
 
@@ -173,6 +178,198 @@ async def render_office_images(body: dict[str, Any]) -> dict[str, Any]:
     return _kit_result(
         await asyncio.to_thread(office_kit.render_images, path, pages=pages, **kwargs),
     )
+
+
+def _review_result(result: dict[str, Any]) -> dict[str, Any]:
+    """Map a docx_review classified failure onto the shared Office kit status table."""
+    if result.get("status") == "ok":
+        return result
+    code = str(result.get("code") or "failed")
+    raise HTTPException(
+        status_code=_KIT_STATUS.get(code, 500),
+        detail={"code": code, "message": result.get("message", "")},
+    )
+
+
+def _review_body(body: dict[str, Any]) -> dict[str, Any]:
+    root = _body_root(body)
+    path = _body_path(body)
+    action = body.get("action", "list")
+    if not isinstance(action, str) or action not in {
+        "list", "add", "insert", "delete", "accept", "reject",
+    }:
+        raise HTTPException(
+            status_code=422,
+            detail="action must be list, add, insert, delete, accept, or reject",
+        )
+    kwargs: dict[str, Any] = {"root": root}
+    for key in ("out_path", "quote", "text", "author"):
+        value = body.get(key)
+        if value is not None:
+            if not isinstance(value, str):
+                raise HTTPException(status_code=422, detail=f"{key} must be a string")
+            kwargs[key] = value
+    paragraph = body.get("paragraph")
+    if paragraph is not None:
+        if isinstance(paragraph, bool) or not isinstance(paragraph, int) or paragraph < 1:
+            raise HTTPException(status_code=422, detail="paragraph must be a 1-based integer")
+        kwargs["paragraph"] = paragraph
+    return {"path": path, "action": action, "kwargs": kwargs}
+
+
+# ---------------------------------------------------------------------------
+# XLSX charts / PPTX design templates (native, LibreOffice-free)
+# ---------------------------------------------------------------------------
+
+_NATIVE_STATUS = {
+    "invalid_request": 422,
+    "invalid_document": 422,
+    "input_missing": 404,
+    "not_found": 404,
+    "unsupported_format": 415,
+    "failed": 500,
+}
+
+
+def _native_failure(exc: Exception) -> HTTPException:
+    code = str(getattr(exc, "code", "") or "failed")
+    return HTTPException(
+        status_code=_NATIVE_STATUS.get(code, 500),
+        detail={"code": code, "message": str(exc)},
+    )
+
+
+def _resolve_native_path(body: dict[str, Any]) -> str:
+    """Resolve ``path`` inside the ``root`` workspace; absolute escapes are refused."""
+    root = _body_root(body)
+    value = _body_path(body)
+    base = Path(root).expanduser().resolve()
+    candidate = Path(value).expanduser()
+    candidate = candidate.resolve() if candidate.is_absolute() else (base / candidate).resolve()
+    if candidate != base and base not in candidate.parents:
+        raise HTTPException(status_code=422, detail="Office files must stay inside the workspace")
+    return str(candidate)
+
+
+@router.get("/xlsx/charts")
+async def list_xlsx_charts(
+    root: str = Query(min_length=1),
+    path: str = Query(min_length=1),
+) -> dict[str, Any]:
+    """Parse every ChartML part of a workbook back into the portable model."""
+    from atlas.office.xlsx_charts import XlsxChartError, list_charts
+
+    target = _resolve_native_path({"root": root, "path": path})
+    try:
+        return list_charts(target)
+    except XlsxChartError as exc:
+        raise _native_failure(exc) from exc
+
+
+@router.post("/xlsx/charts")
+async def add_xlsx_chart(body: dict[str, Any]) -> dict[str, Any]:
+    """Add one bar/line/pie/area/scatter chart to an existing .xlsx workbook."""
+    from atlas.office.xlsx_charts import ChartSpec, XlsxChartError, add_chart
+
+    target = _resolve_native_path(body)
+    chart = body.get("chart")
+    if not isinstance(chart, dict):
+        raise HTTPException(status_code=422, detail="chart must be an object")
+    sheet = body.get("sheet")
+    try:
+        return add_chart(
+            target, ChartSpec.from_dict(chart),
+            sheet=str(sheet) if isinstance(sheet, str) and sheet else None,
+        )
+    except XlsxChartError as exc:
+        raise _native_failure(exc) from exc
+
+
+@router.get("/pptx/design/templates")
+async def list_pptx_design_templates() -> dict[str, Any]:
+    """The local design-template catalogue (deterministic, no vendor assets)."""
+    from atlas.office.pptx_design import list_templates
+
+    return {"templates": list_templates()}
+
+
+@router.post("/pptx/design/create")
+async def create_pptx_from_template(body: dict[str, Any]) -> dict[str, Any]:
+    """Create a 16:9 deck with the template's background, fonts and accent bar."""
+    from atlas.office.pptx_design import PptxDesignError, create_presentation_from_template
+
+    target = _resolve_native_path(body)
+    slides = body.get("slides")
+    if not isinstance(slides, list):
+        raise HTTPException(status_code=422, detail="slides must be a list")
+    template = body.get("template") if isinstance(body.get("template"), str) else None
+    try:
+        return create_presentation_from_template(
+            target, slides, template, title=str(body.get("title") or ""),
+        )
+    except PptxDesignError as exc:
+        raise _native_failure(exc) from exc
+
+
+@router.post("/pptx/design/apply")
+async def apply_pptx_design_template(body: dict[str, Any]) -> dict[str, Any]:
+    """Restyle an existing deck in place (text preserved)."""
+    from atlas.office.pptx_design import PptxDesignError, apply_template
+
+    target = _resolve_native_path(body)
+    template = body.get("template") if isinstance(body.get("template"), str) else None
+    accent = body.get("accent_bar")
+    try:
+        return apply_template(
+            target, template,
+            accent_bar=bool(accent) if isinstance(accent, bool) else None,
+        )
+    except PptxDesignError as exc:
+        raise _native_failure(exc) from exc
+
+
+@router.get("/pptx/design/read")
+async def read_pptx_design(
+    root: str = Query(min_length=1),
+    path: str = Query(min_length=1),
+) -> dict[str, Any]:
+    """Read the theme colours and fonts out of a deck."""
+    from atlas.office.pptx_design import PptxDesignError, read_design
+
+    target = _resolve_native_path({"root": root, "path": path})
+    try:
+        return read_design(target)
+    except PptxDesignError as exc:
+        raise _native_failure(exc) from exc
+
+
+@router.post("/docx/comments")
+async def docx_comments(body: dict[str, Any]) -> dict[str, Any]:
+    """List comments or add a paragraph-anchored comment to one DOCX."""
+    request = _review_body(body)
+    if request["action"] not in {"list", "add"}:
+        raise HTTPException(status_code=422, detail="comments accept action=list or action=add")
+    return _review_result(await asyncio.to_thread(
+        docx_review.review_docx, request["path"], request["action"], **request["kwargs"],
+    ))
+
+
+@router.post("/docx/revisions")
+async def docx_revisions(body: dict[str, Any]) -> dict[str, Any]:
+    """List, add, accept, or reject tracked changes in one DOCX."""
+    request = _review_body(body)
+    if request["action"] == "list":
+        return _review_result(await asyncio.to_thread(
+            docx_review.list_revisions, request["path"], root=request["kwargs"]["root"],
+        ))
+    if request["action"] not in {"insert", "delete", "accept", "reject"}:
+        raise HTTPException(
+            status_code=422,
+            detail="revisions accept action=list, insert, delete, accept, or reject",
+        )
+    return _review_result(await asyncio.to_thread(
+        docx_review.review_docx, request["path"], request["action"], **request["kwargs"],
+    ))
 
 
 def _sessions(services: AppServices) -> dict[str, str]:

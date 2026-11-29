@@ -9,6 +9,9 @@ const repoRoot = path.resolve(frontendDir, '..');
 const venvPython = process.env.ATLAS_BUILD_PYTHON || path.join(repoRoot, 'core', '.venv', 'Scripts', 'python.exe');
 const outputDir = path.join(frontendDir, 'backend-release');
 const workDir = path.join(frontendDir, 'backend-build');
+// CI/release runners can point at a Hermes checkout instead of relying on an
+// editable install already present in the interpreter used below.
+const hermesSourceOverride = process.env.ATLAS_HERMES_SOURCE_ROOT?.trim() || '';
 
 function resolveHermesSourceRoot() {
   const result = spawnSync(venvPython, [
@@ -39,8 +42,16 @@ process.env.LITELLM_LOCAL_MODEL_COST_MAP ??= 'true';
 if (!fs.existsSync(venvPython)) run('py', ['-3', '-m', 'venv', path.join(repoRoot, 'core', '.venv')]);
 if (process.env.ATLAS_BUILD_SKIP_INSTALL !== '1') {
   run(venvPython, ['-m', 'pip', 'install', '-e', 'core[release,channels]']);
+  if (hermesSourceOverride) {
+    run(venvPython, ['-m', 'pip', 'install', '-e', hermesSourceOverride]);
+  }
 }
-const hermesSourceRoot = resolveHermesSourceRoot();
+const hermesSourceRoot = hermesSourceOverride ? path.resolve(hermesSourceOverride) : resolveHermesSourceRoot();
+if (!fs.existsSync(path.join(hermesSourceRoot, 'hermes_cli', '__init__.py'))) {
+  throw new Error(
+    `ATLAS_HERMES_SOURCE_ROOT does not contain hermes_cli/__init__.py: ${hermesSourceRoot}`,
+  );
+}
 
 for (const target of [outputDir, workDir]) {
   const resolved = path.resolve(target);

@@ -100,7 +100,7 @@ _APP_SCHEMA = _schema(
 )
 _VISUAL_SCHEMA = _schema(
     "visualization_artifact",
-    "Create a self-contained, openable SVG/HTML visualization under .atlas/artifacts. Supported kinds are bar, line, donut and radar; unsupported chart forms return an explicit reason.",
+    "Create a self-contained, openable SVG/HTML visualization under .atlas/artifacts and a matching Gen UI fragment under .atlas/visualize. The result carries a ::visualize directive that renders the chart inline in the conversation. Supported kinds are bar, line, donut and radar; unsupported chart forms return an explicit reason.",
     {"kind": {"type": "string", "enum": ["bar", "line", "donut", "radar", "sankey", "treemap", "chord", "map", "mermaid"]},
      "title": {"type": "string", "maxLength": 160},
      "data": {"type": "array", "minItems": 1, "maxItems": 100,
@@ -338,7 +338,14 @@ def _svg_radar(rows: list[tuple[str, float]]) -> str:
     return "".join(pieces)
 
 
-def _render_chart(kind: str, title: str, rows: list[tuple[str, float]], description: str) -> str:
+def _render_chart_fragment(kind: str, title: str, rows: list[tuple[str, float]], description: str) -> str:
+    """Render a Gen UI HTML *fragment* (no doctype/html/head/body).
+
+    The in-conversation visualizer rejects full documents, so the same chart is
+    emitted as a fragment under ``.atlas/visualize`` and additionally wrapped as
+    a standalone artifact for opening outside Atlas.
+    """
+
     renderers = {"bar": _svg_bar, "line": _svg_line, "donut": _svg_donut, "radar": _svg_radar}
     renderer = renderers.get(kind)
     if renderer is None:
@@ -346,7 +353,31 @@ def _render_chart(kind: str, title: str, rows: list[tuple[str, float]], descript
             f"Atlas has no renderer for {kind!r}; available renderers are bar, line, donut and radar."
         )
     svg = renderer(rows)
-    return f"<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\"><title>{html.escape(title)}</title><style>body{{font:16px system-ui,sans-serif;background:#f5f7fb;color:#172033;margin:0;padding:32px}}main{{max-width:980px;margin:auto;background:white;padding:24px;border-radius:16px;box-shadow:0 6px 28px #17203314}}svg{{width:100%;height:auto;font:13px system-ui,sans-serif}}.desc{{color:#536078;white-space:pre-wrap}}</style></head><body><main><h1>{html.escape(title)}</h1><p class=\"desc\">{html.escape(description)}</p>{svg}</main></body></html>"
+    return (
+        "<style>"
+        ".atlas-viz{font:16px system-ui,sans-serif;color:var(--foreground,#172033);"
+        "background:var(--card,#fff);padding:24px;border-radius:16px;box-shadow:0 6px 28px #17203314}"
+        ".atlas-viz svg{width:100%;height:auto;font:13px system-ui,sans-serif}"
+        ".atlas-viz .desc{color:var(--muted-foreground,#536078);white-space:pre-wrap}"
+        "</style>"
+        f'<main class="atlas-viz"><h1>{html.escape(title)}</h1>'
+        f'<p class="desc">{html.escape(description)}</p>{svg}</main>'
+    )
+
+
+def _render_chart(kind: str, title: str, rows: list[tuple[str, float]], description: str) -> str:
+    """Wrap a chart fragment in the offline standalone visualize shell.
+
+    The artifact opens outside Atlas without a network request: the Gen UI
+    skill's pinned D3/Lucide/Floating UI copies are embedded by
+    :func:`atlas.genui.documents.build_export_document`.  If the optional asset
+    pack is missing the helper returns its minimal wrapper instead, so the
+    artifact remains openable.
+    """
+    fragment = _render_chart_fragment(kind, title, rows, description)
+    from atlas.genui.documents import build_export_document
+
+    return build_export_document(fragment, title)
 
 
 def _read_workflow_rows(path: Path) -> list[dict[str, Any]]:
@@ -827,17 +858,30 @@ async def _visualization(args: dict[str, Any], runtime: Any) -> dict[str, Any]:
         rows = _finite_rows(args.get("data"))
         title = str(args.get("title") or "Visualization").strip()[:160] or "Visualization"
         description = str(args.get("description") or "")[:4000]
+        fragment = _render_chart_fragment(kind, title, rows, description)
         content = _render_chart(kind, title, rows, description)
         if len(content.encode("utf-8")) > MAX_ARTIFACT_HTML:
             return _result({}, error="Generated visualization exceeded the artifact size limit.")
         artifact_id = f"{kind}-{uuid.uuid4().hex[:12]}"
         target = _managed_target(workspace, ".atlas", "artifacts", f"{artifact_id}.html")
+        # The conversation renders fragments only; keep the canonical file in
+        # the visualize directory so a later revise call edits the same source.
+        fragment_path = _managed_target(workspace, ".atlas", "visualize", f"{artifact_id}.html")
         await _approve(runtime, "visualization_artifact", {"kind": kind, "title": title,
                                                             "path": str(target)},
                        "Create a self-contained HTML/SVG visualization artifact in the workspace.")
         await asyncio.to_thread(_atomic_write, target, content)
-        return _result({"kind": kind, "path": str(target), "openable": True,
-                        "renderer": "inline SVG", "rows": len(rows)})
+        await asyncio.to_thread(_atomic_write, fragment_path, fragment)
+        reference = {"path": str(fragment_path.resolve()), "title": title}
+        return _result({
+            "kind": kind,
+            "path": str(target),
+            "visualize_path": str(fragment_path.resolve()),
+            "directive": "::visualize" + json.dumps(reference, ensure_ascii=False, separators=(",", ":")),
+            "openable": True,
+            "renderer": "inline SVG",
+            "rows": len(rows),
+        })
     except (
         OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError,
     ) as exc:

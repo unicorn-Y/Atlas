@@ -42,6 +42,7 @@ import shlex
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -455,6 +456,166 @@ def _arg_value(tokens: list[str], key: str) -> str | None:
     return None
 
 
+def _run_signature_tool(command: list[str]) -> tuple[int | None, str]:
+    try:
+        completed = subprocess.run(
+            command, capture_output=True, text=True, timeout=20, check=False,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, str(exc)
+    return completed.returncode, (completed.stdout or "") + (completed.stderr or "")
+
+
+def platform_signature_capabilities() -> dict[str, Any]:
+    """Describe the OS signature verifier this build can actually run."""
+    if sys.platform == "darwin":
+        return {
+            "kind": "codesign",
+            "available": shutil.which("codesign") is not None,
+            "pin_field": "team_id",
+            "detail": "codesign --verify --deep --strict + optional spctl assessment",
+        }
+    if sys.platform.startswith("win"):
+        powershell = shutil.which("powershell") or shutil.which("pwsh")
+        return {
+            "kind": "authenticode",
+            "available": bool(powershell),
+            "pin_field": "authenticode_thumbprint",
+            "detail": (
+                "PowerShell Get-AuthenticodeSignature + pinned signer thumbprint/subject"
+                if powershell
+                else "PowerShell is unavailable; Authenticode cannot be checked"
+            ),
+        }
+    return {
+        "kind": "unsupported",
+        "available": False,
+        "pin_field": None,
+        "detail": f"OS executable signature verification is unavailable on {sys.platform}",
+    }
+
+
+def windows_authenticode_verifier(
+    executable: Path,
+    manifest: Mapping[str, Any],
+    *,
+    runner: Callable[[list[str]], tuple[int | None, str]] = _run_signature_tool,
+) -> tuple[bool, str]:
+    """Windows Authenticode gate with a pinned signer identity.
+
+    The verifier is deliberately strict: the file must report ``Valid`` *and*
+    match a pinned signer thumbprint or subject.  Without a pin (manifest,
+    ``ATLAS_CUA_HELPER_SIGNER_THUMBPRINT`` or ``_SUBJECT``) the helper is
+    refused instead of treating "some valid publisher" as the vendor.
+    """
+    if not sys.platform.startswith("win"):
+        return False, f"Authenticode verification is unavailable on {sys.platform}"
+    powershell = shutil.which("powershell") or shutil.which("pwsh")
+    if powershell is None:
+        return False, "PowerShell is unavailable; refusing to launch an unverified Windows helper"
+    escaped = str(executable).replace("'", "''")
+    script = (
+        "$ErrorActionPreference='Stop'; "
+        f"$sig=Get-AuthenticodeSignature -LiteralPath '{escaped}'; "
+        "$cert=$sig.SignerCertificate; "
+        "[pscustomobject]@{Status=[string]$sig.Status; "
+        "StatusMessage=[string]$sig.StatusMessage; "
+        "Thumbprint=[string]$cert.Thumbprint; "
+        "Subject=[string]$cert.Subject} | ConvertTo-Json -Compress"
+    )
+    code, output = runner([
+        powershell, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+        "-Command", script,
+    ])
+    if code != 0:
+        return False, f"Get-AuthenticodeSignature failed: {output.strip()[:300]}"
+    payload: dict[str, Any] = {}
+    start = output.find("{")
+    if start >= 0:
+        try:
+            parsed = json.loads(output[start:])
+            if isinstance(parsed, dict):
+                payload = parsed
+        except (json.JSONDecodeError, ValueError):
+            payload = {}
+    status = str(payload.get("Status") or "").strip()
+    if status.lower() != "valid":
+        message = str(payload.get("StatusMessage") or output or "invalid signature").strip()
+        return False, f"Authenticode status is {status or 'unknown'}: {message[:300]}"
+    thumbprint = str(payload.get("Thumbprint") or "").replace(" ", "").upper()
+    subject = str(payload.get("Subject") or "").strip()
+    pinned_thumbprint = str(
+        manifest.get("authenticode_thumbprint")
+        or manifest.get("signer_thumbprint")
+        or os.environ.get("ATLAS_CUA_HELPER_SIGNER_THUMBPRINT")
+        or ""
+    ).replace(" ", "").upper()
+    pinned_subject = str(
+        manifest.get("authenticode_subject")
+        or manifest.get("signer_subject")
+        or os.environ.get("ATLAS_CUA_HELPER_SIGNER_SUBJECT")
+        or ""
+    ).strip()
+    if not pinned_thumbprint and not pinned_subject:
+        return False, (
+            "No pinned Authenticode signer thumbprint/subject is configured for "
+            "the Windows helper"
+        )
+    if pinned_thumbprint and thumbprint != pinned_thumbprint:
+        return False, "Authenticode signer thumbprint does not match the pinned publisher"
+    if pinned_subject and pinned_subject.casefold() not in subject.casefold():
+        return False, "Authenticode signer subject does not match the pinned publisher"
+    identity = pinned_thumbprint or pinned_subject
+    return True, f"Authenticode verified (signer {identity[:48]})"
+
+
+def default_platform_signature_verifier(
+    executable: Path, manifest: Mapping[str, Any],
+) -> tuple[bool, str]:
+    """Verify the OS-level executable signature before every launch.
+
+    macOS: ``codesign --verify --deep --strict`` plus a pinned
+    ``TeamIdentifier`` and a Gatekeeper ``spctl --assess`` pass.  Windows:
+    :func:`windows_authenticode_verifier` (``Get-AuthenticodeSignature`` plus a
+    pinned signer thumbprint/subject).  A platform without an implemented
+    verifier fails closed when platform signatures are required.  This is an
+    injectable seam (``platform_verifier``) so tests and future signed releases
+    share one contract.
+    """
+    if sys.platform == "darwin":
+        if shutil.which("codesign") is None:
+            return False, "codesign is unavailable; refusing to launch an unverified macOS helper"
+        code, output = _run_signature_tool(
+            ["codesign", "--verify", "--deep", "--strict", "--verbose=2", str(executable)]
+        )
+        if code != 0:
+            return False, f"codesign verification failed: {output.strip()[:300]}"
+        detail_code, details = _run_signature_tool(
+            ["codesign", "-dv", "--verbose=4", str(executable)]
+        )
+        if detail_code != 0:
+            return False, f"codesign identity could not be read: {details.strip()[:300]}"
+        team_id = str(
+            manifest.get("team_id")
+            or os.environ.get("ATLAS_CUA_HELPER_TEAM_ID")
+            or ""
+        ).strip()
+        if not team_id:
+            return False, "No pinned TeamIdentifier is configured for the macOS helper"
+        if f"TeamIdentifier={team_id}" not in details:
+            return False, "codesign TeamIdentifier does not match the pinned team"
+        if shutil.which("spctl") is not None:
+            assess_code, assess_output = _run_signature_tool(
+                ["spctl", "--assess", "--type", "execute", "--verbose=4", str(executable)]
+            )
+            if assess_code != 0 or "accepted" not in assess_output.lower():
+                return False, f"Gatekeeper assessment rejected the helper: {assess_output.strip()[:300]}"
+        return True, f"codesign+spctl verified (team {team_id})"
+    if sys.platform.startswith("win"):
+        return windows_authenticode_verifier(executable, manifest)
+    return False, f"Platform executable signature verification is unavailable on {sys.platform}"
+
+
 class HelperLifecycle:
     """Install, verify, start, monitor, stop and reap one helper family.
 
@@ -484,6 +645,8 @@ class HelperLifecycle:
         process_table: Callable[[], Iterable[Any]] | None = None,
         terminate_process: Callable[[int], Any] | None = None,
         health_probe: Callable[[ProcessHandle, Mapping[str, Any]], bool] | None = None,
+        platform_verifier: Callable[[Path, Mapping[str, Any]], tuple[bool, str]] | None = None,
+        require_platform_signature: bool | None = None,
         broker: HelperBroker | None = None,
         launcher_pid: int | None = None,
         startup_timeout: float = DEFAULT_STARTUP_TIMEOUT,
@@ -506,6 +669,20 @@ class HelperLifecycle:
         self._process_table = process_table
         self._terminate_process = terminate_process
         self._health_probe = health_probe
+        self._platform_verifier = platform_verifier or default_platform_signature_verifier
+        env_required = os.environ.get("ATLAS_CUA_REQUIRE_PLATFORM_SIGNATURE")
+        if require_platform_signature is None:
+            if env_required is not None:
+                require_platform_signature = env_required.strip().lower() not in {"0", "false", "no"}
+            else:
+                # macOS ships the documented codesign/spctl gate.  Windows has a real
+                # Authenticode verifier behind the same seam but stays opt-in until
+                # a signed helper build with a pinned signer ships; setting
+                # ATLAS_CUA_REQUIRE_PLATFORM_SIGNATURE=1 fails closed instead.
+                require_platform_signature = sys.platform == "darwin"
+        self._require_platform_signature = bool(require_platform_signature)
+        self._platform_signature_ok: bool | None = None
+        self._platform_signature_detail: str = ""
         self._startup_timeout = max(0.0, float(startup_timeout))
         self._stop_timeout = max(0.1, float(stop_timeout))
         self._lock = threading.RLock()
@@ -518,6 +695,7 @@ class HelperLifecycle:
         self._broker = broker or HelperBroker(peer_uid=_current_uid())
         self._broker_token: BrokerToken | None = None
         self._launcher_identity: str | None = None
+        self._process_token_injections: list[dict[str, Any]] = []
         self._trusted_keys: dict[str, str] = {}
         if trusted_public_key:
             self._trusted_keys["default"] = str(trusted_public_key)
@@ -536,11 +714,104 @@ class HelperLifecycle:
     def helper_id(self) -> str:
         return self._helper_id
 
+    @property
+    def broker(self) -> HelperBroker:
+        """The broker whose tokens this lifecycle mints and verifies."""
+        return self._broker
+
+    @property
+    def launcher_pid(self) -> int:
+        return self._launcher_pid
+
+    @property
+    def launcher_identity(self) -> str | None:
+        return self._launcher_identity
+
+    def _bundle_root(self, bundle_root: str | os.PathLike[str] | None = None) -> Path:
+        if bundle_root is not None:
+            return Path(bundle_root).expanduser()
+        return Path(
+            os.environ.get("ATLAS_CUA_HELPER_BUNDLE_DIR") or (self._root / "bundles")
+        )
+
+    def helper_build_status(
+        self, bundle_root: str | os.PathLike[str] | None = None,
+    ) -> dict[str, Any]:
+        """Describe the bundled build inputs without installing anything.
+
+        ``present`` means at least one ``*.zip`` with a readable manifest is
+        available; ``signed`` means the manifest carries a detached signature.
+        With no candidate the lifecycle state is ``build_missing`` -- the
+        shipped product has no signed artifact yet, which is an external
+        blocker rather than an install bug.
+        """
+        root = self._bundle_root(bundle_root)
+        candidates = self._bundle_candidates(root)
+        entries: list[dict[str, Any]] = []
+        signed_any = False
+        for archive, manifest_path in candidates:
+            manifest: dict[str, Any] = {}
+            if manifest_path is not None:
+                try:
+                    parsed = json.loads(manifest_path.read_text(encoding="utf-8"))
+                    if isinstance(parsed, dict):
+                        manifest = parsed
+                except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                    manifest = {}
+            signed = bool(manifest.get("signature")) and bool(
+                manifest.get("public_key")
+                or manifest.get("signature_key_id")
+                or self._trusted_keys
+            )
+            signed_any = signed_any or signed
+            entries.append({
+                "archive": archive.name,
+                "version": manifest.get("version"),
+                "manifest": manifest_path.name if manifest_path is not None else None,
+                "signed": signed,
+            })
+        blockers: list[str] = []
+        if not entries:
+            blockers.append("no_signed_helper_build")
+        elif not signed_any:
+            blockers.append("unsigned_helper_build")
+        caps = platform_signature_capabilities()
+        if self._require_platform_signature and not caps.get("available"):
+            blockers.append("platform_signature_verifier_unavailable")
+        return {
+            "bundle_dir": str(root),
+            "present": bool(entries),
+            "candidates": entries,
+            "signed": signed_any,
+            "blockers": blockers,
+        }
+
+    def _platform_signature_status(self) -> dict[str, Any]:
+        caps = platform_signature_capabilities()
+        checked = self._platform_signature_ok is not None or bool(
+            self._platform_signature_detail
+        )
+        state = (
+            "verified" if self._platform_signature_ok is True
+            else "failed" if checked
+            else "not_checked"
+        )
+        return {
+            "required": self._require_platform_signature,
+            "verified": self._platform_signature_ok,
+            "detail": self._platform_signature_detail,
+            "kind": caps.get("kind"),
+            "available": bool(caps.get("available")),
+            "pin_field": caps.get("pin_field"),
+            "state": state,
+        }
+
     def status(self) -> dict[str, Any]:
         """Return the full lifecycle state; never launches or kills anything."""
         with self._lock:
             pointer = self._read_pointer()
             versions = self._installed_versions()
+            build = self.helper_build_status()
             base: dict[str, Any] = {
                 "ok": False,
                 "helper_id": self._helper_id,
@@ -553,15 +824,31 @@ class HelperLifecycle:
                 "failure_kind": HELPER_NOT_INSTALLED,
                 "detail": "No CUA helper is installed",
                 "signature_state": HELPER_UNVERIFIED,
+                "signature_key_source": None,
                 "verified": False,
                 "started": False,
                 "executable": None,
+                "lifecycle_state": (
+                    "build_available" if build.get("present") else "build_missing"
+                ),
+                "state_reason": (
+                    "A bundled helper archive exists but is not installed"
+                    if build.get("present")
+                    else "No CUA helper build is bundled or installed"
+                ),
+                "allowed_actions": (
+                    ["install_bundle"] if build.get("present") else ["provide_signed_build"]
+                ),
+                "external_blockers": list(build.get("blockers") or []),
+                "build": build,
+                "platform_signature": self._platform_signature_status(),
                 "installed_versions": versions,
                 "root": str(self._root),
                 "broker": {
                     **self._broker.status(),
                     "token_outstanding": self._broker_token is not None,
                     "launcher_identity": self._launcher_identity,
+                    "process_tokens_issued": len(self._process_token_injections),
                 },
             }
             if pointer is None:
@@ -588,6 +875,7 @@ class HelperLifecycle:
                     "current": version,
                     "version": version,
                     "signature_state": signature_state,
+                    "signature_key_source": pointer.get("signature_key_source"),
                     "verified": signature_state == "verified",
                     "running": running,
                     "pid": pid,
@@ -638,6 +926,43 @@ class HelperLifecycle:
 
             base["failure_kind"] = failure_kind
             base["detail"] = detail
+
+            # Explicit lifecycle state machine: every terminal/degraded state is
+            # named and only lists transitions the current evidence permits.
+            if failure_kind == HELPER_INSTALLATION_CORRUPT:
+                lifecycle_state = "installation_corrupt"
+            elif failure_kind == HELPER_UNVERIFIED:
+                lifecycle_state = "installed_unverified"
+            elif failure_kind == HELPER_EXECUTABLE_MISSING:
+                lifecycle_state = "installation_corrupt"
+            elif failure_kind == HELPER_SIGNATURE_INVALID:
+                lifecycle_state = "signature_gate_failed"
+            elif not running:
+                lifecycle_state = "installed_verified_stopped"
+            elif base.get("healthy"):
+                lifecycle_state = "running_healthy"
+            else:
+                lifecycle_state = "running_unhealthy"
+            allowed: list[str] = []
+            if lifecycle_state == "installed_unverified":
+                allowed = ["install_signed_build", "rollback"]
+            elif lifecycle_state in {"installation_corrupt", "signature_gate_failed"}:
+                allowed = ["install_bundle", "rollback"]
+            elif lifecycle_state == "installed_verified_stopped":
+                allowed = ["ensure", "rollback"]
+            elif lifecycle_state == "running_unhealthy":
+                allowed = ["ensure", "stop", "rollback"]
+            elif lifecycle_state == "running_healthy":
+                allowed = ["stop", "rollback"]
+            blockers = list(build.get("blockers") or [])
+            if lifecycle_state == "installed_unverified":
+                blockers.append("helper_signature_unverified")
+            if lifecycle_state == "signature_gate_failed":
+                blockers.append("platform_signature_gate_failed")
+            base["lifecycle_state"] = lifecycle_state
+            base["state_reason"] = detail or lifecycle_state
+            base["allowed_actions"] = allowed
+            base["external_blockers"] = sorted(set(blockers))
             return base
 
     def install(
@@ -927,6 +1252,18 @@ class HelperLifecycle:
                     details={"expected": expected_exe, "actual": actual_exe_digest},
                 )
 
+            # Re-verify the OS executable identity immediately before every
+            # launch.  A valid archive hash proves the bytes came from the
+            # signed release; codesign/spctl (or an injected verifier) proves
+            # the binary itself still carries the vendor identity.
+            platform_ok, platform_detail = self._verify_platform_signature(executable, stored)
+            if self._require_platform_signature and not platform_ok:
+                return self._record_failure(
+                    HELPER_SIGNATURE_INVALID,
+                    f"Platform signature verification failed: {platform_detail}",
+                    details={"platform_signature": platform_detail},
+                )
+
             health_spec = stored.get("health")
             if not isinstance(health_spec, Mapping):
                 health_spec = {}
@@ -1046,6 +1383,140 @@ class HelperLifecycle:
             result = self.status()
             result["started"] = True
             return result
+
+    def _bundle_candidates(self, root: Path) -> list[tuple[Path, Path | None]]:
+        """Newest bundled helper archives, optionally with ``<zip>.manifest.json``."""
+        try:
+            archives = sorted(
+                (path for path in root.glob("*.zip") if path.is_file()),
+                key=lambda path: path.stat().st_mtime,
+                reverse=True,
+            )
+        except OSError:
+            return []
+        candidates: list[tuple[Path, Path | None]] = []
+        for archive in archives:
+            manifest = archive.with_name(f"{archive.name}.manifest.json")
+            candidates.append((archive, manifest if manifest.is_file() else None))
+        return candidates
+
+    def auto_ensure(self, *, bundle_root: str | os.PathLike[str] | None = None) -> dict[str, Any]:
+        """First-use lifecycle: start an installed helper or install a bundled one.
+
+        This is the "automatic start" seam the REST status/ensure path can call on
+        first use. It never downloads anything: a bundle must already be present
+        under ``bundle_root`` (default ``<root>/bundles`` or
+        ``ATLAS_CUA_HELPER_BUNDLE_DIR``). Unsigned bundles are installed only when
+        no trusted key is pinned, and ``ensure()`` refuses to execute them.
+        """
+        status = self.status()
+        if status.get("running"):
+            return {**status, "auto_started": False, "source": "running"}
+        if status.get("installed"):
+            if not status.get("verified"):
+                return {**status, "auto_started": False, "source": "installed_unverified"}
+            result = self.ensure()
+            return {**result, "auto_started": bool(result.get("healthy")), "source": "installed"}
+        root = self._bundle_root(bundle_root)
+        candidates = self._bundle_candidates(root)
+        if not candidates:
+            build = self.helper_build_status(root)
+            return {
+                **status,
+                "auto_started": False,
+                "source": "no_bundle",
+                "lifecycle_state": "build_missing",
+                "state_reason": (
+                    "No CUA helper is installed and no bundled helper archive was "
+                    f"found under {root}"
+                ),
+                "allowed_actions": ["provide_signed_build"],
+                "external_blockers": list(build.get("blockers") or []),
+                "build": build,
+                "detail": (
+                    "No CUA helper is installed and no bundled helper archive was "
+                    f"found under {root}"
+                ),
+            }
+        archive, manifest = candidates[0]
+        try:
+            self.install(
+                archive,
+                manifest_path=manifest,
+                require_verified=bool(self._trusted_keys),
+            )
+        except HelperLifecycleError as exc:
+            return {
+                **status,
+                "auto_started": False,
+                "source": "bundle_invalid",
+                "lifecycle_state": "build_invalid",
+                "state_reason": exc.message,
+                "allowed_actions": ["provide_signed_build"],
+                "failure_kind": exc.failure_kind,
+                "detail": exc.message,
+                "details": exc.details,
+            }
+        result = self.ensure()
+        return {**result, "auto_started": bool(result.get("healthy")), "source": "bundle"}
+
+    def trusted_process_env(self, role: str) -> dict[str, str]:
+        """Mint a broker token environment for one trusted local process role.
+
+        Only ``node_repl`` and ``agent`` are accepted.  The helper must be
+        installed, signature-verified, running and healthy, and the token is
+        bound to the verified launcher pid/identity.  Missing evidence fails
+        closed with ``CUA_BROKER_UNAVAILABLE`` instead of returning a partial
+        environment; callers that spawn optional processes may catch it and
+        continue without Computer Use.
+        """
+        from .process_tokens import normalize_trusted_role
+
+        trusted = normalize_trusted_role(role)
+        with self._lock:
+            status = self.status()
+            if not (
+                status.get("installed")
+                and status.get("verified")
+                and status.get("running")
+                and status.get("healthy")
+            ):
+                raise CuaError(
+                    CUA_BROKER_UNAVAILABLE,
+                    "A verified, running and healthy CUA helper is required before "
+                    "a trusted process can receive a broker token.",
+                    details={
+                        "role": trusted,
+                        "lifecycle_state": status.get("lifecycle_state"),
+                        "failure_kind": status.get("failure_kind"),
+                    },
+                )
+            identity = str(self._launcher_identity or "").strip()
+            if not identity:
+                raise CuaError(
+                    CUA_BROKER_UNAUTHORIZED,
+                    "The helper launcher identity is unavailable; refusing token injection.",
+                    details={"role": trusted},
+                )
+            token = self._broker.mint(
+                helper_id=self._helper_id,
+                launcher_pid=self._launcher_pid,
+                launcher_identity=identity,
+                scope="helper",
+            )
+            self._process_token_injections.append({
+                "role": trusted,
+                "nonce": token.nonce,
+                "issued_at": token.issued_at,
+                "expires_at": token.expires_at,
+            })
+            del self._process_token_injections[:-100]
+            return {
+                ENV_HELPER_ID: self._helper_id,
+                ENV_BROKER_TOKEN: token.token,
+                ENV_BROKER_LAUNCHER_PID: str(self._launcher_pid),
+                ENV_BROKER_LAUNCHER_IDENTITY: identity,
+            }
 
     def verify_helper_peer(
         self,
@@ -1965,6 +2436,18 @@ class HelperLifecycle:
             ):
                 history.append(old_version)
         return history
+
+    def _verify_platform_signature(
+        self, executable: Path, manifest: Mapping[str, Any],
+    ) -> tuple[bool, str]:
+        """Run the injectable platform verifier and record its last result."""
+        try:
+            ok, detail = self._platform_verifier(executable, manifest)
+        except Exception as exc:  # noqa: BLE001 - verifier failures must fail closed
+            ok, detail = False, f"Platform signature verifier failed: {exc}"
+        self._platform_signature_ok = bool(ok)
+        self._platform_signature_detail = str(detail or "")
+        return bool(ok), str(detail or "")
 
     def _record_failure(
         self,

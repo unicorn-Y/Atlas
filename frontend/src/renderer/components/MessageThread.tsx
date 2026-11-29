@@ -273,9 +273,11 @@ export interface MessageThreadProps {
   focusSummary?: string;
   tuiFullscreen?: boolean;
   onToast?: (message: string) => void;
+  /** Inline images can add an annotation-composited PNG back to the composer. */
+  onAttachAnnotatedImage?: (pngDataUrl: string) => void | boolean;
 }
 
-export default function MessageThread({ history: historyProp, componentSelections = {}, username, historyActions, emptyState, footerNote, threadRef, setTab, onOpenBrowser, focusMode = false, focusSummary = '', tuiFullscreen = false, onToast }: MessageThreadProps) {
+export default function MessageThread({ history: historyProp, componentSelections = {}, username, historyActions, emptyState, footerNote, threadRef, setTab, onOpenBrowser, focusMode = false, focusSummary = '', tuiFullscreen = false, onToast, onAttachAnnotatedImage }: MessageThreadProps) {
   const [conversationView, setConversationView] = useState<'chat' | 'trajectory'>('chat');
   // 窄选择器：只有当前会话的运行事件/正文变化才重渲染这里，别的会话流式输出不打扰。
   const conversationId = useAtlasStore((state) => state.activeConversationId);
@@ -876,7 +878,7 @@ export default function MessageThread({ history: historyProp, componentSelection
         const metadata = row.message.metadata && typeof row.message.metadata === 'object' ? row.message.metadata as Record<string, unknown> : {};
         const memoryCitations = Array.isArray(metadata.memory_citations) ? metadata.memory_citations.filter((ref): ref is string => typeof ref === 'string') : [];
         const content = row.text ?? (typeof row.message.content === 'string' ? row.message.content : '');
-        return <ConversationMessage id={String(row.message.id)} role={row.message.role === 'user' ? 'user' : 'assistant'} content={content} username={username} continued={row.continued} actions={historyActions(row.message)} memoryCitations={memoryCitations} createdAt={row.message.created_at} media={row.media} />;
+        return <ConversationMessage id={String(row.message.id)} role={row.message.role === 'user' ? 'user' : 'assistant'} content={content} username={username} continued={row.continued} actions={historyActions(row.message)} memoryCitations={memoryCitations} createdAt={row.message.created_at} media={row.media} onAttachAnnotatedImage={onAttachAnnotatedImage} />;
       case 'unreadable':
         return <div className="my-2 truncate rounded-lg border border-line/70 bg-sunken/50 px-3 py-2 text-[12px] text-fg-3" role="note" aria-label={t("无法读取的历史消息")} title={t(`消息类型：${row.messageType}`)}>{t(`无法读取此历史消息（${row.messageType}）`)}</div>;
       case 'subtask': return <SubtaskActivityCard activity={row.activity} />;
@@ -887,7 +889,7 @@ export default function MessageThread({ history: historyProp, componentSelection
         if (row.item.kind === 'user' && row.media?.length) {
           // Same component as stored history, so the live row shows the sent gallery immediately.
           return <ConversationMessage id={row.item.id} role="user" content={row.item.content} username={username}
-            note={row.item.steered ? '插话' : undefined} createdAt={row.item.timestamp} media={row.media} />;
+            note={row.item.steered ? '插话' : undefined} createdAt={row.item.timestamp} media={row.media} onAttachAnnotatedImage={onAttachAnnotatedImage} />;
         }
         if (row.item.kind === 'hooks') return <TurnHookSummary aggregate={row.item.aggregate} />;
         // Built-in nodes resolve to TimelineRow; extension nodes go through the node registry.
@@ -897,7 +899,7 @@ export default function MessageThread({ history: historyProp, componentSelection
       default:
         return null;
     }
-  }, [context, conversationId, emptyState, growHistoryBudget, historyActions, historyBudget, loadEarlier, loadingEarlier, username]);
+  }, [context, conversationId, emptyState, growHistoryBudget, historyActions, historyBudget, loadEarlier, loadingEarlier, onAttachAnnotatedImage, username]);
 
   useEffect(() => {
     const onOpenSubtask = (event: Event) => {

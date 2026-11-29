@@ -7,19 +7,18 @@ injection — never a module-level singleton — so two app instances stay isola
 from __future__ import annotations
 
 import asyncio
+import fnmatch
 import hashlib
 import json
-import os
-import shutil
-import structlog
-import fnmatch
 import mimetypes
+import os
 import re
 import shlex
+import shutil
 import subprocess
-import tempfile
-import sysconfig
 import sys
+import sysconfig
+import tempfile
 import uuid
 from collections.abc import Callable
 from contextlib import suppress
@@ -27,18 +26,20 @@ from pathlib import Path, PurePosixPath
 from typing import Annotated, Any
 from xml.sax.saxutils import escape as xml_escape
 
+import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from atlas.config import DATA_ROOT, get_config
-from atlas.office import MAX_PREVIEW_BYTES, render_isolated_preview
 from atlas import ssh_git
-from atlas.ssh import RemoteWorkspaceFileError, ssh_workspaces
-from atlas.ssh_git import partition_git_status
-
 from atlas.api.app_services import AppServices
 from atlas.api.dependencies import get_app_services
+from atlas.config import DATA_ROOT, get_config
+from atlas.office import MAX_PREVIEW_BYTES, render_isolated_preview
+from atlas.remote import ide as remote_ide
+from atlas.remote import workspace as remote_workspace
+from atlas.ssh import RemoteWorkspaceFileError, ssh_workspaces
+from atlas.ssh_git import partition_git_status
 
 router = APIRouter()
 _sandbox_previews: dict[str, tuple[Path, float]] = {}
@@ -455,12 +456,15 @@ async def revoke_workspace_trust(
 
 
 def _local_workspace_tree(
-    base: Path, directory: Path, ignores: set[str],
+    base: Path, directory: Path, ignores: set[str], *,
+    include_hidden: bool = True, ignore_patterns: tuple[str, ...] = (),
 ) -> list[dict[str, Any]]:
     """Blocking half of ``GET /api/workspace/tree`` (worker thread only).
 
     The git status probe, the directory scan and every per-entry stat run here
     so a slow repository or network share cannot stall the event loop.
+    ``include_hidden=False`` drops dot-entries (the ZCode readdir default);
+    ``ignore_patterns`` applies the workspace's editable ignore file.
     """
     if not base.is_dir() or not directory.is_dir():
         raise HTTPException(status_code=404, detail="Workspace directory not found")
@@ -499,7 +503,11 @@ def _local_workspace_tree(
     for item in sorted(directory.iterdir(), key=lambda entry: (not entry.is_dir(), entry.name.casefold())):
         if item.name in ignores:
             continue
+        if not include_hidden and item.name.startswith("."):
+            continue
         rel = item.relative_to(base).as_posix()
+        if ignore_patterns and _watch_path_ignored(rel, item.name, ignore_patterns):
+            continue
         entries.append({"name": item.name, "path": rel,
                         "type": "dir" if item.is_dir() else "file",
                         "size": None if item.is_dir() else item.stat().st_size,
@@ -511,6 +519,10 @@ def _local_workspace_tree(
 async def workspace_tree(
     services: Annotated[AppServices, Depends(get_app_services)],
     root: str, path: str = "",
+    include_hidden: bool = Query(
+        default=True,
+        description="Include dot-files/dot-directories; pass false for ZCode's default readdir view.",
+    ),
 ) -> dict[str, Any]:
     if root.startswith("ssh://"):
         host, base = ssh_workspaces.parse_workspace(root)
@@ -522,13 +534,213 @@ async def workspace_tree(
             entries = await ssh_workspaces.list_dir(host, remote)
         except Exception as exc:
             raise HTTPException(status_code=502, detail=str(exc)) from exc
+        if not include_hidden:
+            entries = [entry for entry in entries if not str(entry.get("name", "")).startswith(".")]
         return {"root": root, "path": path, "entries": entries}
     base, directory = _server()._workspace_path(root, path)
     entries = await asyncio.to_thread(
         _local_workspace_tree, base, directory, set(_server()._WORKSPACE_IGNORES),
+        include_hidden=include_hidden,
+        ignore_patterns=_watch_ignore_patterns(base),
     )
     return {"root": str(base), "path": Path(path).as_posix() if path else "",
             "entries": entries}
+
+
+class WorkspacePathsCheck(BaseModel):
+    """Batch existence probe used by the editor's @-file completion."""
+
+    root: str
+    paths: list[str]
+
+
+def _normalized_workspace_relative(raw: Any) -> PurePosixPath:
+    """Validate one workspace-relative path before any filesystem probe."""
+    if not isinstance(raw, str):
+        raise HTTPException(status_code=422, detail="paths must be strings")
+    text = raw.strip().replace("\\", "/")
+    if not text or "\x00" in text or "\r" in text or "\n" in text:
+        raise HTTPException(status_code=422, detail="path is empty or contains invalid characters")
+    relative = PurePosixPath(text)
+    if relative.is_absolute() or re.match(r"^[A-Za-z]:/", text) or text.startswith("~"):
+        raise HTTPException(status_code=422, detail=f"path must be relative: {raw}")
+    if ".." in relative.parts:
+        raise HTTPException(status_code=400, detail="path escapes workspace root")
+    return relative
+
+
+def _check_local_workspace_paths(base: Path, paths: list[str]) -> list[dict[str, Any]]:
+    """Stat a bounded batch of workspace-relative paths on a worker thread."""
+    results: list[dict[str, Any]] = []
+    for raw in paths:
+        relative = _normalized_workspace_relative(raw)
+        target = (base / Path(*relative.parts)).resolve()
+        if target != base and base not in target.parents:
+            raise HTTPException(status_code=400, detail="path escapes workspace root")
+        try:
+            stat = target.stat()
+        except (FileNotFoundError, NotADirectoryError):
+            results.append({"path": relative.as_posix(), "exists": False,
+                            "type": None, "size": None})
+            continue
+        except OSError:
+            results.append({"path": relative.as_posix(), "exists": False,
+                            "type": None, "size": None})
+            continue
+        results.append({
+            "path": relative.as_posix(),
+            "exists": True,
+            "type": "dir" if target.is_dir() else "file",
+            "size": int(stat.st_size),
+        })
+    return results
+
+
+async def _check_remote_workspace_paths(root: str, paths: list[str]) -> list[dict[str, Any]]:
+    """Batch-probe remote paths by listing each distinct parent directory once."""
+    host, base = ssh_workspaces.parse_workspace(root)
+    grouped: dict[str, list[tuple[str, str]]] = {}
+    for raw in paths:
+        relative = _normalized_workspace_relative(raw)
+        parent = relative.parent.as_posix()
+        grouped.setdefault(parent, []).append((relative.as_posix(), relative.name))
+    by_path: dict[str, dict[str, Any]] = {}
+    for parent, wanted in grouped.items():
+        directory = str(PurePosixPath(base).joinpath(*PurePosixPath(parent).parts)) if parent != "." else base
+        try:
+            entries = await ssh_workspaces.list_dir(host, directory)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"SSH 文件探测失败：{exc}") from exc
+        names = {str(entry.get("name", "")): entry for entry in entries}
+        for path, name in wanted:
+            entry = names.get(name)
+            by_path[path] = {
+                "path": path,
+                "exists": entry is not None,
+                "type": None if entry is None else entry.get("type"),
+                "size": None if entry is None or entry.get("type") == "dir" else entry.get("size"),
+            }
+    return [by_path[path] for path, _name in (
+        (_normalized_workspace_relative(raw).as_posix(), _normalized_workspace_relative(raw).name)
+        for raw in paths
+    )]
+
+
+@router.post("/api/workspace/files/check")
+async def check_workspace_files(payload: WorkspacePathsCheck) -> dict[str, Any]:
+    """Return existence/type/size for many workspace-relative paths in one call.
+
+    This is Atlas's ``checkFilesExist`` equivalent: one bounded batch instead of
+    N round-trips, with the same workspace containment rules as the tree/file
+    routes. Results preserve request order and include missing paths.
+    """
+    root = payload.root.strip()
+    if not root:
+        raise HTTPException(status_code=422, detail="root is required")
+    if len(payload.paths) > 500:
+        raise HTTPException(status_code=413, detail="一次最多检查 500 个路径")
+    if not payload.paths:
+        return {"root": root, "files": []}
+    if root.startswith("ssh://"):
+        files = await _check_remote_workspace_paths(root, payload.paths)
+        return {"root": root, "files": files}
+    base, _ = await asyncio.to_thread(_server()._workspace_path, root)
+    if not await asyncio.to_thread(base.is_dir):
+        raise HTTPException(status_code=404, detail="Workspace directory not found")
+    files = await asyncio.to_thread(_check_local_workspace_paths, base, payload.paths)
+    return {"root": str(base), "files": files}
+
+
+@router.get("/api/workspace/identity")
+async def workspace_identity_scope(
+    root: str,
+    remote_session_id: str = "",
+    generation: int = Query(0, ge=0, le=remote_workspace.MAX_GENERATION),
+) -> dict[str, Any]:
+    """Resolve the routable scope for one workspace.
+
+    ``remoteSessionId`` and ``generation`` are optional for local work; remote
+    workspaces carry both so caches and host attachments can tell two host
+    generations apart even when the path is unchanged.
+    """
+
+    try:
+        scope = remote_workspace.workspace_scope(
+            root,
+            remote_session_id=remote_session_id or None,
+            generation=generation,
+        )
+    except remote_workspace.WorkspaceScopeError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return scope.as_dict()
+
+
+class RemoteEditorTargetRequest(BaseModel):
+    workspace: str
+    path: str = ""
+    editor: str = "vscode"
+
+
+@router.post("/api/workspace/remote-editor")
+async def workspace_remote_editor_target(req: RemoteEditorTargetRequest) -> dict[str, Any]:
+    """Resolve an SSH workspace file to a VS Code Remote URI.
+
+    The renderer calls this instead of spawning a local editor with a local
+    path; ``uri`` can be handed to the OS protocol handler on the desktop.
+    """
+
+    try:
+        return remote_ide.resolve_editor_target(req.workspace, req.path, req.editor)
+    except remote_ide.EditorTargetError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@router.get("/api/workspace/remote-editor")
+async def workspace_remote_editor_target_query(
+    workspace: str,
+    path: str = "",
+    editor: str = "vscode",
+) -> dict[str, Any]:
+    """Query-string variant for lightweight clients; same contract as POST."""
+
+    return await workspace_remote_editor_target(
+        RemoteEditorTargetRequest(workspace=workspace, path=path, editor=editor)
+    )
+
+
+def _launch_editor_command(command: list[str]) -> None:
+    """Spawn the editor CLI without a shell; caller already validated the URI."""
+
+    kwargs: dict[str, Any] = {
+        "stdin": subprocess.DEVNULL,
+        "stdout": subprocess.DEVNULL,
+        "stderr": subprocess.DEVNULL,
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = (
+            getattr(subprocess, "DETACHED_PROCESS", 0)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
+        )
+    else:
+        kwargs["start_new_session"] = True
+    subprocess.Popen(command, **kwargs)
+
+
+@router.post("/api/workspace/remote-editor/open")
+async def open_workspace_remote_editor(req: RemoteEditorTargetRequest) -> dict[str, Any]:
+    """Resolve and launch one remote-editor target on the desktop host."""
+
+    target = await workspace_remote_editor_target(req)
+    command = target.get("command")
+    if target.get("kind") != "ssh-remote" or not isinstance(command, list) or not command:
+        raise HTTPException(status_code=400, detail="该工作区没有可启动的远程编辑器命令")
+    try:
+        await asyncio.to_thread(_launch_editor_command, [str(item) for item in command])
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=503, detail="未找到编辑器命令行工具") from exc
+    return {**target, "launched": True}
 
 
 def _scan_workspace_treemap(base: Path, ignores: set[str], max_files: int) -> dict[str, Any]:
@@ -1220,7 +1432,9 @@ def _is_subsequence(needle: str, haystack: str) -> bool:
     return pos == len(needle)
 
 
-def _search_paths_without_git(base: Path) -> list[str]:
+def _search_paths_without_git(
+    base: Path, ignore_patterns: tuple[str, ...] = (),
+) -> list[str]:
     """rglob + .gitignore fallback used when git is unavailable (worker-thread only)."""
     paths = [p.relative_to(base).as_posix() for p in base.rglob("*") if p.is_file()]
     patterns = []
@@ -1246,15 +1460,25 @@ def _search_paths_without_git(base: Path) -> list[str]:
                 ignored = not negated
         if not ignored:
             filtered.append(rel)
+    if ignore_patterns:
+        filtered = [
+            rel for rel in filtered
+            if not _watch_path_ignored(rel, Path(rel).name, ignore_patterns)
+        ]
     return filtered
 
 
-def _rank_search_hits(paths: list[str], needle: str, limit: int) -> list[dict[str, Any]]:
+def _rank_search_hits(
+    paths: list[str], needle: str, limit: int,
+    ignore_patterns: tuple[str, ...] = (),
+) -> list[dict[str, Any]]:
     ignores = _server()._WORKSPACE_IGNORES
     hits = []
     for rel in paths:
         parts = Path(rel).parts
         if any(part in ignores for part in parts):
+            continue
+        if ignore_patterns and _watch_path_ignored(rel, Path(rel).name, ignore_patterns):
             continue
         name = Path(rel).name
         candidate = name.casefold()
@@ -1306,9 +1530,12 @@ async def workspace_search(
     except (OSError, subprocess.SubprocessError):
         git_listing_ok = False
         paths = []
+    patterns = await asyncio.to_thread(_watch_ignore_patterns, base)
     if not git_listing_ok:
-        paths = await asyncio.to_thread(_search_paths_without_git, base)
-    return {"files": await asyncio.to_thread(_rank_search_hits, paths, needle, limit)}
+        paths = await asyncio.to_thread(_search_paths_without_git, base, patterns)
+    return {"files": await asyncio.to_thread(
+        _rank_search_hits, paths, needle, limit, patterns,
+    )}
 
 
 def _local_git_branch_root(root: str) -> Path:
@@ -2297,6 +2524,149 @@ async def list_checkpoints(
              ("id", "workspace", "created_at", "run_id", "files")} for item in items]
 
 
+_CHECKPOINT_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+
+def _checkpoint_store(services: AppServices) -> Any:
+    """Resolve the injected checkpoint store; 503 when the build has none."""
+    orchestrator = getattr(services, "orchestrator", None)
+    if orchestrator is None:
+        try:
+            from atlas import server as _atlas_server
+
+            orchestrator = _atlas_server.orchestrator
+        except (ImportError, AttributeError):
+            orchestrator = None
+    store = getattr(orchestrator, "checkpoints", None)
+    if store is None:
+        raise HTTPException(status_code=503, detail="Checkpoint store is not wired in this build")
+    return store
+
+
+def _checkpoint_id(value: str) -> str:
+    if not _CHECKPOINT_ID_PATTERN.fullmatch(value):
+        raise HTTPException(status_code=422, detail="invalid checkpoint id")
+    return value
+
+
+class CheckpointCreateRequest(BaseModel):
+    workspace: str
+    paths: list[str]
+    run_id: str | None = None
+    conversation_id: str | None = None
+
+
+@router.post("/api/checkpoints", status_code=201)
+async def create_checkpoint_api(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    payload: CheckpointCreateRequest,
+) -> dict[str, Any]:
+    """Create an explicit checkpoint for selected workspace paths (ZCode create)."""
+    workspace = payload.workspace.strip()
+    if not workspace:
+        raise HTTPException(status_code=422, detail="workspace is required")
+    if not payload.paths:
+        raise HTTPException(status_code=422, detail="at least one path is required")
+    if len(payload.paths) > 500:
+        raise HTTPException(status_code=413, detail="一次最多快照 500 个路径")
+    paths = [relative.as_posix() for relative in (
+        _normalized_workspace_relative(raw) for raw in payload.paths
+    )]
+    run_id = payload.run_id
+    if run_id is not None and not _CHECKPOINT_ID_PATTERN.fullmatch(run_id):
+        raise HTTPException(status_code=422, detail="invalid run_id")
+    if workspace.startswith("ssh://"):
+        try:
+            item = await ssh_workspaces.create_checkpoint(
+                workspace, paths, run_id or uuid.uuid4().hex,
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"SSH 检查点创建失败：{exc}") from exc
+        return {"id": item.get("id"), "workspace": workspace,
+                "created_at": item.get("created_at"), "run_id": item.get("run_id"),
+                "files": item.get("files", [])}
+    store = _checkpoint_store(services)
+    base, _ = await asyncio.to_thread(_server()._workspace_path, workspace)
+    if not await asyncio.to_thread(base.is_dir):
+        raise HTTPException(status_code=404, detail="Workspace directory not found")
+    try:
+        manifest = await asyncio.to_thread(
+            store.create_checkpoint, base, paths,
+            run_id=run_id, conversation_id=payload.conversation_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return manifest
+
+
+@router.get("/api/checkpoints/{checkpoint_id}/diff")
+async def diff_checkpoint_api(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    checkpoint_id: str, workspace: str | None = None,
+) -> dict[str, Any]:
+    """Compare one checkpoint's bytes with the workspace's current files."""
+    _checkpoint_id(checkpoint_id)
+    if workspace and workspace.startswith("ssh://"):
+        try:
+            return await ssh_workspaces.diff_checkpoint(workspace, checkpoint_id)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"SSH 检查点对比失败：{exc}") from exc
+    store = _checkpoint_store(services)
+    try:
+        return await asyncio.to_thread(store.diff_checkpoint, checkpoint_id, workspace)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Checkpoint not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/api/checkpoints/{checkpoint_id}/restore")
+async def restore_checkpoint_api(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    checkpoint_id: str,
+    req: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Restore one checkpoint; ``workspace`` scopes a remote restore."""
+    _checkpoint_id(checkpoint_id)
+    workspace = req.get("workspace") if isinstance(req, dict) else None
+    if workspace is not None and not isinstance(workspace, str):
+        raise HTTPException(status_code=422, detail="workspace must be a string")
+    if workspace and workspace.startswith("ssh://"):
+        try:
+            return await ssh_workspaces.restore_checkpoint(workspace, checkpoint_id)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"SSH 检查点恢复失败：{exc}") from exc
+    store = _checkpoint_store(services)
+    try:
+        return await asyncio.to_thread(store.restore_checkpoint, checkpoint_id, workspace)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Checkpoint not found") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.delete("/api/checkpoints/{checkpoint_id}")
+async def delete_checkpoint_api(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    checkpoint_id: str, workspace: str | None = None,
+) -> dict[str, Any]:
+    """Delete one checkpoint (ZCode delete); unknown ids answer 404."""
+    _checkpoint_id(checkpoint_id)
+    if workspace and workspace.startswith("ssh://"):
+        try:
+            return await ssh_workspaces.delete_checkpoint(workspace, checkpoint_id)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"SSH 检查点删除失败：{exc}") from exc
+    store = _checkpoint_store(services)
+    try:
+        deleted = await asyncio.to_thread(store.delete_checkpoint, checkpoint_id, workspace)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Checkpoint not found")
+    return {"id": checkpoint_id, "deleted": True}
+
+
 _RUN_HUNK_REVIEW_MAX_BYTES = 256 * 1024
 
 
@@ -2736,7 +3106,8 @@ async def lsp_status(
     只做二进制探测（与正式启用时的判定一致），不会启动任何语言服务进程。
     """
     from atlas.lsp.availability import missing_server_hint
-    from atlas.lsp.servers import SERVERS as LSP_SERVERS, ServerContext, custom_servers
+    from atlas.lsp.servers import SERVERS as LSP_SERVERS
+    from atlas.lsp.servers import ServerContext, custom_servers
 
     root = workspace if (workspace and not workspace.startswith("ssh://")
                          and Path(workspace).is_dir()) else Path.cwd()
@@ -2853,15 +3224,70 @@ def _watch_base(root: str) -> Path:
     return base
 
 
+def _watch_ignore_patterns(base: Path) -> tuple[str, ...]:
+    """Read the workspace's editable ignore file (``.zcodeignore`` / ``.atlasignore``).
+
+    One pattern per line; blank lines and ``#`` comments are skipped. ``!``
+    re-includes a path matched by an earlier pattern (last match wins, like
+    gitignore). The file is untrusted input: symlinks are refused, read errors
+    degrade to "no extra patterns", and the list is bounded.
+    """
+    patterns: list[str] = []
+    for name in (".zcodeignore", ".atlasignore"):
+        path = base / name
+        try:
+            if path.is_symlink() or not path.is_file():
+                continue
+            text = path.read_text(encoding="utf-8-sig", errors="replace")
+        except (OSError, ValueError):
+            continue
+        for raw in text.splitlines()[:500]:
+            line = raw.strip()
+            if not line or line.startswith("#") or len(line) > 500:
+                continue
+            patterns.append(line)
+    return tuple(patterns)
+
+
+def _watch_path_ignored(
+    relative: str, name: str, patterns: tuple[str, ...],
+) -> bool:
+    """Apply the editable ignore patterns to one relative path."""
+    if not patterns:
+        return False
+    path = relative.replace("\\", "/").lstrip("./")
+    ignored = False
+    parts = path.split("/")
+    for raw in patterns:
+        negated = raw.startswith("!")
+        pattern = (raw[1:] if negated else raw).strip().lstrip("./")
+        if not pattern:
+            continue
+        if pattern.endswith("/"):
+            pattern = pattern.rstrip("/")
+            matched = path == pattern or path.startswith(pattern + "/")
+        elif "/" in pattern:
+            matched = fnmatch.fnmatchcase(path, pattern) or fnmatch.fnmatchcase(
+                path, pattern + "/*",
+            )
+        else:
+            matched = any(fnmatch.fnmatchcase(part, pattern) for part in parts)
+        if matched:
+            ignored = not negated
+    return ignored
+
+
 def _scan_watch_tree(
     base: Path, ignores: set[str],
     *, max_files: int = _WATCH_MAX_FILES, max_dirs: int = _WATCH_MAX_DIRS,
-    max_depth: int = _WATCH_MAX_DEPTH,
+    max_depth: int = _WATCH_MAX_DEPTH, ignore_patterns: tuple[str, ...] = (),
 ) -> tuple[dict[str, tuple[int, int, int]], bool]:
     """Snapshot ``relative path -> (mtime_ns, size, inode)`` without following symlinks.
 
     The walk is capped by file/dir/depth limits so a huge tree cannot stall the
-    watcher forever; the boolean return says whether the cap was hit.
+    watcher forever; the boolean return says whether the cap was hit. Fixed
+    directory names are skipped first, then the workspace's editable ignore
+    patterns are applied per relative path.
     """
     snapshot: dict[str, tuple[int, int, int]] = {}
     stack: list[tuple[Path, int]] = [(base, 0)]
@@ -2877,6 +3303,9 @@ def _scan_watch_tree(
             with os.scandir(directory) as entries:
                 for entry in entries:
                     if entry.name in ignores:
+                        continue
+                    relative = Path(entry.path).relative_to(base).as_posix()
+                    if _watch_path_ignored(relative, entry.name, ignore_patterns):
                         continue
                     try:
                         if entry.is_symlink():
@@ -2896,7 +3325,6 @@ def _scan_watch_tree(
                         truncated = True
                         stack.clear()
                         break
-                    relative = Path(entry.path).relative_to(base).as_posix()
                     snapshot[relative] = (
                         int(stat.st_mtime_ns), int(stat.st_size), int(getattr(stat, "st_ino", 0) or 0),
                     )
@@ -3032,11 +3460,13 @@ class _WorkspaceWatchSession:
 
     def __init__(
         self, base: Path, *, interval_s: float, debounce_s: float, ignores: set[str],
+        ignore_patterns: tuple[str, ...] = (),
     ) -> None:
         self.base = base
         self.interval_s = max(0.05, float(interval_s))
         self.debounce_s = max(0.0, float(debounce_s))
         self.ignores = ignores
+        self.ignore_patterns = tuple(ignore_patterns)
         self.loop = asyncio.get_running_loop()
         self.subscribers: set[asyncio.Queue[list[dict[str, Any]]]] = set()
         self.task: asyncio.Task[None] | None = None
@@ -3053,7 +3483,10 @@ class _WorkspaceWatchSession:
         return not self.subscribers
 
     async def start(self) -> None:
-        snapshot, truncated = await asyncio.to_thread(_scan_watch_tree, self.base, self.ignores)
+        snapshot, truncated = await asyncio.to_thread(
+            _scan_watch_tree, self.base, self.ignores,
+            ignore_patterns=self.ignore_patterns,
+        )
         self._truncated_reported = truncated
         self.task = self.loop.create_task(self._run(snapshot))
 
@@ -3083,6 +3516,7 @@ class _WorkspaceWatchSession:
                 await asyncio.sleep(self.interval_s)
                 next_snapshot, truncated = await asyncio.to_thread(
                     _scan_watch_tree, self.base, self.ignores,
+                    ignore_patterns=self.ignore_patterns,
                 )
                 events, dropped = _diff_watch_snapshots(snapshot, next_snapshot)
                 snapshot = next_snapshot
@@ -3220,6 +3654,7 @@ async def _acquire_watch_session(
     if session is None:
         session = _WorkspaceWatchSession(
             base, interval_s=interval_s, debounce_s=debounce_s, ignores=_watch_ignores(),
+            ignore_patterns=_watch_ignore_patterns(base),
         )
         await session.start()
         _watch_sessions[key] = session
@@ -3634,7 +4069,11 @@ def _git_selection(
     missing = [path for path in cleaned
                if lookup.get(path.casefold() if os.name == "nt" else path) is None]
     if missing:
-        state = "已暂存" if action == "unstage" else "可暂存"
+        state = (
+            "已暂存" if action == "unstage"
+            else "可丢弃" if action == "discard"
+            else "可暂存"
+        )
         raise HTTPException(
             status_code=409,
             detail=f"这些文件当前不在{state}状态：{', '.join(missing[:10])}",
@@ -3714,3 +4153,165 @@ async def unstage_git_paths(
     if root.startswith("ssh://"):
         return await _remote_git_stage(root, paths, "unstage")
     return await asyncio.to_thread(_git_stage_operation, root, paths, "unstage")
+
+
+class GitDiscardRequest(BaseModel):
+    root: str
+    paths: list[str]
+    staged: bool = False
+
+
+def _git_code_lookup(codes: dict[str, str]) -> dict[str, str]:
+    """Case-insensitive status lookup on Windows, exact elsewhere."""
+    if os.name == "nt":
+        return {key.casefold(): value for key, value in codes.items()}
+    return dict(codes)
+
+
+def _git_discard_operation(root: str, paths: list[str], staged: bool) -> dict[str, Any]:
+    """Revert selected files to HEAD (and optionally unstage them first)."""
+    base = _git_workspace(root)
+    records = _git_status_records_blocking(base)
+    partitions = _git_status_partitions(records)
+    rows = list(partitions["unstaged"])
+    if staged:
+        rows.extend(partitions["staged"])
+    availability = {str(row["path"]): str(row["status"]) for row in rows}
+    selected = _git_selection(base, paths, availability, "discard")
+    codes = _git_code_lookup({
+        str(record["path"]): str(record["code"]) for record in records
+    })
+
+    def _code(path: str) -> str | None:
+        return codes.get(path.casefold() if os.name == "nt" else path)
+
+    if staged:
+        unstage_targets = [path for path in selected if _code(path) != "??"]
+        if unstage_targets:
+            _git_run(base, "restore", "--staged", "--", *unstage_targets, timeout=60)
+        records = _git_status_records_blocking(base)
+        codes = _git_code_lookup({
+            str(record["path"]): str(record["code"]) for record in records
+        })
+    tracked = [path for path in selected if _code(path) not in {None, "??"}]
+    untracked = [path for path in selected if _code(path) == "??"]
+    if tracked:
+        _git_run(base, "restore", "--worktree", "--", *tracked, timeout=60)
+    if untracked:
+        _git_run(base, "clean", "-f", "-d", "--", *untracked, timeout=60)
+    fresh = _git_status_records_blocking(base)
+    return {
+        "root": str(base),
+        "action": "discard",
+        "staged": staged,
+        "paths": list(selected),
+        "current": _git_run(base, "branch", "--show-current"),
+        **_git_status_partitions(fresh),
+    }
+
+
+@router.post("/api/git/discard")
+async def discard_git_paths(
+    services: Annotated[AppServices, Depends(get_app_services)], payload: GitDiscardRequest,
+) -> dict[str, Any]:
+    """Discard worktree changes for selected paths; ``staged=true`` unstages first.
+
+    Tracked files are restored, untracked files removed with scoped ``git clean``.
+    Only paths present in the current status are accepted, mirroring stage/unstage.
+    """
+    root = (payload.root or "").strip()
+    if not root:
+        raise HTTPException(status_code=422, detail="root is required")
+    if root.startswith("ssh://"):
+        async def _discard() -> dict[str, Any]:
+            current, records, selected = await ssh_git.discard_paths(
+                ssh_workspaces, root, payload.paths, staged=payload.staged,
+            )
+            return {
+                "root": root, "action": "discard", "staged": payload.staged,
+                "paths": selected, "current": current,
+                **_git_status_partitions(records),
+            }
+
+        return await _await_remote_git(_discard())
+    return await asyncio.to_thread(
+        _git_discard_operation, root, list(payload.paths), payload.staged,
+    )
+
+
+def _git_ignored_paths(base: Path) -> list[str]:
+    """List git-ignored files without walking build/dependency trees ourselves."""
+    try:
+        result = subprocess.run(
+            ["git", "-c", "core.quotepath=off", "-C", str(base), "ls-files",
+             "--others", "--ignored", "--exclude-standard", "-z"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise HTTPException(status_code=503, detail=f"Unable to run git: {exc}") from exc
+    if result.returncode:
+        raise HTTPException(
+            status_code=409,
+            detail=result.stderr.strip() or result.stdout.strip() or "git ls-files failed",
+        )
+    return sorted({item for item in result.stdout.split("\0") if item})[:5000]
+
+
+@router.get("/api/git/ignored")
+async def get_git_ignored(
+    services: Annotated[AppServices, Depends(get_app_services)], root: str,
+) -> dict[str, Any]:
+    """List files ignored by git, for the changes view's ignored-path section."""
+    if root.startswith("ssh://"):
+        async def _ignored() -> dict[str, Any]:
+            return {
+                "root": root,
+                "paths": await ssh_git.ignored_paths(ssh_workspaces, root),
+                "source": "git-ignore",
+            }
+
+        return await _await_remote_git(_ignored())
+
+    def _list() -> dict[str, Any]:
+        base = _git_workspace(root)
+        return {"root": str(base), "paths": _git_ignored_paths(base), "source": "git-ignore"}
+
+    return await asyncio.to_thread(_list)
+
+
+def _git_branch_comparison(base: Path, base_ref: str, head_ref: str) -> dict[str, Any]:
+    """Compare two revs with ``rev-list --left-right --count``."""
+    raw = _git_run(base, "rev-list", "--left-right", "--count", f"{base_ref}...{head_ref}")
+    fields = raw.split()
+    if len(fields) != 2 or not all(field.isdigit() for field in fields):
+        raise HTTPException(status_code=409, detail="git returned an unexpected branch comparison")
+    behind, ahead = int(fields[0]), int(fields[1])
+    return {
+        "root": str(base), "base": base_ref, "head": head_ref,
+        "ahead": ahead, "behind": behind,
+        "current": _git_run(base, "branch", "--show-current"),
+    }
+
+
+@router.get("/api/git/branch-comparison")
+async def get_git_branch_comparison(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    root: str, base: str, head: str = "HEAD",
+) -> dict[str, Any]:
+    """Return how many commits ``head`` is ahead of / behind ``base``."""
+    base_ref = _validate_branch_name(base, field="base")
+    head_ref = _validate_branch_name(head, field="head")
+    if root.startswith("ssh://"):
+        async def _compare() -> dict[str, Any]:
+            result = await ssh_git.branch_comparison(
+                ssh_workspaces, root, base_ref, head_ref,
+            )
+            return {"root": root, **result}
+
+        return await _await_remote_git(_compare())
+
+    def _compare() -> dict[str, Any]:
+        base_path = _git_workspace(root)
+        return _git_branch_comparison(base_path, base_ref, head_ref)
+
+    return await asyncio.to_thread(_compare)

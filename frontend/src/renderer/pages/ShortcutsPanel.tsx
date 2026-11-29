@@ -93,7 +93,22 @@ export default function ShortcutsPanel({ models = [], apiBaseUrl }: { models?: M
     const conflict = findShortcutConflict(target.action, combo, bindings);
     if (conflict) {
       const label = SHORTCUTS.find((item) => item.action === conflict)?.label ?? conflict;
-      setNote(`${combo} 已分配给「${label}」，请换一组按键`);
+      const confirmed = window.confirm(`「${combo}」已分配给「${label}」。要解除它的绑定并分配给当前操作吗？`);
+      if (!confirmed) {
+        setNote(`${combo} 已分配给「${label}」，已取消改键`);
+        return;
+      }
+      const next = [...current];
+      if (target.bindingIndex === null) next.push(combo);
+      else next[target.bindingIndex] = combo;
+      const nextBindings = { ...bindings, [target.action]: next };
+      nextBindings[conflict] = bindings[conflict].filter((value) => value.toUpperCase() !== signature);
+      update(
+        nextBindings,
+        { kind: 'set', action: target.action, bindings: next },
+      );
+      setRecording(null);
+      setNote(`已从「${label}」解除 ${combo} 并设置到当前操作`);
       return;
     }
 

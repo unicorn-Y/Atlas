@@ -1,4 +1,5 @@
 import { t } from '../../services/i18n';
+import type { WorkflowPreview } from '../workflow/WorkflowConfirmation';
 /**
  * 一次审批在 composer 里的纯状态机。
  *
@@ -83,6 +84,8 @@ export interface ApprovalPrompt extends PendingApprovalRequest {
   readonly allowAlwaysLabel?: string;
   /** 本请求是否允许“本会话允许”粒度；缺省视为允许。 */
   readonly allowAlwaysAvailable?: boolean;
+  /** Workflow confirmation payload: phase timeline and collapsed script. */
+  readonly workflow?: WorkflowPreview;
 }
 
 /** 状态机的不可变快照。 */

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import re
+import threading
+import time
 import uuid
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -12,6 +14,24 @@ from typing import Literal
 InboxLane = Literal["next-turn", "next-step"]
 
 INBOX_LANES: tuple[InboxLane, ...] = ("next-turn", "next-step")
+
+#: How a busy-conversation input is delivered. ``guide`` steers the active run
+#: at its next model step; ``queue`` is a FIFO item claimed only at a new turn.
+DeliveryMode = Literal["guide", "queue"]
+
+DELIVERY_MODES: tuple[DeliveryMode, ...] = ("guide", "queue")
+
+DELIVERY_LANES: dict[str, InboxLane] = {
+    "guide": "next-step",
+    "queue": "next-turn",
+}
+
+#: Why auto-drain is paused. The UI shows distinct copy for each reason.
+QueuePauseReason = Literal["manual", "error", "stopped"]
+
+QUEUE_PAUSE_REASONS: tuple[QueuePauseReason, ...] = ("manual", "error", "stopped")
+
+DEFAULT_EDIT_LOCK_TTL_S = 300.0
 
 #: Upper bound for content accepted by the mutation surface. Enqueue has no
 #: historical cap; mutations reuse the 100k task-content ceiling the cluster
@@ -42,6 +62,90 @@ class InboxLaneMismatchError(InboxMutationConflictError):
 
 class InboxItemNotFoundError(LookupError):
     """A referenced item (usually a reorder anchor) is not queued."""
+
+
+class InboxEditLockedError(InboxMutationConflictError):
+    """Another editor holds a live edit lease on this queued item."""
+
+
+@dataclass(frozen=True, slots=True)
+class InboxQueueState:
+    """Durable auto-drain state for one conversation's queue."""
+
+    auto_drain: bool = True
+    pause_reason: str | None = None
+    seq: int = 0
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "autoDrain": self.auto_drain,
+            "paused": not self.auto_drain,
+            "pauseReason": self.pause_reason,
+            "seq": self.seq,
+        }
+
+
+@dataclass(frozen=True, slots=True)
+class AutoDrainDecision:
+    """One evaluation of ZCode's queue auto-drain gate."""
+
+    allowed: bool
+    reason: Literal[
+        "ready", "paused", "empty", "busy", "edit_locked", "target_busy",
+    ]
+
+
+@dataclass(frozen=True, slots=True)
+class PromotionPlan:
+    """The ordered inbox items a turn/step boundary would claim right now."""
+
+    target: InboxLane
+    ready: bool
+    reason: str
+    items: tuple[InboxItem, ...] = ()
+
+    def as_dict(self) -> dict[str, object]:
+        return {
+            "target": self.target,
+            "ready": self.ready,
+            "reason": self.reason,
+            "items": list(self.items),
+        }
+
+
+def evaluate_auto_drain(
+    *,
+    auto_drain: bool,
+    item_count: int,
+    busy: bool,
+    edit_locked: bool,
+    target_state: str | None,
+) -> AutoDrainDecision:
+    """ZCode queue-auto-drain gate as a pure function.
+
+    Drain is allowed only when auto-drain is on, at least one item is queued,
+    no editor holds a lease, the conversation is idle, and the queue target is
+    either unset or already complete. Every denial carries a stable reason the
+    client can display without guessing.
+    """
+    if not auto_drain:
+        return AutoDrainDecision(False, "paused")
+    if int(item_count) <= 0:
+        return AutoDrainDecision(False, "empty")
+    if edit_locked:
+        return AutoDrainDecision(False, "edit_locked")
+    if busy:
+        return AutoDrainDecision(False, "busy")
+    if target_state not in (None, "", "complete"):
+        return AutoDrainDecision(False, "target_busy")
+    return AutoDrainDecision(True, "ready")
+
+
+#: Process-local edit leases. They are advisory UI locks, not durable queue
+#: facts: a crashed editor must never leave a queued item permanently frozen,
+#: so every lease expires. Keyed by (resolved engine home, session, event id).
+_EDIT_LOCKS: dict[tuple[str, str, str], tuple[str, float]] = {}
+_EDIT_LOCKS_GUARD = threading.Lock()
 
 
 def _validate_lane(lane: object, *, optional: bool = False) -> InboxLane | None:
@@ -97,6 +201,7 @@ class DurableInbox:
         self._restored = False
         self._restore_cursor = 0
         self._current_turn_event_id: str | None = None
+        self._queue_state = InboxQueueState()
 
     def set_current_turn_event(self, event_id: str | None) -> None:
         """Mark an item already supplied as the run's user message, avoiding a second projection."""
@@ -165,6 +270,7 @@ class DurableInbox:
                 self._pending = {"next-turn": [], "next-step": []}
                 self._receipts = {}
                 self._restore_cursor = 0
+                self._queue_state = InboxQueueState()
             from atlas.engine.session_sync import read_session_inbox_events
 
             cursor = self._restore_cursor
@@ -226,6 +332,21 @@ class DurableInbox:
                         lane, ordered = payload.get("lane"), payload.get("ordered_ids")
                         if lane in self._pending and isinstance(ordered, list):
                             self._apply_order(lane, ordered)
+                    elif kind == "inbox.queue_state":
+                        # Queue state is a per-session fact, not an item fact:
+                        # ``event_id`` is the synthetic session marker.
+                        auto_drain = payload.get("auto_drain")
+                        pause_reason = payload.get("pause_reason")
+                        if isinstance(auto_drain, bool):
+                            if pause_reason not in QUEUE_PAUSE_REASONS:
+                                pause_reason = None if auto_drain else "manual"
+                            if auto_drain:
+                                pause_reason = None
+                            self._queue_state = InboxQueueState(
+                                auto_drain=auto_drain,
+                                pause_reason=str(pause_reason) if pause_reason else None,
+                                seq=int(event.get("seq") or 0),
+                            )
                     elif kind in {"inbox.consumed", "inbox.cancelled"}:
                         for items in self._pending.values():
                             items[:] = [item for item in items if item.event_id != event_id]
@@ -420,6 +541,293 @@ class DurableInbox:
             if lane_key is not None:
                 return list(self._pending[lane_key])
             return [item for key in INBOX_LANES for item in self._pending[key]]
+
+    # -- input admission (guide vs queue) --------------------------------
+
+    async def admit(
+        self, content: str, *, mode: DeliveryMode = "queue",
+        request_id: str | None = None,
+    ) -> tuple[InboxItem, bool]:
+        """Admit one input as a guide (steer now) or a queued turn.
+
+        ``guide`` maps to the ``next-step`` lane so the active run consumes it
+        at its next model step; ``queue`` maps to ``next-turn`` so it waits for
+        a fresh turn. The mapping is authoritative: there is no second lane
+        parameter that could contradict the requested delivery mode.
+        """
+        if mode not in DELIVERY_LANES:
+            raise InboxValidationError("mode must be 'guide' or 'queue'")
+        lane = DELIVERY_LANES[mode]
+        event_id, created = await self.inject_with_receipt(
+            content, lane=lane, request_id=request_id,
+        )
+        item = await self._find_item(event_id, lane)
+        if item is None:
+            # The item can only vanish here if another worker consumed it
+            # between the durable append and this read; return the receipt
+            # shape callers need without fabricating a queued state.
+            item = InboxItem(
+                event_id, lane, str(content or "").strip(),
+                request_id=str(request_id or "").strip() or None,
+            )
+        return item, created
+
+    async def _find_item(self, event_id: str, lane: InboxLane) -> InboxItem | None:
+        await self.restore()
+        async with self._lock:
+            located = self._locate(event_id, lane)
+            return located[2] if located is not None else None
+
+    async def queue_state(self) -> InboxQueueState:
+        """Current durable auto-drain state for this conversation."""
+        await self.restore()
+        return self._queue_state
+
+    async def set_queue_state(
+        self, *, auto_drain: bool | None = None,
+        pause_reason: str | None = None,
+    ) -> InboxQueueState:
+        """Persist the auto-drain gate (and its pause reason) durably."""
+        await self.restore()
+        if pause_reason is not None and pause_reason not in QUEUE_PAUSE_REASONS:
+            raise InboxValidationError(
+                "pause_reason must be 'manual', 'error', 'stopped' or null"
+            )
+        if auto_drain is True and pause_reason is not None:
+            raise InboxValidationError(
+                "pause_reason is only valid when auto_drain is disabled"
+            )
+        if auto_drain is None:
+            auto_drain = self._queue_state.auto_drain
+            if pause_reason is not None:
+                auto_drain = False
+        if auto_drain:
+            pause_reason = None
+        elif pause_reason is None:
+            pause_reason = self._queue_state.pause_reason or "manual"
+        from atlas.engine.session_sync import append_session_event
+
+        seq = await asyncio.to_thread(
+            append_session_event, self.home, self.session_id, "inbox.queue_state",
+            {
+                "event_id": "queue-state",
+                "auto_drain": bool(auto_drain),
+                "pause_reason": pause_reason,
+            },
+        )
+        self._queue_state = InboxQueueState(
+            auto_drain=bool(auto_drain),
+            pause_reason=str(pause_reason) if pause_reason else None,
+            seq=int(seq or 0),
+        )
+        return self._queue_state
+
+    async def hold_queue(self, reason: QueuePauseReason = "manual") -> InboxQueueState:
+        """Pause auto-drain; held items stay queued (ZCode ``hold`` disposition)."""
+        return await self.set_queue_state(auto_drain=False, pause_reason=reason)
+
+    async def resume_queue(self) -> InboxQueueState:
+        """Re-enable auto-drain; edit leases still gate the actual dispatch."""
+        return await self.set_queue_state(auto_drain=True)
+
+    async def auto_drain_decision(
+        self, *, busy: bool = False, target_state: str | None = None,
+    ) -> AutoDrainDecision:
+        """Evaluate the gate against the current durable queue and edit leases."""
+        items = await self.list_items()
+        return evaluate_auto_drain(
+            auto_drain=self._queue_state.auto_drain,
+            item_count=len(items),
+            busy=bool(busy),
+            edit_locked=any(self._edit_locked(item.event_id) for item in items),
+            target_state=target_state,
+        )
+
+    async def promotion_plan(
+        self, *, target: InboxLane = "next-turn", busy: bool = False,
+        target_state: str | None = None,
+    ) -> PromotionPlan:
+        """Return the ordered items a boundary would claim, without claiming.
+
+        Ordering matches ``compose_inbox_batch``: every next-step guide item
+        precedes the oldest next-turn queued item. Started items belong to a
+        worker already and are never offered for a second promotion.
+        """
+        if target not in INBOX_LANES:
+            raise InboxValidationError("target must be 'next-turn' or 'next-step'")
+        await self.restore()
+        async with self._lock:
+            step_items = [
+                item for item in self._pending["next-step"]
+                if item.started_run_id is None
+            ]
+            turn_items = [
+                item for item in self._pending["next-turn"]
+                if item.started_run_id is None
+            ]
+            all_items = step_items + turn_items
+            state = self._queue_state
+        decision = evaluate_auto_drain(
+            auto_drain=state.auto_drain,
+            item_count=len(all_items),
+            busy=bool(busy),
+            edit_locked=any(self._edit_locked(item.event_id) for item in all_items),
+            target_state=target_state,
+        )
+        if not decision.allowed:
+            return PromotionPlan(target, False, decision.reason)
+        batch = list(step_items)
+        if target == "next-turn" and turn_items:
+            batch.append(turn_items[0])
+        return PromotionPlan(target, True, "ready", tuple(batch))
+
+    async def promote(
+        self, *, target: InboxLane = "next-turn", run_id: str,
+        busy: bool = False, target_state: str | None = None,
+    ) -> PromotionPlan:
+        """Claim the planned items with a durable start lease for ``run_id``."""
+        run_key = str(run_id or "").strip()
+        if not run_key or len(run_key) > 256:
+            raise InboxValidationError("run id must be non-empty and at most 256 characters")
+        plan = await self.promotion_plan(
+            target=target, busy=busy, target_state=target_state,
+        )
+        if not plan.ready:
+            return plan
+        claimed: list[InboxItem] = []
+        for item in plan.items:
+            if await self.mark_started(item.event_id, lane=item.lane, run_id=run_key):
+                claimed.append(replace(item, started_run_id=run_key))
+        if not claimed:
+            return PromotionPlan(target, False, "conflict")
+        return PromotionPlan(target, True, "claimed", tuple(claimed))
+
+    async def disposition_held(
+        self, *, action: Literal["keep", "clear"],
+        pause_reason: QueuePauseReason = "stopped",
+    ) -> dict[str, object]:
+        """Resolve held queue items on stop: keep them paused or clear them.
+
+        ``keep`` preserves every queued item and pauses the gate so a stopped
+        task never unexpectedly fires the backlog. ``clear`` durably cancels
+        every unstarted item first; started items are never revoked.
+        """
+        if action not in {"keep", "clear"}:
+            raise InboxValidationError("action must be 'keep' or 'clear'")
+        cleared: list[str] = []
+        if action == "clear":
+            for lane in INBOX_LANES:
+                for item in await self.list_items(lane):
+                    if item.started_run_id is not None:
+                        continue
+                    if await self.cancel(item.event_id, lane=lane):
+                        cleared.append(item.event_id)
+        state = await self.set_queue_state(
+            auto_drain=False, pause_reason=pause_reason,
+        )
+        remaining = [item.event_id for item in await self.list_items()]
+        return {
+            "action": action,
+            "cleared": cleared,
+            "state": state.as_dict(),
+            "remaining": remaining,
+        }
+
+    # -- edit leases -----------------------------------------------------
+
+    def _edit_lock_key(self, event_id: str) -> tuple[str, str, str]:
+        return (str(self.home.resolve()), self.session_id, str(event_id))
+
+    def _edit_locked(self, event_id: str) -> bool:
+        key = self._edit_lock_key(event_id)
+        now = time.monotonic()
+        with _EDIT_LOCKS_GUARD:
+            lease = _EDIT_LOCKS.get(key)
+            if lease is None:
+                return False
+            if lease[1] <= now:
+                _EDIT_LOCKS.pop(key, None)
+                return False
+            return True
+
+    def is_edit_locked(self, event_id: str) -> bool:
+        """Public read used by the boundary claim: a live lease blocks dispatch."""
+        return self._edit_locked(event_id)
+
+    async def begin_edit(
+        self, event_id: str, *, owner: str,
+        ttl_seconds: float = DEFAULT_EDIT_LOCK_TTL_S,
+    ) -> dict[str, object]:
+        """Acquire an expiring edit lease so auto-drain cannot dispatch mid-edit."""
+        event_key = _validate_event_id(event_id)
+        owner_key = str(owner or "").strip()
+        if not owner_key or len(owner_key) > 256:
+            raise InboxValidationError("edit lock owner must be non-empty and at most 256 characters")
+        try:
+            ttl = float(ttl_seconds)
+        except (TypeError, ValueError) as exc:
+            raise InboxValidationError("ttl_seconds must be a positive number") from exc
+        if not 0 < ttl <= 3600:
+            raise InboxValidationError("ttl_seconds must be between 0 and 3600")
+        await self.restore()
+        async with self._lock:
+            located = self._locate(event_key, None)
+            if located is None:
+                raise InboxItemNotFoundError(f"inbox item {event_key} is not queued")
+            if located[2].started_run_id is not None:
+                raise InboxItemStartedError(
+                    f"inbox item {event_key} has already started"
+                )
+        key = self._edit_lock_key(event_key)
+        now = time.monotonic()
+        expires = now + ttl
+        with _EDIT_LOCKS_GUARD:
+            lease = _EDIT_LOCKS.get(key)
+            if lease is not None and lease[1] > now and lease[0] != owner_key:
+                raise InboxEditLockedError(
+                    f"inbox item {event_key} is being edited by {lease[0]!r}"
+                )
+            _EDIT_LOCKS[key] = (owner_key, expires)
+        return {
+            "event_id": event_key,
+            "owner": owner_key,
+            "ttl_seconds": ttl,
+            "expires_in_s": round(ttl, 3),
+        }
+
+    async def end_edit(self, event_id: str, *, owner: str) -> bool:
+        """Release an edit lease; only the owner can release it."""
+        event_key = _validate_event_id(event_id)
+        owner_key = str(owner or "").strip()
+        key = self._edit_lock_key(event_key)
+        with _EDIT_LOCKS_GUARD:
+            lease = _EDIT_LOCKS.get(key)
+            if lease is None:
+                return False
+            if lease[0] != owner_key:
+                raise InboxEditLockedError(
+                    f"inbox item {event_key} is being edited by {lease[0]!r}"
+                )
+            _EDIT_LOCKS.pop(key, None)
+            return True
+
+    def edit_locks(self) -> dict[str, dict[str, float | str]]:
+        """Snapshot active edit leases (expired leases are dropped first)."""
+        prefix = (str(self.home.resolve()), self.session_id)
+        now = time.monotonic()
+        active: dict[str, dict[str, float | str]] = {}
+        with _EDIT_LOCKS_GUARD:
+            for key, lease in list(_EDIT_LOCKS.items()):
+                if key[:2] != prefix:
+                    continue
+                if lease[1] <= now:
+                    _EDIT_LOCKS.pop(key, None)
+                    continue
+                active[key[2]] = {
+                    "owner": lease[0],
+                    "expires_in_s": round(max(0.0, lease[1] - now), 3),
+                }
+        return active
 
     async def edit(
         self, event_id: str, content: str, *, lane: InboxLane | None = None,

@@ -1714,6 +1714,29 @@ def chat(model: str | None, resume_id: str | None, safe_mode: bool, toolsearch_m
             def _model_list() -> list[dict[str, Any]]:
                 return [dict(item) for item in model_mgr.list_models()]
 
+            async def _tui_resume_workflow(run_id: str) -> Any:
+                """`/dwf resume` for the native TUI: replay the run's journal."""
+                from atlas.agent import AgentRunContext
+                from atlas.engine.kernel.workflow_tool import execute_workflow_tool
+                from atlas.workflow.journal import WorkflowJournal
+
+                graph = WorkflowJournal().load_graph(run_id)
+                runtime = AgentRunContext(
+                    workspace=str(graph.workspace),
+                    cancel_event=asyncio.Event(),
+                    pause_event=asyncio.Event(),
+                    model=model_mgr.current_model,
+                )
+                return await execute_workflow_tool(
+                    orch, runtime, {"resume_workflow_id": run_id},
+                )
+
+            async def _tui_dwf_handler(context: Any, argument: str) -> bool:
+                from atlas.tui.slash import handle_dwf
+
+                context.workflow_resume = _tui_resume_workflow
+                return await handle_dwf(context, argument)
+
             async def _tui_app_handler(context: Any, argument: str) -> bool:
                 """`/app [draft]` for the native TUI: open this session in Atlas."""
                 draft = (argument or "").strip()
@@ -1743,7 +1766,7 @@ def chat(model: str | None, resume_id: str | None, safe_mode: bool, toolsearch_m
                 model_ids=lambda: [str(item.get("id", "")) for item in model_mgr.list_models()],
                 model_lister=_model_list,
                 model_selector=model_mgr.select,
-                slash_handlers={"/app": _tui_app_handler},
+                slash_handlers={"/app": _tui_app_handler, "/dwf": _tui_dwf_handler},
                 initial_context=(
                     format_ide_context(ide_context)
                     if ide_context and attach_ide_context else None
@@ -2558,6 +2581,14 @@ def cli_main() -> None:
     Argument problems (bad option values, missing commands) print one JSON
     error object to stderr and exit 2; other Click-level failures exit 1.
     """
+    # stdout stays reserved for machine-readable output; the CLI's own log goes
+    # to data/logs/cli.log (rotated at 32 MiB) and stderr, matching the backend.
+    try:
+        from atlas.logs import configure_cli_logging
+
+        configure_cli_logging()
+    except (ImportError, OSError, ValueError, TypeError, RuntimeError):
+        pass
     try:
         main(standalone_mode=False, windows_expand_args=False)
     except click.exceptions.UsageError as exc:

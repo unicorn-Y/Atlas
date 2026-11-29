@@ -26,6 +26,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
+import re
 
 from atlas.context_assembly.budget import (
     TRUNCATION_MARKER,
@@ -44,11 +45,14 @@ __all__ = [
     "TRUNCATION_MARKER",
     "AssemblyBudget",
     "AssemblyResult",
+    "CacheHint",
+    "InjectionTarget",
     "SectionContent",
     "SectionKind",
     "SectionRender",
     "assemble_context",
     "assemble_sections",
+    "dedupe_sections",
 ]
 
 DEFAULT_TOTAL_TOKENS = 16_000
@@ -66,6 +70,31 @@ class SectionKind(StrEnum):
     SESSION_REFERENCE = "session-ref"
     TIME_CONTEXT = "time-context"
     DEVELOPER_MESSAGES = "developer-messages"
+
+
+class InjectionTarget(StrEnum):
+    """Where a rendered section belongs on the wire.
+
+    ``SYSTEM`` sections become the system prompt; ``META_USER`` sections are
+    turn-attached developer/user metadata (ZCode's ``meta_user``) that must not
+    pollute the cacheable system prefix.
+    """
+
+    SYSTEM = "system"
+    META_USER = "meta_user"
+
+
+class CacheHint(StrEnum):
+    """Whether a section may join the provider prefix-cache boundary.
+
+    ``STABLE`` means the bytes only change when the workspace/instructions
+    change; ``DYNAMIC`` means they are recomputed every turn (time, recall,
+    live environment). Only the leading run of ``STABLE`` sections is
+    registered as the provider cache prefix.
+    """
+
+    STABLE = "stable"
+    DYNAMIC = "dynamic"
 
 
 #: The one stable order. Roles are read by the model in prompt order, so a
@@ -139,6 +168,8 @@ class SectionContent:
     limit: int | None = None
     label: str = ""
     dropped: tuple[str, ...] = ()
+    injection_target: InjectionTarget = InjectionTarget.SYSTEM
+    cache_hint: CacheHint = CacheHint.STABLE
 
     def __post_init__(self) -> None:
         if not isinstance(self.kind, SectionKind):
@@ -149,6 +180,12 @@ class SectionContent:
             require_non_negative_int(self.limit, "section content limit")
         if not isinstance(self.dropped, tuple):
             object.__setattr__(self, "dropped", tuple(self.dropped))
+        if not isinstance(self.injection_target, InjectionTarget):
+            raise ValueError(
+                f"injection_target must be an InjectionTarget: {self.injection_target!r}"
+            )
+        if not isinstance(self.cache_hint, CacheHint):
+            raise ValueError(f"cache_hint must be a CacheHint: {self.cache_hint!r}")
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,6 +202,8 @@ class SectionRender:
     requested_tokens: int
     dropped: tuple[str, ...]
     truncated: bool
+    injection_target: InjectionTarget = InjectionTarget.SYSTEM
+    cache_hint: CacheHint = CacheHint.STABLE
 
 
 @dataclass(frozen=True, slots=True)
@@ -185,6 +224,51 @@ class AssemblyResult:
                 return render
         raise KeyError(f"section not present in assembly: {kind.value}")
 
+    @property
+    def cache_boundary_index(self) -> int:
+        """How many leading sections are in the provider's cacheable prefix.
+
+        The first ``DYNAMIC`` section ends the boundary. A stable section that
+        appears later still renders (its content is useful) but cannot be part
+        of the prefix, because prefix caching only covers a contiguous run.
+        """
+        for index, render in enumerate(self.sections):
+            if render.cache_hint is not CacheHint.STABLE:
+                return index
+        return len(self.sections)
+
+    @property
+    def stable_prefix(self) -> str:
+        """The contiguous leading stable sections, ready for ``register_stable_prefix``."""
+        return self.separator.join(
+            render.text
+            for render in self.sections[: self.cache_boundary_index]
+            if render.text
+        )
+
+    @property
+    def volatile_text(self) -> str:
+        """Everything after the cache boundary (recomputed every turn)."""
+        return self.separator.join(
+            render.text for render in self.sections[self.cache_boundary_index :] if render.text
+        )
+
+    def _target_text(self, target: InjectionTarget) -> str:
+        return self.separator.join(
+            render.text for render in self.sections
+            if render.injection_target is target and render.text
+        )
+
+    @property
+    def system_text(self) -> str:
+        """Sections headed for the system prompt."""
+        return self._target_text(InjectionTarget.SYSTEM)
+
+    @property
+    def meta_user_text(self) -> str:
+        """Sections that belong in turn-attached user metadata, not the system prompt."""
+        return self._target_text(InjectionTarget.META_USER)
+
     def stats(self) -> dict[str, dict[str, object]]:
         """Per-section used/limit/dropped stats, in stable order."""
         return {
@@ -196,6 +280,8 @@ class AssemblyResult:
                 "requested_tokens": render.requested_tokens,
                 "dropped": list(render.dropped),
                 "truncated": render.truncated,
+                "injection_target": render.injection_target.value,
+                "cache_hint": render.cache_hint.value,
             }
             for render in self.sections
         }
@@ -207,8 +293,52 @@ class AssemblyResult:
             "used_tokens": self.used_tokens,
             "budget_tokens": self.budget.total_tokens,
             "truncated": self.truncated,
+            "cache_boundary_index": self.cache_boundary_index,
             "sections": self.stats(),
         }
+
+
+def dedupe_sections(sections: Sequence[SectionContent]) -> tuple[SectionContent, ...]:
+    """Drop paragraph-level duplicates that already appeared in an earlier section.
+
+    The production prompt builder has several historical layers (workspace
+    rules, project instructions, developer messages) that can each repeat the
+    same paragraph. Deduplication is order-stable: the first occurrence wins,
+    later identical paragraphs are removed from that section, and a section
+    that becomes empty is still returned so its budget statistics remain
+    visible. Comparison ignores whitespace-only differences.
+    """
+    seen: set[str] = set()
+    result: list[SectionContent] = []
+    for section in sections:
+        if not isinstance(section, SectionContent):
+            raise TypeError("sections must contain SectionContent items")
+        if not section.text:
+            result.append(section)
+            continue
+        paragraphs = re.split(r"\n\s*\n", section.text)
+        kept: list[str] = []
+        for paragraph in paragraphs:
+            canonical = " ".join(paragraph.split())
+            if not canonical:
+                continue
+            if canonical in seen:
+                continue
+            seen.add(canonical)
+            kept.append(paragraph.strip())
+        text = "\n\n".join(kept)
+        result.append(
+            section if text == section.text else SectionContent(
+                kind=section.kind,
+                text=text,
+                limit=section.limit,
+                label=section.label,
+                dropped=section.dropped,
+                injection_target=section.injection_target,
+                cache_hint=section.cache_hint,
+            )
+        )
+    return tuple(result)
 
 
 def _index_sections(sections: Sequence[SectionContent]) -> dict[SectionKind, SectionContent]:
@@ -301,6 +431,8 @@ def _render_sections(
             requested_tokens=estimator.estimate(content.text),
             dropped=content.dropped,
             truncated=truncated,
+            injection_target=content.injection_target,
+            cache_hint=content.cache_hint,
         )
     return tuple(allocated[kind] for kind in SEGMENT_ORDER if kind in allocated)
 
@@ -315,17 +447,22 @@ def assemble_sections(
     estimator: TokenEstimator | None = None,
     budget: AssemblyBudget | None = None,
     separator: str = DEFAULT_SEPARATOR,
+    dedupe: bool = False,
 ) -> AssemblyResult:
     """Assemble sections under one hard token budget.
 
     Input order is irrelevant: the result is ordered by
-    :data:`SEGMENT_ORDER` and allocated by ``budget.priority``. The returned
-    ``text`` always estimates at or below ``budget.total_tokens`` with the
-    estimator that produced it.
+    :data:`SEGMENT_ORDER` and allocated by ``budget.priority``. With
+    ``dedupe=True`` paragraph-level repeats across sections are removed before
+    budgeting (the first occurrence wins). The returned ``text`` always
+    estimates at or below ``budget.total_tokens`` with the estimator that
+    produced it.
     """
     resolved_estimator = coerce_estimator(estimator)
     resolved_budget = budget if budget is not None else AssemblyBudget()
-    indexed = _index_sections(sections)
+    indexed = _index_sections(
+        dedupe_sections(sections) if dedupe else sections
+    )
 
     attempt_total = resolved_budget.total_tokens
     renders = _render_sections(indexed, resolved_budget, attempt_total, resolved_estimator)
@@ -364,6 +501,7 @@ def assemble_context(
     estimator: TokenEstimator | None = None,
     budget: AssemblyBudget | None = None,
     separator: str = DEFAULT_SEPARATOR,
+    dedupe: bool = False,
 ) -> AssemblyResult:
     """Assemble already-rendered section texts; the low-ceremony hook entry."""
     sections = (
@@ -375,4 +513,7 @@ def assemble_context(
         SectionContent(SectionKind.TIME_CONTEXT, time_context),
         SectionContent(SectionKind.DEVELOPER_MESSAGES, developer_messages),
     )
-    return assemble_sections(sections, estimator=estimator, budget=budget, separator=separator)
+    return assemble_sections(
+        sections, estimator=estimator, budget=budget, separator=separator,
+        dedupe=dedupe,
+    )

@@ -7,14 +7,89 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import importlib
+import os
 import time
 from collections import OrderedDict
+from collections.abc import Callable
 from typing import Any, Protocol
 
+from atlas.channels.chunking import plan_long_reply
 from atlas.channels.contract import (
-    Attachment, ChannelAdapter, ChannelAdapterError, MessageEvent, MessageType,
-    SendResult, causality_fields,
+    Attachment,
+    ChannelAdapter,
+    ChannelAdapterError,
+    MessageEvent,
+    MessageType,
+    SendResult,
+    causality_fields,
 )
+from atlas.channels.credentials import channel_credentials
+
+#: Process-wide iLink transport factory: ``factory(config) -> transport``.
+#: A deployment injects this at startup (server lifespan/tests) instead of
+#: teaching this module about a concrete iLink SDK.
+_ILINK_TRANSPORT_FACTORY: Callable[[dict[str, Any]], Any] | None = None
+ILINK_TRANSPORT_ENV = "ATLAS_WECHAT_ILINK_TRANSPORT"
+
+
+def set_ilink_transport_factory(factory: Callable[[dict[str, Any]], Any] | None) -> None:
+    """Install the process-wide iLink transport factory (``None`` clears it)."""
+    global _ILINK_TRANSPORT_FACTORY
+    _ILINK_TRANSPORT_FACTORY = factory
+
+
+def get_ilink_transport_factory() -> Callable[[dict[str, Any]], Any] | None:
+    return _ILINK_TRANSPORT_FACTORY
+
+
+def _load_callable(spec: str) -> Callable[[dict[str, Any]], Any]:
+    module_name, _, attribute = str(spec).partition(":")
+    if not module_name or not attribute:
+        raise ValueError("transport 必须写成 module:attr")
+    target: Any = importlib.import_module(module_name)
+    for part in attribute.split("."):
+        target = getattr(target, part)
+    if not callable(target):
+        raise TypeError("transport 工厂不可调用")
+    return target
+
+
+def resolve_ilink_transport(config: dict[str, Any]) -> tuple[Any | None, str, str]:
+    """Pick the injected iLink transport: ``(transport, source, error)``.
+
+    Order: explicit ``_transport`` object → ``ilink_transport`` (callable or
+    ``module:attr``) → process factory → ``ATLAS_WECHAT_ILINK_TRANSPORT`` env.
+    Nothing is loaded implicitly: absent all of these the adapter stays on the
+    labeled stub instead of silently pretending to be connected.
+    """
+    explicit = config.get("_transport")
+    if explicit is not None:
+        return explicit, "config", ""
+    candidate = config.get("ilink_transport")
+    source = "config:ilink_transport"
+    if candidate is None:
+        candidate = _ILINK_TRANSPORT_FACTORY
+        source = "injected"
+    if candidate is None:
+        candidate = str(os.environ.get(ILINK_TRANSPORT_ENV) or "").strip() or None
+        source = "env"
+        if candidate is not None and not callable(candidate):
+            try:
+                candidate = _load_callable(candidate)
+            except (ImportError, AttributeError, TypeError, ValueError) as exc:
+                return None, source, f"{type(exc).__name__}: {str(exc)[:300]}"
+    if candidate is None:
+        return None, "unavailable", ""
+    if not callable(candidate):
+        return None, source, "transport 工厂不可调用"
+    try:
+        transport = candidate(dict(config))
+    except Exception as exc:  # noqa: BLE001 — a broken plugin is a labeled state
+        return None, source, f"{type(exc).__name__}: {str(exc)[:300]}"
+    if transport is None:
+        return None, source, "transport 工厂返回空"
+    return transport, source, ""
 
 
 class PersonalWeChatTransport(Protocol):
@@ -28,15 +103,18 @@ class PersonalWeChatTransport(Protocol):
 
 class _UnavailableTransport:
     """Safe default until an iLink-compatible transport is installed."""
+    def __init__(self, reason: str = "") -> None:
+        self.reason = reason or "个人微信传输客户端未配置"
+
     async def begin_login(self) -> dict[str, Any]:
-        raise ChannelAdapterError("个人微信传输客户端未配置")
+        raise ChannelAdapterError(self.reason)
     async def poll_updates(self, cursor: str) -> dict[str, Any]:
         await asyncio.sleep(2)
         return {"updates": [], "cursor": cursor}
     async def heartbeat(self) -> bool:
         return False
     async def send(self, chat_id: str, content: str, *, attachments=None, reply_to="") -> str:
-        raise ChannelAdapterError("个人微信传输客户端未配置")
+        raise ChannelAdapterError(self.reason)
     async def close(self) -> None:
         return None
 
@@ -81,11 +159,34 @@ class WeChatPersonalAdapter(ChannelAdapter):
     """QR login, reconnect and message router over an injected transport."""
     name = "wechat_personal"
     MAX_SEEN = 4096
+    max_message_length = 2_000
+    max_reply_messages = 6
+
+    @classmethod
+    def capabilities(cls) -> dict[str, Any]:
+        return {
+            "inbound": True, "outbound": True, "attachments": True,
+            "groups": True, "mentions": True,
+            "reply_granularity": ["assistantChanges", "assistantToolcallsChanges", "summaryChanges"],
+            "threads": False, "streaming_cards": False,
+            "registration": "weixin_qr",
+            "transport": "ilink", "transport_injectable": True,
+            "chunking": "markdown_plan",
+            "max_message_length": 2_000,
+        }
 
     def __init__(self, config: dict[str, Any], dispatcher) -> None:
         super().__init__(config, dispatcher)
         self.account = str(config.get("account") or "default")[:128]
-        self.transport: PersonalWeChatTransport = config.get("_transport") or _UnavailableTransport()
+        self._credentials = config.get("credentials") or channel_credentials
+        self.bot_token = str(config.get("bot_token") or self._stored_token() or "")
+        transport_config = dict(config)
+        if self.bot_token and not transport_config.get("bot_token"):
+            # A QR login stores the iLink bot_token; hand it to the injected
+            # transport factory so it can authenticate without another scan.
+            transport_config["bot_token"] = self.bot_token
+        resolved, self.transport_source, self.transport_error = resolve_ilink_transport(transport_config)
+        self.transport: PersonalWeChatTransport = resolved or _UnavailableTransport(self.transport_error)
         self.allowed_contacts = {str(v).strip().lower() for v in config.get("allowed_contacts", []) if str(v).strip()}
         self.allowed_groups = {str(v).strip().lower() for v in config.get("allowed_groups", []) if str(v).strip()}
         self.group_requires_mention = bool(config.get("group_requires_mention", True))
@@ -97,6 +198,31 @@ class WeChatPersonalAdapter(ChannelAdapter):
         self._qr = ""
         self._login_expires_at = 0.0
         self.last_error = ""
+
+    def _stored_token(self) -> str:
+        try:
+            value = self._credentials.get("wechat_personal", "bot_token")
+            if not value:
+                value = self._credentials.get("weixin", "bot_token")
+            return str(value or "")
+        except Exception:  # noqa: BLE001 — a missing keyring is not a startup failure
+            return ""
+
+    def transport_configured(self) -> bool:
+        return not isinstance(self.transport, _UnavailableTransport)
+
+    def health(self) -> dict[str, Any]:
+        """Adapter health for the provider catalog (no transport secrets)."""
+        return {
+            "state": self._state,
+            "transport": self.transport_source,
+            "transport_configured": self.transport_configured(),
+            "transport_error": self.transport_error,
+            "bot_token_configured": bool(self.bot_token),
+            "last_error": self.last_error,
+            "cursor": self._cursor,
+            "seen": len(self._seen),
+        }
 
     async def start(self) -> None:
         if self._task and not self._task.done():
@@ -146,6 +272,9 @@ class WeChatPersonalAdapter(ChannelAdapter):
                     await self.handle_update(raw)
                 if batch.get("cursor") is not None:
                     self._cursor = str(batch["cursor"])
+                # Always yield: a transport that resolves immediately (fake or
+                # in-process iLink) must not starve cancellation/shutdown.
+                await asyncio.sleep(0)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
@@ -174,7 +303,10 @@ class WeChatPersonalAdapter(ChannelAdapter):
     def login_status(self) -> dict[str, Any]:
         qr = self._qr if self._state in {"pending", "scanned"} else ""
         return {"state": self._state, "qr": qr, "expires_at": self._login_expires_at or None,
-                "error": self.last_error}
+                "error": self.last_error or self.transport_error,
+                "transport": self.transport_source,
+                "transport_configured": self.transport_configured(),
+                "external_blocked": not self.transport_configured()}
 
     async def stop(self) -> None:
         self._stopping = True
@@ -193,10 +325,29 @@ class WeChatPersonalAdapter(ChannelAdapter):
                    attachments: list[Attachment] | None = None,
                    metadata: dict[str, Any] | None = None) -> SendResult:
         try:
-            message_id = await self.transport.send(chat_id, content, attachments=attachments, reply_to=reply_to)
-            return SendResult(ok=True, message_id=str(message_id or ""))
+            if attachments:
+                message_id = await self.transport.send(
+                    chat_id, content, attachments=attachments, reply_to=reply_to)
+                return SendResult(ok=True, message_id=str(message_id or ""))
+            plan = plan_long_reply(
+                str(content or ""), self.max_message_length, self.max_reply_messages)
+            first_id = ""
+            for index, piece in enumerate(plan.messages or [""]):
+                message_id = await self.transport.send(
+                    chat_id, piece, attachments=None,
+                    reply_to=reply_to if index == 0 else "")
+                if index == 0:
+                    first_id = str(message_id or "")
+            return SendResult(ok=True, message_id=first_id)
         except Exception as exc:
             return SendResult(ok=False, error=str(exc)[:500], retryable=True)
 
 
-__all__ = ["PersonalWeChatTransport", "WeChatPersonalAdapter"]
+__all__ = [
+    "ILINK_TRANSPORT_ENV",
+    "PersonalWeChatTransport",
+    "WeChatPersonalAdapter",
+    "get_ilink_transport_factory",
+    "resolve_ilink_transport",
+    "set_ilink_transport_factory",
+]

@@ -13,14 +13,14 @@ The manager instance is injected at startup by the integration owner via
 
 from __future__ import annotations
 
-import inspect
 import asyncio
+import inspect
 import ipaddress
 import secrets
+import shutil
 import subprocess
 import sys
 import time
-import shutil
 from contextlib import suppress
 from pathlib import Path
 from typing import Any, Literal
@@ -31,12 +31,20 @@ from pydantic import BaseModel, Field
 from structlog import get_logger
 
 from atlas.channels import ChannelManager, WebhookError
+from atlas.channels.bots import BotError, BotNotFoundError, BotStore
+from atlas.channels.registrations import (
+    RegistrationError,
+    RegistrationNotFoundError,
+    RegistrationService,
+)
 from atlas.origin_guard import TOKEN_HEADER, is_trusted
 
 router = APIRouter(prefix="/api/channels", tags=["channels"])
 log = get_logger()
 
 _manager: ChannelManager | None = None
+_bot_store: BotStore | None = None
+_registration_service: RegistrationService | None = None
 _SECRET_FIELDS = {
     "secret", "password", "bot_token", "app_token", "app_secret", "client_secret",
     "corp_secret", "webhook_secret", "encoding_aes_key", "token",
@@ -44,6 +52,7 @@ _SECRET_FIELDS = {
 _CHANNEL_INSTALL_PACKAGES = {
     "slack": ("slack-sdk>=3.33.0", "slack-bolt>=1.18.0", "aiohttp>=3.9.0", "cryptography>=41.0.0"),
     "feishu": ("lark-oapi>=1.3.0", "cryptography>=41.0.0"),
+    "lark": ("lark-oapi>=1.3.0", "cryptography>=41.0.0"),
     "dingtalk": ("dingtalk-stream>=0.24.0", "aiohttp>=3.9.0", "cryptography>=41.0.0", "defusedxml>=0.7.0"),
 }
 _install_state: dict[str, Any] = {"status": "idle", "channel": None, "message": ""}
@@ -60,12 +69,59 @@ def set_channel_manager(manager: ChannelManager | None) -> None:
     """Wire the gateway instance (called once from the server lifespan)."""
     global _manager
     _manager = manager
+    if manager is not None:
+        # Topic history survives restarts: the same channels.sqlite directory
+        # gets a dedicated topic-history database.
+        from atlas.channels.topic_collaboration import configure_topic_history
+
+        configure_topic_history(Path(manager.db_path).with_name("channel-topic-history.sqlite"))
 
 
 def get_channel_manager() -> ChannelManager:
     if _manager is None:
         raise HTTPException(status_code=503, detail="渠道网关尚未启动")
     return _manager
+
+
+def set_bot_store(store: BotStore | None) -> None:
+    """Wire the bot store (server lifespan or tests)."""
+    global _bot_store
+    _bot_store = store
+
+
+def get_bot_store() -> BotStore:
+    global _bot_store
+    if _bot_store is None:
+        _bot_store = BotStore()
+    return _bot_store
+
+
+def set_registration_service(service: RegistrationService | None) -> None:
+    """Wire the provider registration service (server lifespan or tests)."""
+    global _registration_service
+    _registration_service = service
+
+
+def get_registration_service() -> RegistrationService:
+    global _registration_service
+    if _registration_service is None:
+        _registration_service = RegistrationService(feishu_client=_default_feishu_client())
+    return _registration_service
+
+
+def _default_feishu_client() -> Any:
+    """Real Feishu/Lark registration broker only when explicitly configured."""
+    import os
+
+    endpoint = str(os.environ.get("ATLAS_FEISHU_REGISTRATION_ENDPOINT") or "").strip()
+    if not endpoint:
+        return None
+    try:
+        from atlas.channels.registrations import HttpFeishuRegistrationClient
+
+        return HttpFeishuRegistrationClient(endpoint)
+    except RegistrationError:
+        return None
 
 
 def _require_trusted_origin(request: Request) -> None:
@@ -662,8 +718,700 @@ async def channel_inbound(channel: str, request: Request) -> dict[str, Any]:
         raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
 
 
+# ---------------------------------------------------------------------------
+# Bot management (ZCode BotConfig/BotState parity)
+# ---------------------------------------------------------------------------
+
+
+_BOT_PROVIDER_MODULES: dict[str, tuple[str, str]] = {
+    "telegram": ("atlas.channels.adapters.telegram", "TelegramAdapter"),
+    "feishu": ("atlas.channels.adapters.feishu", "FeishuAdapter"),
+    "lark": ("atlas.channels.adapters.feishu", "LarkAdapter"),
+    "weixin": ("atlas.channels.adapters.weixin_qq", "WeixinAdapter"),
+    "wechat_personal": ("atlas.channels.adapters.wechat_personal", "WeChatPersonalAdapter"),
+    "webhook": ("atlas.channels.adapters.webhook", "WebhookAdapter"),
+    "qqbot": ("atlas.channels.adapters.weixin_qq", "QQBotAdapter"),
+}
+_PROVIDER_ORDER = (
+    "telegram", "feishu", "lark", "weixin", "wechat_personal", "webhook", "qqbot",
+    "slack", "dingtalk", "wecom", "whatsapp", "discord",
+)
+
+
+def _channel_rows_by_name() -> dict[str, dict[str, Any]]:
+    if _manager is None:
+        return {}
+    try:
+        return {str(row.get("name")): row for row in _manager.status().get("channels", [])}
+    except Exception:  # noqa: BLE001 — a degraded gateway must not hide catalogs
+        log.warning("channel status unavailable for provider catalog", exc_info=True)
+        return {}
+
+
+def _provider_capabilities(provider: str) -> dict[str, Any]:
+    """Adapter capabilities even when the optional SDK is not installed."""
+    if _manager is not None:
+        adapter = _manager.adapters.get(provider)
+        if adapter is not None:
+            try:
+                return dict(adapter.capabilities())
+            except (AttributeError, TypeError, ValueError):
+                pass
+        factory = _manager.registry.get(provider)
+        if factory is not None:
+            try:
+                return dict(factory.capabilities())
+            except (AttributeError, TypeError, ValueError):
+                pass
+    target = _BOT_PROVIDER_MODULES.get(provider)
+    if target is not None:
+        import importlib
+
+        try:
+            adapter = getattr(importlib.import_module(target[0]), target[1])
+            return dict(adapter.capabilities())
+        except (ImportError, AttributeError, TypeError, ValueError):
+            return {}
+    return {}
+
+
+def _provider_adapter_health(provider: str) -> dict[str, Any]:
+    if _manager is None:
+        return {}
+    adapter = _manager.adapters.get(provider)
+    health = getattr(adapter, "health", None) if adapter is not None else None
+    if not callable(health):
+        return {}
+    try:
+        return dict(health())
+    except Exception:  # noqa: BLE001 — health is advisory
+        return {}
+
+
+def _provider_rows() -> list[dict[str, Any]]:
+    service = get_registration_service()
+    specs = {str(row["id"]): row for row in service.provider_infos()}
+    bots = get_bot_store().list_bots()
+    bot_counts: dict[str, int] = {}
+    for bot in bots:
+        bot_counts[str(bot.get("provider"))] = bot_counts.get(str(bot.get("provider")), 0) + 1
+    registry = dict(_manager.registry) if _manager is not None else {}
+    status_rows = _channel_rows_by_name()
+    known = set(specs) | set(registry) | set(bot_counts)
+    ordered = [name for name in _PROVIDER_ORDER if name in known]
+    ordered += sorted(known - set(ordered))
+    result = []
+    for provider in ordered:
+        spec = dict(specs.get(provider) or {
+            "id": provider, "label": provider, "registration": "manual",
+            "description": "", "setup": "", "docs": "", "domains": [],
+            "external_blocked": False, "available": provider in registry,
+        })
+        row = status_rows.get(provider) or {}
+        registered = provider in registry
+        spec.update({
+            "registered": registered,
+            "capabilities": _provider_capabilities(provider),
+            "enabled": bool(row.get("enabled")),
+            "running": bool(row.get("running")),
+            "paused": bool(row.get("paused")),
+            "last_error": str(row.get("last_error") or ""),
+            "health": _provider_adapter_health(provider) or row.get("health") or {},
+            "bot_count": bot_counts.get(provider, 0),
+        })
+        result.append(spec)
+    return result
+
+
+@router.get("/bot-providers")
+async def list_bot_providers() -> dict[str, Any]:
+    """Provider catalog for the Bot dialog: registration kind, capabilities, health."""
+    return {"providers": _provider_rows()}
+
+
+@router.get("/bot-providers/{provider}/health")
+async def bot_provider_health(provider: str) -> dict[str, Any]:
+    wanted = provider.strip().lower()
+    rows = {row["id"]: row for row in _provider_rows()}
+    row = rows.get(wanted)
+    if row is None:
+        raise HTTPException(status_code=404, detail=f"未知 bot provider: {provider}")
+    return {"provider": wanted, **row, "bots": [
+        bot for bot in get_bot_store().list_bots()
+        if str(bot.get("provider")) == wanted
+    ]}
+
+
+class ProviderRegistrationPayload(BaseModel):
+    domain: str = Field(default="", max_length=40)
+    bot_id: str = Field(default="", max_length=100)
+    account: str = Field(default="", max_length=120)
+
+
+async def _activate_registered_provider(provider: str) -> dict[str, Any]:
+    """Enable the freshly registered channel and restart it when running."""
+    if _manager is None:
+        return {"enabled": False, "restarted": False, "target": ""}
+    target = provider
+    if provider == "weixin":
+        # An iLink login only helps the personal adapter, and only once a
+        # transport is injected; never enable the official callback adapter
+        # with an iLink token it cannot use.
+        adapter = _manager.adapters.get("wechat_personal")
+        configured = bool(adapter is not None and callable(
+            getattr(adapter, "transport_configured", None)
+        ) and adapter.transport_configured())
+        if not configured:
+            return {"enabled": False, "restarted": False, "target": "wechat_personal"}
+        target = "wechat_personal"
+    if target not in _manager.registry:
+        return {"enabled": False, "restarted": False, "target": target}
+    config = dict(_manager.configs.get(target) or {})
+    _manager.configure(target, {**config, "enabled": True})
+    restarted = False
+    try:
+        restarted = await _manager.restart_channel(target)
+    except Exception:  # noqa: BLE001 — credentials are saved; startup retries later
+        log.warning("registered channel restart failed", channel=target, exc_info=True)
+    return {"enabled": True, "restarted": bool(restarted), "target": target}
+
+
+@router.post("/bot-providers/{provider}/registration",
+             dependencies=[Depends(_require_trusted_origin)])
+async def begin_provider_registration(
+    provider: str, payload: ProviderRegistrationPayload | None = None,
+) -> dict[str, Any]:
+    """Start a provider QR registration/login (fake providers are injected in tests)."""
+    body = payload or ProviderRegistrationPayload()
+    try:
+        # Provider registration clients are synchronous HTTP/device flows;
+        # keep the event loop free for other requests.
+        registration = await asyncio.to_thread(
+            get_registration_service().begin,
+            provider, domain=body.domain, bot_id=body.bot_id, account=body.account,
+        )
+        return {"registration": registration}
+    except RegistrationError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/bot-providers/registration/{session_id}",
+            dependencies=[Depends(_require_trusted_origin)])
+async def poll_provider_registration(session_id: str) -> dict[str, Any]:
+    """Poll one registration session; terminal success saves credentials server-side."""
+    try:
+        registration = await asyncio.to_thread(
+            get_registration_service().poll, session_id,
+        )
+        if registration.get("state") == "success":
+            registration["activation"] = await _activate_registered_provider(
+                str(registration.get("provider") or ""),
+            )
+        return {"registration": registration}
+    except RegistrationNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="注册会话不存在") from exc
+
+
+@router.delete("/bot-providers/registration/{session_id}",
+               dependencies=[Depends(_require_trusted_origin)])
+async def cancel_provider_registration(session_id: str) -> dict[str, Any]:
+    try:
+        registration = await asyncio.to_thread(
+            get_registration_service().cancel, session_id,
+        )
+        return {"registration": registration}
+    except RegistrationNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="注册会话不存在") from exc
+
+
+class BotCreatePayload(BaseModel):
+    id: str = ""
+    name: str = Field(min_length=1, max_length=120)
+    provider: str = Field(min_length=1, max_length=40)
+    account: str = ""
+    enabled: bool = True
+    reply_mode: Literal["final", "stream"] = "final"
+    reply_granularity: Literal[
+        "assistantChanges", "assistantToolcallsChanges", "summaryChanges", "streamingCard",
+    ] = "assistantChanges"
+    allowed_commands: list[str] = Field(default_factory=list)
+    allowed_workspaces: dict[str, Any] = Field(default_factory=dict)
+
+
+class BotPatchPayload(BaseModel):
+    name: str | None = None
+    provider: str | None = None
+    account: str | None = None
+    enabled: bool | None = None
+    reply_mode: Literal["final", "stream"] | None = None
+    reply_granularity: Literal[
+        "assistantChanges", "assistantToolcallsChanges", "summaryChanges", "streamingCard",
+    ] | None = None
+    allowed_commands: list[str] | None = None
+    allowed_workspaces: dict[str, Any] | None = None
+
+
+class BindCodePayload(BaseModel):
+    ttl_seconds: int = Field(default=30, ge=5, le=600)
+
+
+class BotBindPayload(BaseModel):
+    code: str = Field(min_length=1, max_length=16)
+    provider_user_id: str = Field(min_length=1, max_length=200)
+    chat_id: str = ""
+
+
+class BotCommandPayload(BaseModel):
+    text: str = Field(min_length=1, max_length=4000)
+    provider_user_id: str = ""
+    chat_id: str = ""
+
+
+class BotTaskPayload(BaseModel):
+    task_id: str = Field(min_length=1, max_length=200)
+    provider_user_id: str = ""
+    workspace: str = ""
+
+
+class BotGroupPayload(BaseModel):
+    chat_id: str = Field(min_length=1, max_length=200)
+    thread_id: str = ""
+    task_id: str = ""
+    workspace: str = ""
+    authorization_id: str = ""
+
+
+class BotPendingPayload(BaseModel):
+    kind: Literal["permission", "elicitation"] = "permission"
+    request_id: str = ""
+    payload: dict[str, Any] = Field(default_factory=dict)
+    ttl_seconds: float = Field(default=300.0, ge=5, le=86400)
+
+
+class BotPendingResolvePayload(BaseModel):
+    decision: Literal["approved", "denied"] = "approved"
+    resolved_by: str = ""
+    response: dict[str, Any] = Field(default_factory=dict)
+
+
+class BotInboundPayload(BaseModel):
+    text: str = ""
+    provider_user_id: str = ""
+    chat_id: str = ""
+    thread_id: str = ""
+    is_group: bool = False
+
+
+@router.get("/bot-inbound/resolve")
+async def resolve_bot_inbound(provider: str, account: str = "", chat_id: str = "") -> dict[str, Any]:
+    """Resolve provider/account traffic to one enabled bot (or report ambiguity)."""
+    return get_bot_store().resolve_inbound(provider, account=account, chat_id=chat_id)
+
+
+@router.get("/bots")
+async def list_bots() -> dict[str, Any]:
+    store = get_bot_store()
+    bots = store.list_bots()
+    return {"bots": [{**bot, "state": store.state(str(bot["id"]))} for bot in bots]}
+
+
+@router.post("/bots", status_code=201, dependencies=[Depends(_require_trusted_origin)])
+async def create_bot(payload: BotCreatePayload) -> dict[str, Any]:
+    try:
+        return {"bot": get_bot_store().create_bot(payload.model_dump())}
+    except BotError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/bots/{bot_id}")
+async def get_bot(bot_id: str) -> dict[str, Any]:
+    store = get_bot_store()
+    bot = store.get_bot(bot_id)
+    if bot is None:
+        raise HTTPException(status_code=404, detail=f"bot 不存在: {bot_id}")
+    return {"bot": bot, "state": store.state(bot_id)}
+
+
+@router.patch("/bots/{bot_id}", dependencies=[Depends(_require_trusted_origin)])
+async def patch_bot(bot_id: str, payload: BotPatchPayload) -> dict[str, Any]:
+    try:
+        return {"bot": get_bot_store().update_bot(bot_id, payload.model_dump(exclude_none=True))}
+    except BotNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=f"bot 不存在: {bot_id}") from exc
+    except BotError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.delete("/bots/{bot_id}", dependencies=[Depends(_require_trusted_origin)])
+async def delete_bot(bot_id: str) -> dict[str, Any]:
+    return {"deleted": get_bot_store().delete_bot(bot_id), "id": bot_id}
+
+
+@router.post("/bots/{bot_id}/bind-code", dependencies=[Depends(_require_trusted_origin)])
+async def create_bot_bind_code(bot_id: str, payload: BindCodePayload | None = None) -> dict[str, Any]:
+    try:
+        return get_bot_store().issue_bind_code(bot_id, payload.ttl_seconds if payload else 30)
+    except BotNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=f"bot 不存在: {bot_id}") from exc
+    except BotError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/bots/{bot_id}/bind", dependencies=[Depends(_require_trusted_origin)])
+async def bind_bot(bot_id: str, payload: BotBindPayload) -> dict[str, Any]:
+    try:
+        return {"state": get_bot_store().bind(
+            bot_id, payload.code, provider_user_id=payload.provider_user_id,
+            chat_id=payload.chat_id,
+        )}
+    except BotNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=f"bot 不存在: {bot_id}") from exc
+    except BotError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.get("/bots/{bot_id}/state")
+async def get_bot_state(bot_id: str) -> dict[str, Any]:
+    try:
+        return {"state": get_bot_store().state(bot_id)}
+    except BotNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=f"bot 不存在: {bot_id}") from exc
+
+
+@router.post("/bots/{bot_id}/commands", dependencies=[Depends(_require_trusted_origin)])
+async def run_bot_command(bot_id: str, payload: BotCommandPayload) -> dict[str, Any]:
+    try:
+        return get_bot_store().handle_command(
+            bot_id, payload.text,
+            provider_user_id=payload.provider_user_id, chat_id=payload.chat_id,
+        )
+    except BotNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=f"bot 不存在: {bot_id}") from exc
+    except BotError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/bots/{bot_id}/task", dependencies=[Depends(_require_trusted_origin)])
+async def set_bot_task(bot_id: str, payload: BotTaskPayload) -> dict[str, Any]:
+    try:
+        return {"state": get_bot_store().set_active_task(
+            bot_id, payload.task_id,
+            provider_user_id=payload.provider_user_id, workspace=payload.workspace,
+        )}
+    except BotNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=f"bot 不存在: {bot_id}") from exc
+    except BotError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/bots/{bot_id}/groups")
+async def list_bot_groups(bot_id: str, active_only: bool = True) -> dict[str, Any]:
+    try:
+        rows = get_bot_store().group_sessions(bot_id, active_only=active_only)
+    except BotNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=f"bot 不存在: {bot_id}") from exc
+    return {"groups": rows, "count": len(rows)}
+
+
+@router.post("/bots/{bot_id}/groups", status_code=201, dependencies=[Depends(_require_trusted_origin)])
+async def bind_bot_group(bot_id: str, payload: BotGroupPayload) -> dict[str, Any]:
+    try:
+        return {"group": get_bot_store().bind_group(bot_id, **payload.model_dump())}
+    except BotNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=f"bot 不存在: {bot_id}") from exc
+    except BotError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.delete("/bots/{bot_id}/groups", dependencies=[Depends(_require_trusted_origin)])
+async def unbind_bot_group(bot_id: str, chat_id: str, thread_id: str = "") -> dict[str, Any]:
+    try:
+        deleted = get_bot_store().unbind_group(bot_id, chat_id, thread_id=thread_id)
+    except BotNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=f"bot 不存在: {bot_id}") from exc
+    return {"deleted": deleted, "chat_id": chat_id, "thread_id": thread_id}
+
+
+@router.get("/bots/{bot_id}/pending")
+async def list_bot_pending(bot_id: str, include_resolved: bool = False) -> dict[str, Any]:
+    store = get_bot_store()
+    if store.get_bot(bot_id) is None:
+        raise HTTPException(status_code=404, detail=f"bot 不存在: {bot_id}")
+    store.expire_pending(bot_id)
+    rows = store.list_pending(bot_id, include_resolved=include_resolved)
+    return {"requests": rows, "count": len(rows)}
+
+
+@router.post("/bots/{bot_id}/pending", status_code=201, dependencies=[Depends(_require_trusted_origin)])
+async def create_bot_pending(bot_id: str, payload: BotPendingPayload) -> dict[str, Any]:
+    try:
+        return {"request": get_bot_store().create_pending(
+            bot_id, kind=payload.kind, request_id=payload.request_id,
+            payload=payload.payload, ttl_seconds=payload.ttl_seconds,
+        )}
+    except BotNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=f"bot 不存在: {bot_id}") from exc
+    except BotError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/bots/{bot_id}/pending/{request_id}/resolve",
+             dependencies=[Depends(_require_trusted_origin)])
+async def resolve_bot_pending(
+    bot_id: str, request_id: str, payload: BotPendingResolvePayload,
+) -> dict[str, Any]:
+    try:
+        return {"request": get_bot_store().resolve_pending(
+            bot_id, request_id, decision=payload.decision,
+            resolved_by=payload.resolved_by, response=payload.response,
+        )}
+    except BotNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="pending 请求不存在") from exc
+    except BotError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post("/bots/{bot_id}/inbound", dependencies=[Depends(_require_trusted_origin)])
+async def route_bot_inbound(bot_id: str, payload: BotInboundPayload) -> dict[str, Any]:
+    """Handle one bot-scoped inbound message (commands + task/workspace mapping)."""
+    try:
+        return get_bot_store().route_inbound(
+            bot_id, payload.text, provider_user_id=payload.provider_user_id,
+            chat_id=payload.chat_id, thread_id=payload.thread_id, is_group=payload.is_group,
+        )
+    except BotNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=f"bot 不存在: {bot_id}") from exc
+
+
+# ---------------------------------------------------------------------------
+# Bot group-result delivery ledger + durable topic history
+# ---------------------------------------------------------------------------
+
+_group_ledger: Any = None
+_topic_history_store: Any = None
+
+
+def _channels_data_dir() -> Path:
+    if _manager is not None:
+        return Path(_manager.db_path).parent
+    from atlas.config import get_config
+
+    return get_config().db_path.parent
+
+
+def set_group_result_ledger(ledger: Any) -> None:
+    global _group_ledger
+    _group_ledger = ledger
+
+
+def get_group_result_ledger() -> Any:
+    global _group_ledger
+    if _group_ledger is None:
+        from atlas.channels.group_delivery import GroupResultLedger
+
+        _group_ledger = GroupResultLedger(_channels_data_dir() / "group-results.sqlite")
+    return _group_ledger
+
+
+def set_topic_history_store(store: Any) -> None:
+    global _topic_history_store
+    _topic_history_store = store
+
+
+def get_topic_history_store() -> Any:
+    global _topic_history_store
+    if _topic_history_store is None:
+        from atlas.channels.topic_history import TopicHistoryStore
+
+        _topic_history_store = TopicHistoryStore(
+            Path(_channels_data_dir()) / "channel-topic-history.sqlite"
+        )
+    return _topic_history_store
+
+
+class GroupResultRecordPayload(BaseModel):
+    bot_id: str = Field(min_length=1, max_length=100)
+    chat_id: str = Field(min_length=1, max_length=200)
+    task_id: str = ""
+    authorization_id: str = ""
+    thread_id: str = ""
+    root_message_id: str = ""
+    summary: str = ""
+    status: Literal["unknown", "sent", "failed", "invalidated"] = "unknown"
+
+
+class GroupResultReconcilePayload(BaseModel):
+    authorization_valid: bool | None = None
+    delivery_status: str = ""
+    error: str = ""
+
+
+class TopicPreparePayload(BaseModel):
+    topic_key: str = Field(min_length=1, max_length=500)
+    consumer_id: str = "default"
+    limit: int = Field(default=200, ge=1, le=200)
+
+
+class TopicAckPayload(BaseModel):
+    topic_key: str = Field(min_length=1, max_length=500)
+    request_id: str = Field(min_length=1, max_length=100)
+    consumer_id: str = "default"
+    consumed: bool = True
+
+
+class TopicResourcePayload(BaseModel):
+    topic_key: str = Field(min_length=1, max_length=500)
+    resource_id: str = Field(min_length=1, max_length=200)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class TopicResourceReadPayload(BaseModel):
+    topic_key: str = Field(min_length=1, max_length=500)
+    request_id: str = Field(min_length=1, max_length=100)
+    task_id: str = Field(min_length=1, max_length=200)
+
+
+@router.get("/group-results")
+async def list_group_results(
+    bot_id: str = "", chat_id: str = "", task_id: str = "", status: str = "",
+    limit: int = 100,
+) -> dict[str, Any]:
+    rows = get_group_result_ledger().list(
+        bot_id=bot_id, chat_id=chat_id, task_id=task_id, status=status, limit=limit,
+    )
+    return {"results": rows, "count": len(rows)}
+
+
+@router.post("/group-results", status_code=201, dependencies=[Depends(_require_trusted_origin)])
+async def record_group_result(payload: GroupResultRecordPayload) -> dict[str, Any]:
+    try:
+        return {"result": get_group_result_ledger().record(**payload.model_dump())}
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/group-results/{result_id}/reconcile", dependencies=[Depends(_require_trusted_origin)])
+async def reconcile_group_result(result_id: str, payload: GroupResultReconcilePayload) -> dict[str, Any]:
+    ledger = get_group_result_ledger()
+    try:
+        return {"result": ledger.reconcile(
+            result_id, authorization_valid=payload.authorization_valid,
+            delivery_status=payload.delivery_status, error=payload.error,
+        )}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="群结果投递记录不存在") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.post("/group-results/{result_id}/resend", dependencies=[Depends(_require_trusted_origin)])
+async def resend_group_result(result_id: str) -> dict[str, Any]:
+    ledger = get_group_result_ledger()
+    try:
+        row = ledger.resend(result_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="群结果投递记录不存在") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    manager = _manager
+    delivery: dict[str, Any] | None = None
+    if manager is not None and row.get("delivery_key"):
+        record = manager.delivery.get(str(row["delivery_key"]))
+        if record is not None:
+            delivery = {"idempotency_key": record.idempotency_key, "status": record.status}
+    return {"result": row, "delivery": delivery}
+
+
+@router.post("/group-results/{result_id}/invalidate", dependencies=[Depends(_require_trusted_origin)])
+async def invalidate_group_result(result_id: str, payload: GroupResultReconcilePayload | None = None) -> dict[str, Any]:
+    try:
+        return {"result": get_group_result_ledger().invalidate(
+            result_id, (payload.error if payload else "") or "invalidated by operator",
+        )}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="群结果投递记录不存在") from exc
+
+
+@router.post("/topic-history/prepare", dependencies=[Depends(_require_trusted_origin)])
+async def prepare_topic_history(payload: TopicPreparePayload) -> dict[str, Any]:
+    return get_topic_history_store().prepare_history(
+        payload.topic_key, consumer_id=payload.consumer_id, limit=payload.limit,
+    )
+
+
+@router.post("/topic-history/ack", dependencies=[Depends(_require_trusted_origin)])
+async def ack_topic_history(payload: TopicAckPayload) -> dict[str, Any]:
+    try:
+        cursor = get_topic_history_store().ack_history(
+            payload.topic_key, payload.request_id, consumed=payload.consumed,
+            consumer_id=payload.consumer_id,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="话题历史请求不存在或已确认") from exc
+    return {"ok": True, "cursor": cursor}
+
+
+@router.get("/topic-history")
+async def read_topic_history(
+    topic_key: str, consumer_id: str = "default", limit: int = 200,
+) -> dict[str, Any]:
+    store = get_topic_history_store()
+    messages = store.messages(topic_key, after=store.checkpoint(topic_key, consumer_id), limit=limit)
+    return {"topic_key": topic_key, "consumer_id": consumer_id,
+            "cursor": store.checkpoint(topic_key, consumer_id), "messages": messages,
+            "count": len(messages)}
+
+
+@router.get("/topic-history/resources")
+async def list_topic_resources(topic_key: str) -> dict[str, Any]:
+    resources = get_topic_history_store().list_resources(topic_key)
+    return {"topic_key": topic_key, "resources": resources, "count": len(resources)}
+
+
+@router.post("/topic-history/resources", status_code=201,
+             dependencies=[Depends(_require_trusted_origin)])
+async def index_topic_resource(payload: TopicResourcePayload) -> dict[str, Any]:
+    """Index one channel-authorized resource (the ingress layer already verified it)."""
+    try:
+        get_topic_history_store().index_resource(
+            payload.topic_key, payload.resource_id, payload.metadata,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    return {
+        "topic_key": payload.topic_key, "resource_id": payload.resource_id,
+        "resource": get_topic_history_store().resource(payload.topic_key, payload.resource_id),
+    }
+
+
+@router.post("/topic-history/resources/{resource_id}/read",
+             dependencies=[Depends(_require_trusted_origin)])
+async def read_topic_resource(resource_id: str, payload: TopicResourceReadPayload) -> dict[str, Any]:
+    """ReadTopicResource equivalent: bound to request/task, topic-authorized."""
+    try:
+        return get_topic_history_store().read_resource(
+            payload.topic_key, resource_id,
+            request_id=payload.request_id, task_id=payload.task_id,
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="资源未授权或不存在") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/topic-history/revision")
+async def topic_history_revision(topic_key: str, consumer_id: str = "default") -> dict[str, Any]:
+    """Group-background history revision used to detect stale topic context."""
+    return get_topic_history_store().revision(topic_key, consumer_id=consumer_id)
+
+
 def _without_channels(status: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in status.items() if k != "channels"}
 
 
-__all__ = ["router", "set_channel_manager", "get_channel_manager"]
+__all__ = [
+    "router", "set_channel_manager", "get_channel_manager", "set_bot_store", "get_bot_store",
+    "set_registration_service", "get_registration_service",
+    "set_group_result_ledger", "get_group_result_ledger", "set_topic_history_store",
+    "get_topic_history_store",
+]

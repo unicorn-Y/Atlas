@@ -1,6 +1,6 @@
 import { localizeTable, t } from '../../services/i18n';
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
-import { ArrowLeft, ArrowRight, BoxSelect, Code2, Crosshair, FileText, Plus, ScrollText, ExternalLink, Globe, Monitor, RotateCw, Smartphone, Tablet, X, Paintbrush } from 'lucide-react';
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { ArrowLeft, ArrowRight, BoxSelect, Circle, Code2, Crosshair, Download, FileText, Plus, ScrollText, ExternalLink, Globe, History, Monitor, RotateCw, Smartphone, Tablet, X, Paintbrush } from 'lucide-react';
 import type { AgentEvent } from '../../../types/runtime';
 import { backend } from '../../store/useAtlasStore';
 import BrowserRecorderPanel, { type BrowserStepView } from '../../components/x2/BrowserRecorderPanel';
@@ -9,6 +9,8 @@ import { applyDesignPatch, classifyDesignToken, createDesignPatch, serializeDesi
 import { createInspectRequestBody, ELEMENT_INSPECTOR_CLEANUP, ELEMENT_INSPECTOR_SCRIPT, normalizeInspectedElement, toDesignInspection, type DesignSuggestion, type ElementInspection, type SourceCandidate } from '../../components/browser-design/elementInspector';
 import { createSignalsRequestBody, createSignalSessionId, normalizeSignalBatch, PAGE_SIGNALS_DRAIN, PAGE_SIGNALS_SCRIPT, PAGE_SIGNALS_STOP, toPageSignalSummary, type PageSignalEvent, type PageSignalSummary } from '../../components/browser-design/pageSignals';
 import { buildDesignEdits, createApplyRequestBody, createConfirmRequestBody, createDesignEdit, createRollbackRequestBody, toDesignApplyPlan, toDesignRollbackResult, toDesignTransaction, type DesignApplyPlan, type DesignEdit } from '../../components/browser-design/sourceEdit';
+import { fetchDesignTemplates, templateRequest, type DesignTemplate } from '../../components/browser-design/designTemplates';
+import { fetchDesignRuntime } from '../../components/browser-design/designPageRuntime';
 import { api } from '../../services/api';
 import { cn } from '../../ui/cn';
 import { ESCAPE_PRIORITY, registerEscapeHandler } from '../../ui/escapeLayers';
@@ -16,12 +18,28 @@ import { isImeComposing, isSubmitEnter } from '../../ui/inputModality';
 import { Empty } from './Empty';
 import { BROWSER_FAILURE_GUIDE, classifyBrowserFailure, type BrowserFailureKind } from './browserErrors';
 import { BROWSER_HOST_MAX_TABS, type BrowserHostApi, type BrowserHostBounds, type BrowserHostEvent, type BrowserHostState, type BrowserHostTab } from '../../../shared/ipc';
+import { browserWorkspaceKey, loadWorkspaceTabs, saveWorkspaceTabs, type BrowserWorkspaceSnapshot } from './browser/workspaceTabs';
+import { browserRecentVisitsStore } from './browser/browserRecentVisits';
+import { clampViewportSize, createViewportHistory, fitViewportScale as fitViewportScaleFor, resizeViewportByEdge, type BrowserViewportEdge, type BrowserViewportSize } from './browser/browserResponsiveViewport';
+import { cropElementDataUrl } from './browser/browserElementScreenshot';
+import { BROWSER_LIVE_RELOAD_SCROLL_MARKER, LiveReloadScheduler, discoverLocalFileResources, injectLiveReloadScrollBridge } from './browser/browserFileLiveReload';
+import type { BrowserSitePermissionPrompt } from '../../../shared/ipc';
 
 declare global {
   interface Window {
     atlasBrowserDesktop?: {
       getSitePermissions(origin: string): Promise<{ origin: string | null; permissions: Record<string, boolean> }>;
       setSitePermission(origin: string, permission: string, enabled: boolean): Promise<{ ok: boolean; permissions?: Record<string, boolean> }>;
+      onSitePermissionRequest?(callback: (prompt: BrowserSitePermissionPrompt) => void): () => void;
+      respondSitePermission?(reply: { requestId: number; choice: 'allow-once' | 'allow-site' | 'deny'; deviceId?: string }): Promise<{ ok: boolean }>;
+      readLocalFile?(path: string): Promise<{ ok: boolean; dataBase64?: string; bytes?: number; message?: string }>;
+      watchLocalFile?(path: string, callback: (change: { path: string; eventType: string }) => void): () => void;
+      getBrowserDataProfiles?(): Promise<{ ok: boolean; profiles: Array<{ browser: string; profile: string; path: string }> }>;
+      importBrowserData?(selection: { browser: string; profile: string }): Promise<{ ok: boolean; copied?: string[]; warnings?: string[]; errors?: string[] }>;
+      clearBrowserData?(options?: Record<string, boolean>): Promise<{ ok: boolean; cleared?: string[]; errors?: string[] }>;
+      startBrowserRecording?(tabId: string, options?: Record<string, unknown>): Promise<{ ok: boolean; recordingId?: string; error?: string }>;
+      stopBrowserRecording?(): Promise<{ ok: boolean; dataUrl?: string; bytes?: number; error?: string }>;
+      browserRecordingStatus?(): Promise<{ recordingId: string; state: string; bytes: number }>;
     };
   }
 }
@@ -71,7 +89,62 @@ const DEVICES = localizeTable({
   tablet: { label: t("平板"), width: 820, height: 1180, icon: Tablet },
   desktop: { label: t("桌面"), width: 1440, height: 900, icon: Monitor },
 } as const);
-type Device = keyof typeof DEVICES;
+type Device = keyof typeof DEVICES | 'custom';
+
+const SITE_PERMISSION_LABELS: Record<string, string> = {
+  notifications: '通知',
+  geolocation: '位置',
+  'clipboard-read': '读取剪贴板',
+  'clipboard-write': '写入剪贴板',
+  media: '摄像头 / 麦克风',
+  'display-capture': '共享屏幕',
+  hid: 'HID 设备',
+  usb: 'USB 设备',
+  serial: '串口设备',
+  bluetooth: '蓝牙设备',
+  midi: 'MIDI 设备',
+  'midi-sysex': 'MIDI 系统信息',
+  'idle-detection': '空闲状态',
+  'speaker-selection': '扬声器选择',
+  'window-management': '窗口管理',
+  'keyboard-lock': '键盘锁定',
+  'storage-access': '跨站存储',
+  'file-system': '文件系统',
+  fullscreen: '全屏',
+  'pointer-lock': '鼠标锁定',
+};
+
+function SitePermissionPromptBubble({ prompt, onRespond }: {
+  prompt: BrowserSitePermissionPrompt;
+  onRespond: (choice: 'allow-once' | 'allow-site' | 'deny', deviceId?: string) => void;
+}) {
+  const devices = prompt.sources ?? prompt.devices;
+  const [deviceId, setDeviceId] = useState(devices[0]?.id ?? '');
+  useEffect(() => {
+    if (!devices.some((device) => device.id === deviceId)) setDeviceId(devices[0]?.id ?? '');
+  }, [devices, deviceId]);
+  const label = SITE_PERMISSION_LABELS[prompt.permission] ?? prompt.permission;
+  return (
+    <section role="dialog" aria-label={t(`${prompt.origin} 请求${label}权限`)}
+      className="mx-2 mb-1 flex flex-wrap items-center gap-2 rounded-xl border border-line bg-panel px-3 py-2 text-[12px] text-fg shadow-lg">
+      <span className="min-w-0 flex-1 basis-64">
+        <b className="font-mono text-[11.5px] text-fg">{prompt.origin}</b>
+        <span className="ml-2 text-fg-2">{t(`请求${label}权限`)}</span>
+      </span>
+      {devices.length > 0 && <select aria-label={t('选择设备')} value={deviceId}
+        onChange={(event) => setDeviceId(event.target.value)}
+        className="h-7 max-w-52 rounded-lg border border-line bg-sunken px-1 text-[11.5px] text-fg outline-none focus-visible:ring-2 focus-visible:ring-brand">
+        {devices.map((device) => <option key={device.id} value={device.id}>{device.name || device.id}</option>)}
+      </select>}
+      <button type="button" onClick={() => onRespond('allow-once', deviceId || undefined)}
+        className="rounded-lg bg-brand-soft px-2.5 py-1 text-[11.5px] text-fg hover:brightness-105">{t("允许一次")}</button>
+      <button type="button" onClick={() => onRespond('allow-site', deviceId || undefined)}
+        className="rounded-lg px-2.5 py-1 text-[11.5px] text-brand hover:bg-hover">{t("本站允许")}</button>
+      <button type="button" onClick={() => onRespond('deny')}
+        className="rounded-lg px-2.5 py-1 text-[11.5px] text-danger hover:bg-hover">{t("拒绝")}</button>
+    </section>
+  );
+}
 
 /** What the user picked on a page, ready to hand to the Agent. */
 export interface PickedElement {
@@ -193,6 +266,8 @@ interface BrowserTab {
   zoom: number;
   /** Used for LRU guest residency; a suspended guest is re-created at its current URL on demand. */
   lastActivatedAt: number;
+  /** Per-tab responsive viewport preference, persisted with the workspace snapshot. */
+  viewport?: { id: string; width?: number; height?: number };
 }
 
 function tabTitle(url: string): string {
@@ -206,6 +281,28 @@ function sameWorkspace(left: string, right: string): boolean {
     return /^[a-z]:\//i.test(normalized) ? normalized.toLowerCase() : normalized;
   };
   return normalizeWorkspace(left) === normalizeWorkspace(right);
+}
+
+/** Turn a saved workspace snapshot into fresh tab ids; fall back to the URL prop. */
+function restoredBrowserTabs(
+  snapshot: BrowserWorkspaceSnapshot | null,
+  fallbackUrl: string,
+): { tabs: BrowserTab[]; activeId: number } {
+  if (snapshot && snapshot.tabs.length) {
+    const now = Date.now();
+    const tabs: BrowserTab[] = snapshot.tabs.map((tab, index) => ({
+      ...tab,
+      id: index,
+      lastActivatedAt: tab.lastActivatedAt || now - index,
+    }));
+    const activeIndex = Math.max(0, Math.min(tabs.length - 1, snapshot.activeIndex));
+    return { tabs, activeId: tabs[activeIndex].id };
+  }
+  const initialUrl = isWebviewUrl(fallbackUrl) && (!desktopBrowserHost() || /^https?:/i.test(fallbackUrl)) ? fallbackUrl : '';
+  return {
+    tabs: [{ id: 0, initialUrl, url: initialUrl, address: initialUrl, title: tabTitle(initialUrl), zoom: 1, lastActivatedAt: Date.now() }],
+    activeId: 0,
+  };
 }
 
 type UserTabCommand = { command_id: string; tab_id: string; action: string; payload: Record<string, unknown> };
@@ -379,26 +476,7 @@ interface Rect { x: number; y: number; width: number; height: number }
  * pixels, so scale by how wide the capture is compared with the page's viewport; a little margin keeps context.
  */
 async function cropElement(capture: string, rect: Rect, viewport: number): Promise<string> {
-  const image = new Image();
-  image.src = capture;
-  await image.decode();
-  const scale = image.naturalWidth / Math.max(1, viewport);
-  const margin = 8;
-  const x = Math.max(0, (rect.x - margin) * scale);
-  const y = Math.max(0, (rect.y - margin) * scale);
-  const width = Math.min(image.naturalWidth - x, (rect.width + margin * 2) * scale);
-  const height = Math.min(image.naturalHeight - y, (rect.height + margin * 2) * scale);
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.max(1, Math.round(width));
-  canvas.height = Math.max(1, Math.round(height));
-  const context = canvas.getContext('2d');
-  context?.drawImage(image, x, y, width, height, 0, 0, canvas.width, canvas.height);
-  if (context) {
-    context.strokeStyle = '#d59a32';
-    context.lineWidth = Math.max(3, Math.round(scale * 3));
-    context.strokeRect(context.lineWidth / 2, context.lineWidth / 2, canvas.width - context.lineWidth, canvas.height - context.lineWidth);
-  }
-  return canvas.toDataURL('image/png');
+  return cropElementDataUrl(capture, rect, viewport, { margin: 8 });
 }
 
 // Runs inside the page: drag a rectangle, resolve with it and the visible text it covers; Escape cancels.
@@ -487,13 +565,12 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
   runId?: string;
   events?: AgentEvent[];
 }) {
-  const [tabs, setTabs] = useState<BrowserTab[]>(() => {
-    // Never seed a page with file:/javascript:/data: even if a stale or hostile
-    // caller supplied one; the host also refuses about:blank, so keep it blank there.
-    const initialUrl = isWebviewUrl(url) && (!desktopBrowserHost() || /^https?:/i.test(url)) ? url : '';
-    return [{ id: 0, initialUrl, url: initialUrl, address: initialUrl, title: tabTitle(initialUrl), zoom: 1, lastActivatedAt: Date.now() }];
-  });
-  const [activeTabId, setActiveTabId] = useState(0);
+  const initialTabsRef = useRef<{ tabs: BrowserTab[]; activeId: number } | null>(null);
+  if (initialTabsRef.current === null) {
+    initialTabsRef.current = restoredBrowserTabs(loadWorkspaceTabs(workspace), url);
+  }
+  const [tabs, setTabs] = useState<BrowserTab[]>(initialTabsRef.current.tabs);
+  const [activeTabId, setActiveTabId] = useState(initialTabsRef.current.activeId);
   const activeTab = tabs.find((tab) => tab.id === activeTabId) ?? tabs[0];
   const activeOrigin = (() => { try { return activeTab?.url ? new URL(activeTab.url).origin : ''; } catch { return ''; } })();
   // Main-process host when the preload exposes it (main window only). Everything
@@ -510,6 +587,8 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
   const hostAdoptedRef = useRef(false);
   const stageBoundsRef = useRef<BrowserHostBounds>({ x: 0, y: 0, width: 0, height: 0 });
   const hostSyncRef = useRef<(state: BrowserHostState, event?: BrowserHostEvent) => void>(() => undefined);
+  /** Production agent-open path: command poller calls this for `open` commands. */
+  const openAgentTabRef = useRef<(url: string) => Promise<Record<string, unknown>>>(async () => ({ success: false, error: 'Browser panel is not ready' }));
   const liveWebviewTabIds = new Set(tabs
     .filter((tab) => tab.initialUrl)
     .sort((left, right) => right.lastActivatedAt - left.lastActivatedAt)
@@ -523,6 +602,7 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
   const [nav, setNav] = useState({ back: false, forward: false });
   const [sitePermissions, setSitePermissions] = useState<{ origin: string; permissions: Record<string, string> } | null>(null);
   const [siteGrants, setSiteGrants] = useState<Record<string, boolean>>({});
+  const [permissionPrompts, setPermissionPrompts] = useState<BrowserSitePermissionPrompt[]>([]);
   const [claimedTabs, setClaimedTabs] = useState<Record<number, boolean>>({});
   const panelIdRef = useRef<string>(`browser-panel-${Math.random().toString(36).slice(2)}`);
   const commandPollBusyRef = useRef(false);
@@ -535,6 +615,7 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
   const [designTokens, setDesignTokens] = useState<DesignToken[]>([]);
   const [designPatches, setDesignPatches] = useState<DesignTokenPatch[]>([]);
   const [designInspection, setDesignInspection] = useState<ElementInspection | null>(null);
+  const [designTemplates, setDesignTemplates] = useState<DesignTemplate[]>([]);
   const [inspectLoading, setInspectLoading] = useState(false);
   const [inspectError, setInspectError] = useState('');
   const [applyPlan, setApplyPlan] = useState<DesignApplyPlan | null>(null);
@@ -556,11 +637,15 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
   const [annotation, setAnnotation] = useState('');
   const [localFile, setLocalFile] = useState<File | null>(null);
   const [localFileUrl, setLocalFileUrl] = useState('');
+  const [localHtmlDoc, setLocalHtmlDoc] = useState('');
   const [findOpen, setFindOpen] = useState(false);
   const [findText, setFindText] = useState('');
   const [findCount, setFindCount] = useState({ activeMatchOrdinal: 0, matches: 0 });
   const findInputRef = useRef<HTMLInputElement | null>(null);
   const localFileInput = useRef<HTMLInputElement | null>(null);
+  const localHtmlFrameRef = useRef<HTMLIFrameElement | null>(null);
+  const localScrollYRef = useRef(0);
+  const restoreLocalScrollRef = useRef(false);
   const addressInputRef = useRef<HTMLInputElement | null>(null);
   const tabsRef = useRef(tabs);
   const activeTabIdRef = useRef(activeTabId);
@@ -569,7 +654,7 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
   const lastReportedUrlRef = useRef(url);
   const lastPanelSyncRef = useRef({ runId: '', sequence: -1 });
   const lastBrowserArtifactRef = useRef({ runId: '', sequence: -1 });
-  const nextTabIdRef = useRef(1);
+  const nextTabIdRef = useRef(Math.max(1, ...tabs.map((tab) => tab.id + 1)));
   const viewRefs = useRef(new Map<number, BrowserViewSurface>());
   const readyWebviewsRef = useRef(new Set<number>());
   const boundViewRefs = useRef(new Map<number, { view: WebviewElement; listeners: Array<[string, EventListener]> }>());
@@ -804,6 +889,64 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
     setHostRevision((value) => value + 1);
   };
   hostSyncRef.current = syncHostState;
+  /** Swap in another workspace's tab set and rebuild its host/webview surfaces. */
+  const applyWorkspaceSnapshot = (snapshot: BrowserWorkspaceSnapshot | null) => {
+    const bridge = hostModeRef.current ? hostBridgeRef.current : null;
+    if (bridge) {
+      for (const hostId of hostTabIdRef.current.values()) {
+        void bridge.close(hostId).catch(() => undefined);
+      }
+    }
+    hostTabIdRef.current.clear();
+    hostLocalIdRef.current.clear();
+    hostTabsRef.current.clear();
+    hostViewProxiesRef.current.clear();
+    viewRefs.current.clear();
+    readyWebviewsRef.current.clear();
+    userTabElementRefs.current.clear();
+    hostAdoptedRef.current = false;
+    const restored = restoredBrowserTabs(snapshot, url);
+    nextTabIdRef.current = Math.max(1, ...restored.tabs.map((tab) => tab.id + 1));
+    tabsRef.current = restored.tabs;
+    activeTabIdRef.current = restored.activeId;
+    setTabs(restored.tabs);
+    setActiveTabId(restored.activeId);
+    setLoadingTabs(new Set());
+    setLoadErrors({});
+    setPendingPick(null);
+    setAnnotation('');
+    setLocalFile(null);
+    setNav({ back: false, forward: false });
+    if (bridge) {
+      for (const tab of restored.tabs) {
+        if (!tab.initialUrl) continue;
+        void bridge.create({
+          id: String(tab.id), url: tab.initialUrl, source: 'user', activate: tab.id === restored.activeId,
+        }).then((created) => { if (!created.ok) onToastRef.current(created.message); }).catch(() => undefined);
+      }
+    }
+    const active = restored.tabs.find((tab) => tab.id === restored.activeId);
+    lastReportedUrlRef.current = active?.url || '';
+    reportUrlRef.current(active?.url || '');
+  };
+  const loadedWorkspaceKeyRef = useRef(browserWorkspaceKey(workspace));
+  // Persist the active tab strip under its workspace. Skipped while a workspace
+  // switch is in flight so the previous project's tabs never overwrite the next.
+  useEffect(() => {
+    const key = browserWorkspaceKey(workspace);
+    if (key !== loadedWorkspaceKeyRef.current) return;
+    saveWorkspaceTabs(workspace, tabs, activeTabId);
+  }, [workspace, tabs, activeTabId]);
+  useEffect(() => {
+    const key = browserWorkspaceKey(workspace);
+    const previous = loadedWorkspaceKeyRef.current;
+    if (key === previous) return;
+    saveWorkspaceTabs(previous, tabsRef.current, activeTabIdRef.current);
+    loadedWorkspaceKeyRef.current = key;
+    applyWorkspaceSnapshot(loadWorkspaceTabs(key));
+    // applyWorkspaceSnapshot intentionally reads the latest refs; only workspace changes swap tabs.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workspace]);
   useEffect(() => {
     const bridge = hostBridgeRef.current;
     if (!bridge) return;
@@ -815,7 +958,17 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
     void bridge.list().then((result) => {
       if (disposed) return;
       if (!result.ok) { setHostMode(false); return; }
-      hostSyncRef.current(result);
+      // The workspace store is the source of truth for tab ownership. A host
+      // restored from the previous app session may belong to another project:
+      // drop it and let the workspace snapshot recreate its own tabs.
+      if (browserWorkspaceKey(workspace)) {
+        for (const hostTab of result.tabs) {
+          void bridge.close(hostTab.id).catch(() => undefined);
+        }
+        hostSyncRef.current({ tabs: [], activeId: null });
+      } else {
+        hostSyncRef.current(result);
+      }
       setHostMode(true);
       // Tabs that existed before the host adopted them (the URL prop on first open)
       // still need a real view.
@@ -840,7 +993,27 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
     if (hostId) void bridge.activate(hostId).catch(() => undefined);
     else void bridge.bounds(stageBoundsRef.current, false).catch(() => undefined);
   }, [hostMode, activeTabId]);
-  const [device, setDevice] = useState<Device>('fit');
+  const initialTabViewport = initialTabsRef.current.tabs.find((tab) => tab.id === initialTabsRef.current!.activeId)?.viewport;
+  const [device, setDevice] = useState<Device>(() => {
+    const id = initialTabViewport?.id;
+    return id && (id === 'custom' || id in DEVICES) ? id as Device : 'fit';
+  });
+  const [customViewport, setCustomViewport] = useState<BrowserViewportSize>(() => (
+    initialTabViewport?.width && initialTabViewport?.height
+      ? clampViewportSize({ width: initialTabViewport.width, height: initialTabViewport.height })
+      : { width: 1280, height: 800 }
+  ));
+  const viewportHistoryRef = useRef(createViewportHistory(10));
+  const [recentOpen, setRecentOpen] = useState(false);
+  const recentScope = workspace || 'global';
+  const [recentVisits, setRecentVisits] = useState(() => browserRecentVisitsStore().list(recentScope));
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exporting, setExporting] = useState<'png' | 'pdf' | null>(null);
+  const [recordingBusy, setRecordingBusy] = useState(false);
+  const [recordingActive, setRecordingActive] = useState(false);
+  const [dataProfiles, setDataProfiles] = useState<Array<{ browser: string; profile: string; path: string }>>([]);
+  const [dataProfileIndex, setDataProfileIndex] = useState(0);
+  const [dataBusy, setDataBusy] = useState(false);
   const [recorderOpen, setRecorderOpen] = useState(false);
   const [userRecordingId, setUserRecordingId] = useState<string | null>(null);
   const [recordedUserSteps, setRecordedUserSteps] = useState<BrowserStepView[]>([]);
@@ -892,6 +1065,56 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
       window.removeEventListener('scroll', send, true);
     };
   }, [hostMode, hostRevision, activeTabId, localFile, loadErrors]);
+  const activeViewportSize = device === 'fit' ? null : device === 'custom' ? customViewport : DEVICES[device];
+  // Apply a real CDP device-metrics override for free-size/preset viewports so
+  // the page's CSS layout matches the chosen width/height, not the stage size.
+  useEffect(() => {
+    if (!hostMode) return;
+    const cdp = window.atlasDesktop?.browserCdp;
+    const hostId = hostTabIdRef.current.get(activeTabId);
+    if (!cdp || !hostId) return;
+    if (activeViewportSize) {
+      void cdp.setViewport(hostId, activeViewportSize.width, activeViewportSize.height).catch(() => undefined);
+    } else {
+      void cdp.resetViewport(hostId).catch(() => undefined);
+    }
+    return () => { void cdp.resetViewport(hostId).catch(() => undefined); };
+  }, [hostMode, activeTabId, activeViewportSize?.width, activeViewportSize?.height]);
+  // Apply the active tab's saved viewport when the user switches tabs.
+  const applyingTabViewportRef = useRef(false);
+  useEffect(() => {
+    const tab = tabsRef.current.find((item) => item.id === activeTabId);
+    const saved = tab?.viewport;
+    applyingTabViewportRef.current = true;
+    if (saved?.id && (saved.id === 'custom' || saved.id in DEVICES)) setDevice(saved.id as Device);
+    else setDevice('fit');
+    if (saved?.id === 'custom' && saved.width && saved.height) {
+      setCustomViewport(clampViewportSize({ width: saved.width, height: saved.height }));
+    }
+    const timer = window.setTimeout(() => { applyingTabViewportRef.current = false; }, 0);
+    return () => { window.clearTimeout(timer); applyingTabViewportRef.current = false; };
+  }, [activeTabId]);
+  // Persist the chosen viewport on the active tab (and therefore in the snapshot).
+  useEffect(() => {
+    if (applyingTabViewportRef.current) return;
+    const viewport = device === 'custom'
+      ? { id: 'custom', width: customViewport.width, height: customViewport.height }
+      : { id: device };
+    setTabs((previous) => {
+      let changed = false;
+      const next = previous.map((tab) => {
+        if (tab.id !== activeTabId) return tab;
+        if (tab.viewport?.id === viewport.id
+          && tab.viewport?.width === viewport.width
+          && tab.viewport?.height === viewport.height) return tab;
+        changed = true;
+        return { ...tab, viewport };
+      });
+      if (!changed) return previous;
+      tabsRef.current = next;
+      return next;
+    });
+  }, [device, customViewport.width, customViewport.height, activeTabId]);
   const desktop = typeof window !== 'undefined' && Boolean(window.atlasDesktop);
 
   const closeFind = () => {
@@ -979,6 +1202,75 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
     setLocalFileUrl(objectUrl);
     return () => URL.revokeObjectURL(objectUrl);
   }, [localFile]);
+
+  // Remember the pages the user actually visits in this workspace.
+  useEffect(() => {
+    if (!activeTab?.url || !/^https?:/i.test(activeTab.url)) return;
+    browserRecentVisitsStore().record(recentScope, activeTab.url, activeTab.title);
+    setRecentVisits(browserRecentVisitsStore().list(recentScope));
+  }, [activeTab?.url, activeTab?.title, recentScope]);
+
+  // Inject the scroll bridge into local HTML so a reload can restore position.
+  useEffect(() => {
+    if (!localFile || localDocumentKind(localFile) !== 'html') { setLocalHtmlDoc(''); return; }
+    let cancelled = false;
+    void localFile.text()
+      .then((text) => { if (!cancelled) setLocalHtmlDoc(injectLiveReloadScrollBridge(text)); })
+      .catch(() => { if (!cancelled) setLocalHtmlDoc(''); });
+    return () => { cancelled = true; };
+  }, [localFile]);
+
+  // Keep the last scroll offset reported by the sandboxed preview iframe.
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string; y?: unknown } | null;
+      if (!data || data.type !== BROWSER_LIVE_RELOAD_SCROLL_MARKER) return;
+      const y = Number(data.y);
+      if (Number.isFinite(y) && y >= 0) localScrollYRef.current = y;
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, []);
+
+  // Local HTML previews reload when their source file or a same-folder resource changes.
+  useEffect(() => {
+    if (!localFile || localDocumentKind(localFile) !== 'html') return;
+    const path = window.atlasDesktop?.getPathForFile?.(localFile) ?? '';
+    const bridge = window.atlasBrowserDesktop;
+    if (!path || !bridge?.watchLocalFile || !bridge.readLocalFile) return;
+    let disposed = false;
+    const unwatchers: Array<() => void> = [];
+    const scheduler = new LiveReloadScheduler({
+      onReload: () => {
+        if (disposed) return;
+        restoreLocalScrollRef.current = true;
+        void bridge.readLocalFile!(path).then((result) => {
+          if (disposed || !result?.ok || !result.dataBase64) return;
+          const binary = atob(result.dataBase64);
+          const bytes = new Uint8Array(binary.length);
+          for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+          setLocalFile(new File([bytes], localFile.name, { type: localFile.type || 'text/html' }));
+        }).catch(() => undefined);
+      },
+    });
+    // Watch the document plus every local resource it references (200 max,
+    // 16 directories), matching ZCode's resource-aware reload contract.
+    void localFile.text().then((text) => {
+      if (disposed) return;
+      const discovery = discoverLocalFileResources(injectLiveReloadScrollBridge(text), path);
+      const watched = discovery.paths.length ? discovery.paths : [path];
+      for (const resource of watched) {
+        unwatchers.push(bridge.watchLocalFile!(resource, () => scheduler.notify(resource)));
+      }
+    }).catch(() => {
+      if (!disposed) unwatchers.push(bridge.watchLocalFile!(path, () => scheduler.notify(path)));
+    });
+    return () => {
+      disposed = true;
+      for (const unwatch of unwatchers) { try { unwatch(); } catch { /* already gone */ } }
+      scheduler.dispose();
+    };
+  }, [localFile?.name, localFile?.lastModified, localFile?.size]);
 
   const navigateTabRef = useRef<(id: number, raw: string, notify?: boolean) => void>(() => undefined);
   navigateTabRef.current = (id, raw, notify = true) => {
@@ -1155,6 +1447,21 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
         const command = await api<UserTabCommand | null>(apiBaseUrl,
           `/api/browser/user-tabs/panel/${encodeURIComponent(panelId)}/commands/next`);
         if (!command) return;
+        if (command.action === 'open') {
+          // Panel-level agent open: no claimed tab or live view is required.
+          try {
+            const url = typeof command.payload.url === 'string' ? command.payload.url : '';
+            const result = await openAgentTabRef.current(url);
+            await api(apiBaseUrl, `/api/browser/user-tabs/commands/${encodeURIComponent(command.command_id)}/result`, {
+              method: 'POST', json: { success: result.success !== false, result, error: typeof result.error === 'string' ? result.error : '' },
+            });
+          } catch (error) {
+            await api(apiBaseUrl, `/api/browser/user-tabs/commands/${encodeURIComponent(command.command_id)}/result`, {
+              method: 'POST', json: { success: false, error: String(error).slice(0, 2000) },
+            }).catch(() => undefined);
+          }
+          return;
+        }
         if (locallyReleasedTabIdsRef.current.has(command.tab_id)) {
           await api(apiBaseUrl, `/api/browser/user-tabs/commands/${encodeURIComponent(command.command_id)}/result`, {
             method: 'POST', json: { success: false, error: 'User reclaimed browser tab' },
@@ -1217,6 +1524,31 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
     return () => { cancelled = true; };
   }, [activeOrigin]);
 
+  // Main-process permission prompts (allow once/site/deny); the main process
+  // denies on timeout or when this panel is not mounted.
+  useEffect(() => {
+    const bridge = window.atlasBrowserDesktop;
+    if (!bridge?.onSitePermissionRequest) return;
+    return bridge.onSitePermissionRequest((prompt) => {
+      if (!prompt || typeof prompt.id !== 'number') return;
+      setPermissionPrompts((previous) => [
+        ...previous.filter((item) => item.id !== prompt.id),
+        prompt,
+      ].slice(-3));
+    });
+  }, []);
+  const respondToPermission = (prompt: BrowserSitePermissionPrompt, choice: 'allow-once' | 'allow-site' | 'deny', deviceId?: string) => {
+    setPermissionPrompts((previous) => previous.filter((item) => item.id !== prompt.id));
+    void window.atlasBrowserDesktop?.respondSitePermission?.({
+      requestId: prompt.id, choice, ...(deviceId ? { deviceId } : {}),
+    }).catch(() => undefined);
+    if (choice === 'allow-site' && activeOrigin === prompt.origin) {
+      void window.atlasBrowserDesktop?.getSitePermissions(prompt.origin).then((result) => {
+        setSiteGrants(result.permissions ?? {});
+      }).catch(() => undefined);
+    }
+  };
+
   const go = (event?: FormEvent) => {
     event?.preventDefault();
     if (activeTab) navigateTabRef.current(activeTab.id, activeTab.address);
@@ -1254,6 +1586,78 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
     setAnnotation('');
     reportUrlRef.current('');
     window.requestAnimationFrame(() => tabButtonRefs.current.get(id)?.focus());
+  };
+  /**
+   * Open a URL on behalf of the agent. The main-process host receives
+   * `source: "agent"` so it reuses the active/same-origin tab instead of
+   * creating a duplicate, exactly like ZCode's browser facade. Without the
+   * host (web build) a normal webview tab is appended.
+   */
+  openAgentTabRef.current = async (raw: string): Promise<Record<string, unknown>> => {
+    let parsed: URL;
+    try { parsed = new URL(raw); } catch { throw new Error('Invalid browser URL'); }
+    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.username || parsed.password) {
+      throw new Error('Only credential-free HTTP(S) URLs can be opened');
+    }
+    if (tabsRef.current.length >= MAX_BROWSER_TABS) throw new Error('The browser has reached its 32-tab limit');
+    const bridge = hostModeRef.current ? hostBridgeRef.current : null;
+    if (bridge) {
+      const created = await bridge.create({ url: parsed.href, source: 'agent', activate: true });
+      if (!created.ok) throw new Error(created.message);
+      let localId = hostLocalIdRef.current.get(created.tab.id);
+      if (localId === undefined) {
+        localId = nextTabIdRef.current++;
+        hostLocalIdRef.current.set(created.tab.id, localId);
+        hostTabIdRef.current.set(localId, created.tab.id);
+        const tab: BrowserTab = {
+          id: localId, initialUrl: created.tab.url, url: created.tab.url,
+          address: created.tab.url, title: created.tab.title || tabTitle(created.tab.url),
+          zoom: 1, lastActivatedAt: Date.now(),
+        };
+        const next = [...tabsRef.current, tab];
+        tabsRef.current = next;
+        setTabs(next);
+      } else {
+        const update = (items: BrowserTab[]) => items.map((item) => item.id === localId
+          ? {
+              ...item,
+              initialUrl: item.initialUrl || created.tab.url,
+              url: created.tab.url,
+              address: created.tab.url,
+              title: created.tab.title || item.title,
+              lastActivatedAt: Date.now(),
+            }
+          : item);
+        tabsRef.current = update(tabsRef.current);
+        setTabs(tabsRef.current);
+      }
+      hostTabsRef.current.set(localId, created.tab);
+      activeTabIdRef.current = localId;
+      setActiveTabId(localId);
+      setLocalFile(null);
+      setPendingPick(null);
+      setAnnotation('');
+      reportUrlRef.current(created.tab.url);
+      return {
+        success: true, tab_id: String(localId), host_tab_id: created.tab.id,
+        url: created.tab.url, reused: created.reused,
+      };
+    }
+    const id = nextTabIdRef.current++;
+    const tab: BrowserTab = {
+      id, initialUrl: parsed.href, url: parsed.href, address: parsed.href,
+      title: tabTitle(parsed.href), zoom: 1, lastActivatedAt: Date.now(),
+    };
+    const next = [...tabsRef.current, tab];
+    tabsRef.current = next;
+    setTabs(next);
+    activeTabIdRef.current = id;
+    setActiveTabId(id);
+    setLocalFile(null);
+    setPendingPick(null);
+    setAnnotation('');
+    reportUrlRef.current(parsed.href);
+    return { success: true, tab_id: String(id), url: parsed.href, reused: false };
   };
   const closeTab = (id: number) => {
     const current = tabsRef.current;
@@ -1357,6 +1761,14 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
       setSignalSummary(null);
       setSignalError('');
       setDesignOpen(true);
+      // The starter index and the in-page token/tweak runtime are optional:
+      // a failing fetch must not block the inspector itself.
+      if (apiBaseUrl) {
+        void fetchDesignTemplates(apiBaseUrl).then(setDesignTemplates).catch(() => undefined);
+        void fetchDesignRuntime(apiBaseUrl).then((runtime) => {
+          if (runtime) void view.executeJavaScript(runtime.script).catch(() => undefined);
+        }).catch(() => undefined);
+      }
     } catch { onToast(t("无法读取当前页面的 :root CSS 变量")); }
   };
   const changeDesignToken = (name: string, value: string) => {
@@ -1594,11 +2006,135 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
     if (!onAsk || !designPatches.length) return;
     onAsk(`请根据以下 Browser Design :root CSS 变量补丁清单更新当前项目源码。请先确认目标文件及原变量，再只修改对应变量；这里的变更是浏览器临时预览，不代表源码已写回。\n\n${serializeDesignPatches(designPatches, activeTab?.url ?? '')}`);
   };
+  const exportCurrentPage = async (format: 'png' | 'pdf') => {
+    setExportOpen(false);
+    setExporting(format);
+    try {
+      const bridge = hostModeRef.current ? hostBridgeRef.current : null;
+      const hostId = hostTabIdRef.current.get(activeTabIdRef.current);
+      if (bridge && hostId && typeof bridge.exportPage === 'function') {
+        const result = await bridge.exportPage(hostId, { format });
+        if (!result.ok) { onToastRef.current(result.message); return; }
+        if ('canceled' in result && result.canceled) return;
+        onToastRef.current(t(`已导出 ${format.toUpperCase()}：${(result as { path: string }).path}`));
+        return;
+      }
+      if (format === 'pdf') { onToastRef.current(t("PDF 导出需要桌面浏览器宿主。")); return; }
+      const view = viewRefs.current.get(activeTabIdRef.current);
+      const dataUrl = view ? (await view.capturePage()).toDataURL() : '';
+      if (!dataUrl) { onToastRef.current(t("这个页面不允许截图。")); return; }
+      const anchor = document.createElement('a');
+      anchor.href = dataUrl;
+      anchor.download = `browser-page-${Date.now()}.png`;
+      anchor.click();
+    } catch (error) {
+      onToastRef.current(t(`导出失败：${error instanceof Error ? error.message : String(error)}`));
+    } finally {
+      setExporting(null);
+    }
+  };
+  const toggleBrowserRecording = async () => {
+    const desktopBridge = window.atlasBrowserDesktop;
+    if (!desktopBridge?.startBrowserRecording || !desktopBridge.stopBrowserRecording || recordingBusy) return;
+    const hostId = hostTabIdRef.current.get(activeTabIdRef.current);
+    if (!recordingActive) {
+      if (!hostModeRef.current || !hostId) { onToastRef.current(t("录制需要主窗口的浏览器宿主。")); return; }
+      setRecordingBusy(true);
+      try {
+        const result = await desktopBridge.startBrowserRecording(hostId, { durationMs: 90_000 });
+        if (!result.ok) { onToastRef.current(result.error || t("无法开始浏览器录制。")); return; }
+        setRecordingActive(true);
+        onToastRef.current(t("开始录制当前标签（最长 90 秒）"));
+      } finally { setRecordingBusy(false); }
+      return;
+    }
+    setRecordingBusy(true);
+    try {
+      const result = await desktopBridge.stopBrowserRecording();
+      setRecordingActive(false);
+      if (!result.ok || !result.dataUrl) { onToastRef.current(result.error || t("浏览器录制失败。")); return; }
+      if (apiBaseUrl) {
+        const saved = await api<{ name: string; path: string }>(apiBaseUrl, '/api/browser/video-recordings', {
+          method: 'POST',
+          json: {
+            data_base64: result.dataUrl.replace(/^data:video\/webm;base64,/, ''),
+            session_id: runId || '', task_id: runId || '',
+          },
+        }).catch(() => null);
+        if (saved) onToastRef.current(t(`录制已保存：${saved.name}`));
+      } else {
+        const anchor = document.createElement('a');
+        anchor.href = result.dataUrl;
+        anchor.download = `browser-recording-${Date.now()}.webm`;
+        anchor.click();
+      }
+    } catch (error) {
+      setRecordingActive(false);
+      onToastRef.current(t(`录制失败：${error instanceof Error ? error.message : String(error)}`));
+    } finally { setRecordingBusy(false); }
+  };
+  const startViewportResize = (edge: BrowserViewportEdge) => (event: ReactPointerEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
+    const start = activeViewportSize ?? { width: Math.max(1, Math.round(stage.width)), height: Math.max(1, Math.round(stage.height)) };
+    const startX = event.clientX;
+    const startY = event.clientY;
+    const move = (moveEvent: PointerEvent) => {
+      const next = resizeViewportByEdge(start, moveEvent.clientX - startX, moveEvent.clientY - startY, edge);
+      setCustomViewport(next);
+      setDevice('custom');
+    };
+    const up = () => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      viewportHistoryRef.current.push(clampViewportSize(customViewportRef.current));
+    };
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
+  const customViewportRef = useRef(customViewport);
+  customViewportRef.current = customViewport;
+  const importBrowserProfile = async () => {
+    const bridge = window.atlasBrowserDesktop;
+    if (!bridge?.getBrowserDataProfiles || !bridge.importBrowserData) return;
+    setDataBusy(true);
+    try {
+      if (!dataProfiles.length) {
+        const listing = await bridge.getBrowserDataProfiles();
+        const profiles = listing.profiles ?? [];
+        setDataProfiles(profiles);
+        onToastRef.current(profiles.length
+          ? t(`发现 ${profiles.length} 个 Chrome / Edge 配置；选择后再次点击导入。`)
+          : t("没有找到 Chrome / Edge 的浏览器配置文件。"));
+        return;
+      }
+      const profile = dataProfiles[Math.min(dataProfileIndex, dataProfiles.length - 1)];
+      if (!profile) return;
+      const result = await bridge.importBrowserData({ browser: profile.browser, profile: profile.profile });
+      if (!result.ok) { onToastRef.current((result.errors ?? []).join('；') || t("导入浏览器数据失败。")); return; }
+      onToastRef.current(t(`已导入 ${profile.browser === 'edge' ? 'Edge' : 'Chrome'} ${profile.profile}：${(result.copied ?? []).join('、') || '无可用数据'}`));
+    } catch (error) {
+      onToastRef.current(t(`导入浏览器数据失败：${error instanceof Error ? error.message : String(error)}`));
+    } finally { setDataBusy(false); }
+  };
+  const clearBrowserData = async () => {
+    const bridge = window.atlasBrowserDesktop;
+    if (!bridge?.clearBrowserData) return;
+    setDataBusy(true);
+    try {
+      const result = await bridge.clearBrowserData({});
+      onToastRef.current(result.ok
+        ? t(`已清除浏览器缓存与站点数据（${(result.cleared ?? []).length} 项）`)
+        : t(`部分浏览器数据清除失败：${(result.errors ?? []).join('；')}`));
+    } catch (error) {
+      onToastRef.current(t(`清除浏览器数据失败：${error instanceof Error ? error.message : String(error)}`));
+    } finally { setDataBusy(false); }
+  };
 
   if (!desktop) return <Empty title={t("在桌面版里使用")} body={t("浏览器面板需要 Atlas 桌面应用，网页版里不可用。")} icon={<Globe size={22} />} />;
 
-  const size = device === 'fit' ? null : DEVICES[device];
-  const scale = size && stage.width && stage.height ? Math.min(1, stage.width / size.width, stage.height / size.height) : 1;
+  const size = activeViewportSize;
+  const scale = size && stage.width && stage.height ? fitViewportScaleFor(stage, size) : 1;
   const button = 'grid size-7 shrink-0 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg disabled:opacity-35 disabled:hover:bg-transparent';
   const finishPick = () => {
     if (!pendingPick) return;
@@ -1770,6 +2306,34 @@ export default function BrowserPanel({ url, onUrl, suggestions, onPick, onToast,
 ${current}`);
         }} className={button}><ScrollText size={15} /></button>}
       <button type="button" aria-label={t("开发者工具")} disabled={!activeTab?.url || Boolean(localFile)} onClick={() => activeView?.openDevTools()} className={button}><Code2 size={15} /></button>
+      <div className="relative">
+        <button type="button" aria-label={t("导出页面")} title={t("导出当前页面为 PNG 或 PDF")} disabled={!activeTab?.url || Boolean(localFile) || Boolean(exporting)} onClick={() => setExportOpen((value) => !value)}
+          className={cn(button, exportOpen && '!bg-brand-soft !text-fg')}><Download size={15} /></button>
+        {exportOpen && <div role="menu" aria-label={t("导出格式")} className="absolute right-0 top-8 z-30 w-36 rounded-xl border border-line bg-panel p-1 shadow-xl">
+          <button type="button" role="menuitem" onClick={() => void exportCurrentPage('png')} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] text-fg hover:bg-hover"><Download size={13} />{t("导出 PNG")}</button>
+          <button type="button" role="menuitem" onClick={() => void exportCurrentPage('pdf')} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[12px] text-fg hover:bg-hover"><FileText size={13} />{t("导出 PDF")}</button>
+        </div>}
+      </div>
+      <div className="relative">
+        <button type="button" aria-label={t("最近访问")} title={t("最近访问的页面")} disabled={!activeTab?.url || Boolean(localFile)} onClick={() => setRecentOpen((value) => !value)}
+          className={cn(button, recentOpen && '!bg-brand-soft !text-fg')}><History size={15} /></button>
+        {recentOpen && <div role="menu" aria-label={t("最近访问")} className="absolute right-0 top-8 z-30 max-h-80 w-80 overflow-auto rounded-xl border border-line bg-panel p-1 shadow-xl">
+          <div className="flex items-center justify-between px-2 py-1 text-[10.5px] text-fg-3">
+            <span>{t("最近访问")}</span>
+            <button type="button" onClick={() => { browserRecentVisitsStore().clear(recentScope); setRecentVisits([]); }} className="rounded px-1.5 py-0.5 text-brand hover:bg-hover">{t("全部清除")}</button>
+          </div>
+          {recentVisits.length === 0 && <p className="m-0 px-2 py-3 text-[11.5px] text-fg-3">{t("还没有访问记录。")}</p>}
+          {recentVisits.map((visit) => <div key={visit.url} className="group flex items-center gap-1 rounded-lg px-2 py-1 hover:bg-hover">
+            <button type="button" onClick={() => { navigateTabRef.current(activeTabIdRef.current, visit.url); setRecentOpen(false); }} className="min-w-0 flex-1 text-left">
+              <span className="block truncate text-[12px] text-fg">{visit.title || visit.url}</span>
+              <span className="block truncate text-[10.5px] text-fg-3">{visit.url}</span>
+            </button>
+            <button type="button" aria-label={t(`移除 ${visit.url}`)} onClick={() => { browserRecentVisitsStore().remove(recentScope, visit.url); setRecentVisits(browserRecentVisitsStore().list(recentScope)); }} className="grid size-5 place-items-center rounded text-fg-3 hover:bg-sunken hover:text-fg"><X size={11} /></button>
+          </div>)}
+        </div>}
+      </div>
+      <button type="button" aria-label={recordingActive ? t("停止浏览器录制") : t("录制当前标签")} title={t("录制当前标签为 WebM（最长 90 秒）")} disabled={!hostMode || !activeTab?.url || Boolean(localFile) || recordingBusy} onClick={() => void toggleBrowserRecording()}
+        className={cn(button, recordingActive && '!bg-danger/10 !text-danger')}><Circle size={15} fill={recordingActive ? 'currentColor' : 'none'} /></button>
     </form>
     {findOpen && <div className="flex items-center gap-1 rounded-lg border border-line bg-surface px-2 py-1" role="search" aria-label={t("页内查找")}>
       <input ref={findInputRef} value={findText} onChange={(event) => searchPage(event.target.value)} onKeyDown={(event) => {
@@ -1780,13 +2344,27 @@ ${current}`);
       <button type="button" aria-label={t("下一个匹配")} title={t("下一个匹配")} disabled={!findCount.matches} onClick={() => searchPage(findText, true, true)} className={button}><ArrowRight size={14} /></button>
       <button type="button" aria-label={t("关闭查找")} title={t("关闭（Esc）")} onClick={closeFind} className={button}><X size={14} /></button>
     </div>}
-    {activeTab?.url && !localFile && !hostMode && <div className="flex items-center gap-0.5 text-[12px]" role="group" aria-label={t("预览尺寸")}>
-      {(Object.keys(DEVICES) as Device[]).map((key) => {
+    {activeTab?.url && !localFile && <div className="flex flex-wrap items-center gap-0.5 text-[12px]" role="group" aria-label={t("预览尺寸")}>
+      {(Object.keys(DEVICES) as Array<keyof typeof DEVICES>).map((key) => {
         const Icon = DEVICES[key].icon;
         return <button key={key} type="button" onClick={() => setDevice(key)} aria-pressed={device === key}
           className={cn('inline-flex h-6 items-center gap-1 rounded-md px-2', device === key ? 'bg-selected text-fg' : 'text-fg-3 hover:bg-hover hover:text-fg')}>
           <Icon size={12} />{DEVICES[key].label}</button>;
       })}
+      <button type="button" onClick={() => setDevice('custom')} aria-pressed={device === 'custom'}
+        className={cn('inline-flex h-6 items-center gap-1 rounded-md px-2', device === 'custom' ? 'bg-selected text-fg' : 'text-fg-3 hover:bg-hover hover:text-fg')}>
+        <Monitor size={12} />{t("自由尺寸")}</button>
+      <label className="ml-1 inline-flex items-center gap-1 text-[10.5px] text-fg-3">
+        <span className="sr-only">{t("视口宽度")}</span>
+        <input type="number" min={320} max={4096} value={customViewport.width} aria-label={t("视口宽度")}
+          onChange={(event) => setCustomViewport((current) => clampViewportSize({ ...current, width: Number(event.target.value) }))}
+          className="h-6 w-16 rounded-md bg-sunken px-1.5 text-[11px] text-fg outline-none shadow-[inset_0_0_0_1px_var(--line)]" />
+        ×
+        <span className="sr-only">{t("视口高度")}</span>
+        <input type="number" min={240} max={4096} value={customViewport.height} aria-label={t("视口高度")}
+          onChange={(event) => setCustomViewport((current) => clampViewportSize({ ...current, height: Number(event.target.value) }))}
+          className="h-6 w-16 rounded-md bg-sunken px-1.5 text-[11px] text-fg outline-none shadow-[inset_0_0_0_1px_var(--line)]" />
+      </label>
       {size && <span className="ml-auto tabular-nums text-fg-3">{size.width} × {size.height}{scale < 1 ? ` · ${Math.round(scale * 100)}%` : ''}</span>}
     </div>}
     {activeTab?.url && /^https?:/i.test(activeTab.url) && !localFile && <details className="shrink-0 rounded-lg border border-line bg-panel px-2.5 py-1.5 text-[11.5px] text-fg-2">
@@ -1801,6 +2379,12 @@ ${current}`);
               const enabled = !siteGrants[name];
               void window.atlasBrowserDesktop.setSitePermission(activeOrigin, name, enabled).then((result) => {
                 if (result.ok) setSiteGrants(result.permissions ?? {});
+                if (apiBaseUrl) {
+                  void api(apiBaseUrl, '/api/browser/site-permissions', {
+                    method: 'PUT',
+                    json: { origin: activeOrigin, permission: name === 'media' ? 'media' : name, allowed: enabled },
+                  }).catch(() => undefined);
+                }
               }).catch((error) => onToast(t(`更新站点权限失败：${String(error)}`)));
             }} className="rounded px-1.5 py-0.5 text-brand hover:bg-hover">{siteGrants[name] ? t("撤销") : t("允许")}</button>
           </span>;
@@ -1812,9 +2396,20 @@ ${current}`);
             .then((result) => { if (result?.origin) setSitePermissions(result); })
             .catch(() => setSitePermissions(null));
         }} className="rounded px-1.5 py-0.5 text-brand hover:bg-hover">{t("重新读取")}</button>
+        <span aria-hidden="true" className="h-4 w-px bg-line" />
+        {dataProfiles.length > 0 && <select aria-label={t("浏览器配置文件")} value={dataProfileIndex} onChange={(event) => setDataProfileIndex(Number(event.target.value))}
+          className="h-6 rounded-md bg-sunken px-1 text-[10.5px] text-fg outline-none">
+          {dataProfiles.map((profile, index) => <option key={`${profile.browser}:${profile.profile}`} value={index}>{profile.browser === 'edge' ? 'Edge' : 'Chrome'} · {profile.profile}</option>)}
+        </select>}
+        <button type="button" disabled={dataBusy} onClick={() => void importBrowserProfile()} className="rounded px-1.5 py-0.5 text-brand hover:bg-hover disabled:opacity-40">{t("导入 Chrome/Edge 数据")}</button>
+        <button type="button" disabled={dataBusy} onClick={() => void clearBrowserData()} className="rounded px-1.5 py-0.5 text-danger hover:bg-hover disabled:opacity-40">{t("清除浏览器数据")}</button>
       </div>
       <p className="mb-0 mt-1 text-[10.5px] text-fg-3">{t(`按来源保存授权；未明确允许的权限都会被拒绝。`)}</p>
     </details>}
+    {permissionPrompts.map((prompt) => (
+      <SitePermissionPromptBubble key={prompt.id} prompt={prompt}
+        onRespond={(choice, deviceId) => respondToPermission(prompt, choice, deviceId)} />
+    ))}
     {localFile && localFileUrl
       ? <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl bg-white shadow-[inset_0_0_0_1px_var(--line)]" aria-label={t(`本地文档预览：${localFile.name}`)}>
         <div className="flex h-8 shrink-0 items-center gap-2 border-b border-line px-3 text-[12px] text-fg-2">
@@ -1825,7 +2420,22 @@ ${current}`);
           {localKind === 'image' && <img src={localFileUrl} alt={localFile.name} className="mx-auto max-h-full max-w-full object-contain" />}
           {localKind === 'video' && <video src={localFileUrl} controls className="h-full w-full" aria-label={localFile.name} />}
           {localKind === 'pdf' && <iframe src={localFileUrl} title={t(`PDF 预览：${localFile.name}`)} className="h-full min-h-[360px] w-full border-0" />}
-          {localKind === 'html' && <iframe src={localFileUrl} title={t(`HTML 预览：${localFile.name}`)} sandbox="allow-scripts" className="h-full min-h-[360px] w-full border-0" />}
+          {localKind === 'html' && <iframe
+            ref={localHtmlFrameRef}
+            {...(localHtmlDoc ? { srcDoc: localHtmlDoc } : { src: localFileUrl })}
+            title={t(`HTML 预览：${localFile.name}`)}
+            sandbox="allow-scripts"
+            onLoad={() => {
+              if (!restoreLocalScrollRef.current) return;
+              restoreLocalScrollRef.current = false;
+              try {
+                localHtmlFrameRef.current?.contentWindow?.postMessage(
+                  { type: `${BROWSER_LIVE_RELOAD_SCROLL_MARKER}:restore`, y: localScrollYRef.current },
+                  '*',
+                );
+              } catch { /* iframe navigated away between load and restore */ }
+            }}
+            className="h-full min-h-[360px] w-full border-0" />}
         </div>
       </section>
       : null}
@@ -1866,7 +2476,29 @@ ${current}`);
           </div>}
         </div>}
       {/* Floats over the selected page so starting a pick never shifts what the user is about to click. */}
-      {picking && !localFile && <p role="status" className="pop pointer-events-none absolute top-2 left-1/2 z-20 m-0 -translate-x-1/2 rounded-lg px-3 py-1.5 text-[12px] whitespace-nowrap text-fg">{t(`${picking === 'element' ? '点一下页面上的元素' : '按住鼠标拖出一块区域'}，按 Esc 取消`)}</p>}
+      {picking && !localFile && <p role="status" className="pointer-events-none absolute top-2 left-1/2 z-20 m-0 -translate-x-1/2 rounded-lg px-3 py-1.5 text-[12px] whitespace-nowrap text-fg pop">{t(`${picking === 'element' ? '点一下页面上的元素' : '按住鼠标拖出一块区域'}，按 Esc 取消`)}</p>}
+      {device === 'custom' && size && !localFile && <div className="pointer-events-none absolute inset-0 z-30" aria-hidden="true">
+        {(() => {
+          const boxWidth = Math.max(40, size.width * scale);
+          const boxHeight = Math.max(40, size.height * scale);
+          const left = Math.max(0, (stage.width - boxWidth) / 2);
+          const top = 0;
+          const handles: Array<{ edge: BrowserViewportEdge; x: number; y: number; cursor: string }> = [
+            { edge: 'nw', x: left - 4, y: top - 4, cursor: 'cursor-nwse-resize' },
+            { edge: 'n', x: left + boxWidth / 2 - 12, y: top - 4, cursor: 'cursor-ns-resize' },
+            { edge: 'ne', x: left + boxWidth - 4, y: top - 4, cursor: 'cursor-nesw-resize' },
+            { edge: 'e', x: left + boxWidth - 4, y: top + boxHeight / 2 - 12, cursor: 'cursor-ew-resize' },
+            { edge: 'se', x: left + boxWidth - 4, y: top + boxHeight - 4, cursor: 'cursor-nwse-resize' },
+            { edge: 's', x: left + boxWidth / 2 - 12, y: top + boxHeight - 4, cursor: 'cursor-ns-resize' },
+            { edge: 'sw', x: left - 4, y: top + boxHeight - 4, cursor: 'cursor-nesw-resize' },
+            { edge: 'w', x: left - 4, y: top + boxHeight / 2 - 12, cursor: 'cursor-ew-resize' },
+          ];
+          return handles.map((handle) => <div key={handle.edge} role="separator" aria-label={t(`调整视口 ${handle.edge}`)}
+            onPointerDown={startViewportResize(handle.edge)}
+            style={{ left: handle.x, top: handle.y }}
+            className={cn('pointer-events-auto absolute size-2 rounded-sm bg-brand/70 opacity-70 hover:opacity-100', handle.cursor)} />);
+        })()}
+      </div>}
     </div>
     {designOpen && <DesignOverlayToolbar tokens={designTokens} patches={designPatches} onChange={changeDesignToken} onSend={sendDesignPatches} onExport={exportDesignPatches} onClose={closeDesignInspector}
       inspection={designInspection} inspectLoading={inspectLoading} inspectError={inspectError}
@@ -1875,7 +2507,9 @@ ${current}`);
       onApplySuggestion={applySuggestion} onApplyAllSuggestions={applyAllSuggestions} onConfirmApply={() => void confirmApply()}
       onCancelApply={cancelApply} onRollback={() => void rollbackApply()}
       signalsOn={signalsOn} signalSummary={signalSummary} signalTimeline={signalTimeline} signalError={signalError}
-      onToggleSignals={togglePageSignals} onClearSignals={clearPageSignals} />}
+      onToggleSignals={togglePageSignals} onClearSignals={clearPageSignals}
+      templates={designTemplates}
+      onUseTemplate={onAsk ? (template) => onAsk(templateRequest(template)) : undefined} />}
     {pendingPick && <section aria-label={t("页面批注")} className="shrink-0 rounded-xl border border-line bg-panel p-3 shadow-lg">
       <div className="flex items-start gap-2">
         {pendingPick.screenshot && <img src={pendingPick.screenshot} alt={t("已标记的页面区域")} className="size-14 shrink-0 rounded-lg border border-line object-cover" />}

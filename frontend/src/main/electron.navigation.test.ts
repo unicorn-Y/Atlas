@@ -36,6 +36,7 @@ const electronMocks = vi.hoisted(() => {
     app: {
       isPackaged: false,
       getAppPath: vi.fn(() => '/atlas-frontend'),
+      getVersion: vi.fn(() => '0.0.0-test'),
       getPath: vi.fn(() => '/atlas-test-user-data'),
       requestSingleInstanceLock: vi.fn(() => true),
       setAsDefaultProtocolClient: vi.fn(),
@@ -62,6 +63,13 @@ const electronMocks = vi.hoisted(() => {
       fromPartition: vi.fn(() => ({ webRequest: { onBeforeSendHeaders: vi.fn(), onBeforeRequest: vi.fn() } })),
     },
     shell: { openExternal: vi.fn(), openPath: vi.fn(), showItemInFolder: vi.fn() },
+    screen: {
+      getPrimaryDisplay: vi.fn(() => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 }, bounds: { x: 0, y: 0, width: 1440, height: 900 }, scaleFactor: 1 })),
+      getAllDisplays: vi.fn(() => [{ workArea: { x: 0, y: 0, width: 1440, height: 900 }, bounds: { x: 0, y: 0, width: 1440, height: 900 }, scaleFactor: 1 }]),
+      getCursorScreenPoint: vi.fn(() => ({ x: 0, y: 0 })),
+      getDisplayNearestPoint: vi.fn(() => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 }, bounds: { x: 0, y: 0, width: 1440, height: 900 }, scaleFactor: 1 })),
+      on: vi.fn(),
+    },
   };
 });
 
@@ -78,6 +86,9 @@ describe('Electron development navigation trust', () => {
     vi.stubEnv('VITE_DEV_SERVER_URL', 'http://127.0.0.1:5173');
     // Isolate the boot's preference/token reads and keep the tray timer from staying pending.
     vi.stubEnv('ATLAS_DATA_DIR', '/atlas-navigation-test');
+    vi.stubEnv('ATLAS_DATA_ROOT', '/atlas-navigation-test');
+    vi.stubEnv('ATLAS_HOME', '/atlas-navigation-test');
+    vi.stubEnv('ATLAS_PORT', '8765');
     vi.stubGlobal('setInterval', vi.fn(() => 123));
     vi.stubGlobal('clearInterval', vi.fn());
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ components: {} }) })));

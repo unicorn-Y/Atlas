@@ -215,10 +215,11 @@ function DiffPreview({ source, wrap }: { source: string; wrap: boolean }) {
 }
 
 /** Code block controls for copying the source and choosing readable soft wrapping. */
-export default function CodeBlock({ source, language, children }: {
+export default function CodeBlock({ source, language, children, onAttachAnnotatedImage }: {
   source: string;
   language?: string;
   children?: ReactNode;
+  onAttachAnnotatedImage?: (pngDataUrl: string) => void | boolean;
 }) {
   const [wrap, setWrap] = useState(false);
   const [fontScale, setFontScale] = useState(1);
@@ -297,7 +298,7 @@ export default function CodeBlock({ source, language, children }: {
       : view === 'preview' && markdown
       ? <div className="prose-atlas max-h-[28rem] overflow-auto px-4 py-3" style={{ fontSize: `${12 + fontScale}px` }}>
         <ReactMarkdown remarkPlugins={[remarkGfm]} rehypePlugins={[rehypeHighlight]} components={{
-          img: ({ src, alt, title }) => <ImagePreview src={src} alt={alt} title={title} />,
+          img: ({ src, alt, title }) => <ImagePreview src={src} alt={alt} title={title} onAttachAnnotatedImage={onAttachAnnotatedImage} />,
           table: CsvMarkdownTable,
         }}>{source}</ReactMarkdown>
       </div>

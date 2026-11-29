@@ -1,6 +1,6 @@
 import { localizeTable, t } from '../services/i18n';
-import { useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
-import { Columns2, Download, FileText, FolderOpen, GitBranch, GitMerge, LayoutGrid, Minimize2, PanelRight, Plus, Trash2, X } from 'lucide-react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { ChevronLeft, ChevronRight, Columns2, Download, FileText, FolderOpen, GitBranch, GitMerge, Globe, LayoutGrid, Minimize2, PanelRight, Plus, Terminal, Trash2, X } from 'lucide-react';
 import type { ConversationMessage, WorktreeInfo } from '@atlas/backend-adapter';
 import type { AgentEvent, AgentRun } from '../../types/runtime';
 import type { Artifact } from '../../types/artifact';
@@ -8,6 +8,7 @@ import type { AgentCapabilityInfo, SkillInfo, ToolListResponse } from '@atlas/ba
 import { buildTimeline, duration, shortPath } from '../components/timeline';
 import { backend, useAtlasStore } from '../store/useAtlasStore';
 import { cn } from '../ui/cn';
+import { Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger } from '../ui/Menu';
 import { Empty } from './panels/Empty';
 import ChangesPanel from './panels/ChangesPanel';
 import DeliverablesPanel from './panels/DeliverablesPanel';
@@ -23,6 +24,7 @@ import PullRequestSection from './panels/PullRequestSection';
 import GitWorkspacePanel from './panels/GitWorkspacePanel';
 import SessionDashboardPanel from './panels/SessionDashboardPanel';
 import TaskOverviewPanel from './panels/TaskOverviewPanel';
+import ExternalAgentTasksCard from '../components/settings/ExternalAgentTasksCard';
 import LspDiagnosticsPanel from './panels/LspDiagnosticsPanel';
 import RolloutPanel from './panels/RolloutPanel';
 import AndroidEmulatorPanel from './panels/AndroidEmulatorPanel';
@@ -133,8 +135,65 @@ function readTabBar(owner: string, available: readonly string[]): InspectorTabBa
     return { order, closed };
   } catch { return fallback; }
 }
-function writeTabBar(owner: string, value: InspectorTabBarState) {
-  try { localStorage.setItem(`${TAB_BAR_KEY}.${encodeURIComponent(owner)}`, JSON.stringify(value)); } catch { /* preference storage is optional */ }
+/**
+ * One outer Inspector tab instance. Unlike the type-level `InspectorTab` key,
+ * an instance survives when another instance of the same kind opens: file A and
+ * file B get two file instances, two web pages get two browser instances, and a
+ * second terminal/panel instance is possible as well. Internal tab strips
+ * (FilesPanel/BrowserPanel/TerminalPanel) stay mounted per instance.
+ */
+export type InspectorInstance = {
+  id: string;
+  kind: InspectorTab;
+  filePath?: string;
+  url?: string;
+};
+
+const INSTANCE_KEY = 'atlas.preference.inspector-instances';
+const INSTANCE_ID = /^[A-Za-z0-9][A-Za-z0-9._:~%-]{0,239}$/;
+
+export function inspectorInstanceId(kind: InspectorTab, key?: string): string {
+  return key ? `${kind}:${encodeURIComponent(key)}` : `panel:${kind}`;
+}
+
+export function moveInspectorInstanceBefore(order: readonly string[], id: string, targetId?: string): string[] {
+  const next = order.filter((item) => item !== id);
+  const index = targetId ? next.indexOf(targetId) : -1;
+  next.splice(index < 0 ? next.length : index, 0, id);
+  return next;
+}
+
+function normalizeInspectorInstances(value: unknown, validKinds: ReadonlySet<string>): InspectorInstance[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  return value.flatMap((item) => {
+    if (!item || typeof item !== 'object') return [];
+    const record = item as Record<string, unknown>;
+    const id = typeof record.id === 'string' ? record.id : '';
+    const kind = typeof record.kind === 'string' ? record.kind : '';
+    if (!id || !INSTANCE_ID.test(id) || !validKinds.has(kind) || seen.has(id)) return [];
+    seen.add(id);
+    const filePath = typeof record.filePath === 'string' && record.filePath ? record.filePath : undefined;
+    const url = typeof record.url === 'string' && record.url ? record.url : undefined;
+    return [{ id, kind, ...(filePath ? { filePath } : {}), ...(url ? { url } : {}) }];
+  });
+}
+
+function readInspectorInstances(owner: string, validKinds: ReadonlySet<string>, fallbackKinds: readonly InspectorTab[]): InspectorInstance[] {
+  try {
+    const value = JSON.parse(localStorage.getItem(`${INSTANCE_KEY}.${encodeURIComponent(owner)}`) ?? 'null') as { version?: number; instances?: unknown } | null;
+    if (value?.version === 1) {
+      const stored = normalizeInspectorInstances(value.instances, validKinds);
+      if (stored.length) return stored;
+    }
+  } catch { /* instance storage is optional */ }
+  return fallbackKinds.map((kind) => ({ id: inspectorInstanceId(kind), kind }));
+}
+
+function writeInspectorInstances(owner: string, instances: readonly InspectorInstance[]) {
+  try {
+    localStorage.setItem(`${INSTANCE_KEY}.${encodeURIComponent(owner)}`, JSON.stringify({ version: 1, instances }));
+  } catch { /* instance storage is optional */ }
 }
 
 export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false, onFullScreenDiffChange, run, canvasEvents, artifacts, conversationTitle, modelName, tools, skills, activeSkills, capabilities, apiBaseUrl, connected, onToast, workspace, onChooseWorkspace, browserUrl, onBrowserUrl, browserSuggestions, onPick, terminalCommand, onSendToAtlas, onCiteToChat, onPreview, conversationId, worktree, onWorktreeChanged, onAsk, previewPath = '', username = '' }: {
@@ -176,9 +235,6 @@ export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false,
 }) {
   const [selected, setSelected] = useState('');
   const [raw, setRaw] = useState(false);
-  // The terminal mounts on first visit and then stays, so hiding the tab doesn't end the shell.
-  const [terminalOpened, setTerminalOpened] = useState(false);
-  const [browserOpened, setBrowserOpened] = useState(false);
   const [splitTab, setSplitTab] = useState<InspectorTab | null>(null);
   const [floating, setFloating] = useState(false);
   const [floatPosition, setFloatPosition] = useState<{ left: number; top: number } | null>(null);
@@ -186,11 +242,197 @@ export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false,
   const [loadedLayout, setLoadedLayout] = useState<InspectorLayoutSnapshot | null>(null);
   const onTabRef = useRef(onTab);
   onTabRef.current = onTab;
-  useEffect(() => { if (tab === 'terminal') setTerminalOpened(true); if (tab === 'browser') setBrowserOpened(true); }, [tab]);
-  const showingTranscript = ['overview', 'trajectory', 'stats', 'history', 'dashboard'].includes(tab);
+
+  // Side-panel tab and width preferences follow the workspace across its conversations.
+  const memoryOwner = workspace?.trim() || worktree?.path || conversationId;
+  const resize = useResizableWidth(memoryOwner);
+  const tabs: Array<[InspectorTab, string]> = composeInspectorTabs([
+    ['overview', '任务概览'], ['artifacts', `产物${artifacts.length ? ` ${artifacts.length}` : ''}`], ['deliverables', '交付物'], ['activity', '步骤'], ['trajectory', '轨迹'], ['stats', '统计'], ['goals', '计划目标'], ['approvals', '审批审计'], ['changes', '改动'], ['rollout', '运行记录'], ['android', 'Android'], ['files', '文件'], ['treemap', '树图'], ['preview', '预览'], ['canvas', '画布'], ['specs', '规格'], ['terminal', '终端'], ['browser', '浏览器'], ['pluginui', '插件页面'], ['context', '上下文'], ['history', '会话检查'], ['processes', '进程'], ['dashboard', '看板'], ['inbox', t('队列')],
+  ], listInspectorTabs());
+  const tabIds = ['tabs', ...tabs.map(([id]) => id)].join('|');
+  const validLayoutTabs = useMemo(() => new Set(tabIds.split('|')), [tabIds]);
+  const defaultPrimaryKinds = tabs.filter(([id], index) => index < 4 || id === 'goals').map(([id]) => id);
+
+  const [instances, setInstances] = useState<InspectorInstance[]>(() => {
+    const tabBarState = readTabBar(memoryOwner, defaultPrimaryKinds);
+    const fallback = tabBarState.order.filter((id) => !tabBarState.closed.includes(id));
+    const list = readInspectorInstances(memoryOwner, validLayoutTabs, fallback.length ? fallback : ['tabs']);
+    if (tab === 'files' && previewPath) {
+      const id = inspectorInstanceId('files', previewPath);
+      if (!list.some((item) => item.id === id)) list.push({ id, kind: 'files', filePath: previewPath });
+    }
+    if (!list.some((item) => item.kind === tab)) list.push({ id: inspectorInstanceId(tab), kind: tab });
+    return list;
+  });
+  const [activeInstanceId, setActiveInstanceId] = useState('');
+  const [mountedInstances, setMountedInstances] = useState<Record<string, boolean>>({});
+  const [instanceOwner, setInstanceOwner] = useState(memoryOwner);
+  const [draggedInstance, setDraggedInstance] = useState('');
+  const [tabBarOverflow, setTabBarOverflow] = useState({ left: false, right: false });
+  const tabBarRef = useRef<HTMLDivElement>(null);
+  const instanceTabRefs = useRef(new Map<string, HTMLButtonElement>());
+  const pendingInstanceRef = useRef('');
+  const lastTabRef = useRef('');
+  const lastPreviewRef = useRef('');
+
+  useEffect(() => {
+    const tabBarState = readTabBar(memoryOwner, defaultPrimaryKinds);
+    const fallback = tabBarState.order.filter((id) => !tabBarState.closed.includes(id));
+    const list = readInspectorInstances(memoryOwner, validLayoutTabs, fallback.length ? fallback : ['tabs']);
+    if (tab === 'files' && previewPath) {
+      const id = inspectorInstanceId('files', previewPath);
+      if (!list.some((item) => item.id === id)) list.push({ id, kind: 'files', filePath: previewPath });
+    }
+    if (!list.some((item) => item.kind === tab)) list.push({ id: inspectorInstanceId(tab), kind: tab });
+    setInstances(list);
+    const preferred = loadedLayout?.conversationId === memoryOwner ? loadedLayout.layout.tab : '';
+    const target = list.find((item) => item.kind === preferred) ?? list[0];
+    setActiveInstanceId(target?.id ?? '');
+    setMountedInstances(target ? { [target.id]: true } : {});
+    setInstanceOwner(memoryOwner);
+    // The layout snapshot is loaded by the effect below; memoryOwner changes are what reset tabs.
+  }, [memoryOwner]);
+  useEffect(() => {
+    if (instanceOwner === memoryOwner && instances.length) writeInspectorInstances(memoryOwner, instances);
+  }, [instanceOwner, memoryOwner, instances]);
+
+  useEffect(() => {
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    const snapshot = layoutPersistence.activate(memoryOwner, validLayoutTabs, viewport);
+    const { layout } = snapshot;
+    onTabRef.current(layout.tab);
+    setSplitTab(layout.splitTab);
+    setFloating(layout.floating);
+    setFloatPosition(layout.floatPosition);
+    setLoadedLayout(snapshot);
+  }, [memoryOwner, layoutPersistence, validLayoutTabs]);
+  useEffect(() => {
+    if (!loadedLayout || loadedLayout.conversationId !== memoryOwner) return;
+    layoutPersistence.persist(loadedLayout, { version: 1, tab: activeInstanceId ? (instances.find((item) => item.id === activeInstanceId)?.kind ?? tab) : tab, splitTab, floating, floatPosition },
+      validLayoutTabs, { width: window.innerWidth, height: window.innerHeight });
+  }, [memoryOwner, layoutPersistence, loadedLayout, tab, activeInstanceId, instances, splitTab, floating, floatPosition, validLayoutTabs]);
+
+  const ensureInstance = useCallback((kind: InspectorTab, options: { filePath?: string; url?: string; forceNew?: boolean } = {}) => {
+    const key = options.filePath ?? options.url;
+    const id = options.forceNew ? inspectorInstanceId(kind, `${key ?? ''}~${crypto.randomUUID()}`) : inspectorInstanceId(kind, key);
+    let target = options.forceNew ? undefined : instances.find((item) => item.id === id);
+    if (!target && kind === 'browser' && !key) target = instances.find((item) => item.kind === 'browser' && !item.url);
+    if (!target) {
+      target = { id, kind, ...(options.filePath ? { filePath: options.filePath } : {}), ...(options.url ? { url: options.url } : {}) };
+      const created = target;
+      setInstances((current) => current.some((item) => item.id === created.id) ? current : [...current, created]);
+    }
+    const targetId = target.id;
+    setActiveInstanceId(targetId);
+    setMountedInstances((current) => current[targetId] ? current : { ...current, [targetId]: true });
+    return target;
+  }, [instances]);
+
+  useEffect(() => {
+    const previous = lastTabRef.current;
+    lastTabRef.current = tab;
+    const pending = pendingInstanceRef.current;
+    if (pending) {
+      pendingInstanceRef.current = '';
+      if (instances.some((item) => item.id === pending)) { setActiveInstanceId(pending); return; }
+    }
+    if (tab === 'files' && previewPath) { ensureInstance('files', { filePath: previewPath }); return; }
+    if (tab === 'browser' && browserUrl && previous !== 'browser') { ensureInstance('browser', { url: browserUrl }); return; }
+    ensureInstance(tab);
+    // Only external tab-kind changes retarget the instance; instance activation updates internally.
+  }, [tab]);
+  useEffect(() => {
+    if (lastPreviewRef.current === previewPath) return;
+    lastPreviewRef.current = previewPath;
+    if (!previewPath) return;
+    if (tab === 'files') ensureInstance('files', { filePath: previewPath });
+    else if (tab === 'preview') setInstances((current) => current.map((item) => item.kind === 'preview' ? { ...item, filePath: previewPath } : item));
+  }, [previewPath, tab]);
+  useEffect(() => {
+    if (tab !== 'browser' || !browserUrl) return;
+    setInstances((current) => {
+      const active = current.find((item) => item.id === activeInstanceId && item.kind === 'browser');
+      if (!active || active.url === browserUrl) return current;
+      return current.map((item) => item.id === active.id ? { ...item, url: browserUrl } : item);
+    });
+  }, [browserUrl, tab, activeInstanceId]);
+
+  const activeInstance = instances.find((item) => item.id === activeInstanceId) ?? instances.find((item) => item.kind === tab) ?? instances[0];
+  const activeKind = activeInstance?.kind ?? tab;
+  const instanceLabel = (instance: InspectorInstance) => {
+    if (instance.kind === 'files' || instance.kind === 'preview') {
+      const path = instance.filePath ?? '';
+      if (path) return path.split(/[\\/]/).filter(Boolean).at(-1) || path;
+    }
+    if (instance.kind === 'browser' && instance.url) {
+      try { return new URL(instance.url).host || instance.url; } catch { return instance.url; }
+    }
+    return tabs.find(([id]) => id === instance.kind)?.[1] ?? instance.kind;
+  };
+  const activateInstance = (instance: InspectorInstance) => {
+    setActiveInstanceId(instance.id);
+    setMountedInstances((current) => current[instance.id] ? current : { ...current, [instance.id]: true });
+    if (instance.kind !== tab) {
+      pendingInstanceRef.current = instance.id;
+      lastTabRef.current = instance.kind;
+      onTab(instance.kind);
+    }
+  };
+  const closeInstance = (id: string) => {
+    const index = instances.findIndex((item) => item.id === id);
+    if (index < 0) return;
+    const next = instances.filter((item) => item.id !== id);
+    setInstances(next);
+    setMountedInstances((current) => {
+      const copy = { ...current };
+      delete copy[id];
+      return copy;
+    });
+    if (id !== activeInstanceId) return;
+    const fallback = next[Math.min(index, next.length - 1)];
+    if (!fallback) { onClose(); return; }
+    setActiveInstanceId(fallback.id);
+    if (fallback.kind !== tab) {
+      pendingInstanceRef.current = fallback.id;
+      lastTabRef.current = fallback.kind;
+      onTab(fallback.kind);
+    }
+  };
+  const updateTabBarOverflow = () => {
+    const node = tabBarRef.current;
+    if (!node) return;
+    setTabBarOverflow({
+      left: node.scrollLeft > 2,
+      right: node.scrollLeft + node.clientWidth < node.scrollWidth - 2,
+    });
+  };
+  useEffect(() => { updateTabBarOverflow(); }, [instances.length, activeInstanceId]);
+  useEffect(() => {
+    const node = activeInstanceId ? instanceTabRefs.current.get(activeInstanceId) : undefined;
+    try { node?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' }); } catch { /* happy-dom and older webviews */ }
+  }, [activeInstanceId]);
+
+  const panelId = useId();
+  const dockRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    const owner = dockRef.current;
+    if (owner) return observeDockFocus(owner);
+  }, [conversationId]);
+  const defaultPrimarySet = new Set(defaultPrimaryKinds);
+  const extraTab = activeInstance && !defaultPrimarySet.has(activeInstance.kind) ? instanceLabel(activeInstance) : undefined;
+  const headerButton = 'pressable grid size-7 shrink-0 place-items-center rounded-md text-fg-2 hover:bg-hover hover:text-fg aria-pressed:bg-selected aria-pressed:text-heading';
+  const extensionTab = getInspectorTab(activeKind);
+  const splitExtension = splitTab ? getInspectorTab(splitTab) : undefined;
+  const wide = WIDE.includes(activeKind) || Boolean(extensionTab?.wide) || Boolean(getInspectorTabSlot(activeKind)?.wide);
+  const frameStyle = {
+    ...inspectorCssVars(activeKind),
+    ...(!fullScreenDiff && resize.width ? { width: resize.width } : {}),
+    ...(floating && floatPosition ? { left: floatPosition.left, top: floatPosition.top, right: 'auto', bottom: 'auto' } : {}),
+  } as CSSProperties;
+  const showingTranscript = ['overview', 'trajectory', 'stats', 'history', 'dashboard'].includes(activeKind);
   const messages: ConversationMessage[] = useAtlasStore((state) => showingTranscript
     ? state.conversationMessages[conversationId] ?? EMPTY_MESSAGES : EMPTY_MESSAGES);
-  const conversationRuns = useAtlasStore((state) => tab === 'dashboard' ? state.runs : EMPTY_RUNS);
+  const conversationRuns = useAtlasStore((state) => activeKind === 'dashboard' ? state.runs : EMPTY_RUNS);
   const events: AgentEvent[] = run?.events ?? [];
   const steps = useMemo(() => buildTimeline(events).flatMap((item) => item.kind === 'steps' ? item.steps : []), [events]);
   // Read-only projection of the props already in hand: transcript, current run steps, and its raw
@@ -215,58 +457,118 @@ export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false,
     window.addEventListener('pointermove', move);
     window.addEventListener('pointerup', stop, { once: true });
   };
+  const openTabKind = (kind: InspectorTab) => {
+    if (kind === 'files') ensureInstance('files', { filePath: previewPath || undefined, forceNew: true });
+    else if (kind === 'browser') ensureInstance('browser', { url: browserUrl || undefined, forceNew: true });
+    else ensureInstance(kind);
+  };
+  const renderPanelContent = (instance: InspectorInstance) => {
+    const kind = instance.kind;
+    const extension = getInspectorTab(kind);
+    return <>
+      {kind === 'tabs' && <section aria-label={t("任务面板标签概览")} className="grid grid-cols-[repeat(auto-fit,minmax(min(122px,100%),1fr))] gap-2">
+        {tabs.map(([id, label]) => <button key={id} type="button" onClick={() => openTabKind(id)} className="pressable flex min-h-12 flex-col items-start justify-center gap-0.5 rounded-lg bg-sunken/60 p-2.5 text-left hover:bg-hover">
+          <span className="text-[13px] font-medium text-fg">{label}</span><span className="text-[11.5px] tabular-nums text-fg-3">{id === 'artifacts' ? t(`${artifacts.length} 个产物`) : id === 'activity' ? t(`${steps.length} 个当前步骤`) : id === 'changes' && run ? RUN_LABEL[run.status] ?? run.status : null}</span>
+        </button>)}
+      </section>}
+      {kind === 'overview' && <div className="grid gap-4">
+        <TaskOverviewPanel events={events} artifacts={artifacts} messages={messages} onTab={(next) => openTabKind(next)} />
+        {apiBaseUrl && <ExternalAgentTasksCard apiBaseUrl={apiBaseUrl} defaultCwd={workspace ?? ''} onToast={onToast} />}
+      </div>}
+      {kind === 'artifacts' && <div className="grid gap-2">
+        {artifacts.length ? <>
+          {artifacts.map((artifact) => <button key={artifact.id} type="button" onClick={() => setSelected(artifact.id === selected ? '' : artifact.id)}
+            className={cn('pressable card-surface flex items-start gap-3 rounded-xl p-3 text-left', selected === artifact.id && 'shadow-[inset_0_0_0_1px_var(--brand)]')}>
+            <FileText size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-brand" />
+            <span className="min-w-0"><b className="block truncate text-[13.5px] font-medium text-fg" title={artifact.name}>{artifact.name}</b><small className="block truncate text-[12px] text-fg-3" title={artifact.path ?? artifact.type}>{artifact.path ?? artifact.type}</small></span>
+          </button>)}
+          {current?.summary && <p className="mt-2 rounded-xl bg-sunken p-3 text-[13px] leading-[1.7] text-fg-2">{current.summary}</p>}
+          {current?.path && <ArtifactActions path={current.path} root={worktree?.path ?? workspace ?? ''} onPreview={onPreview} />}
+        </> : <Empty title={t("还没有产物")} body={t("Atlas 写出或改动的文件、生成的报告会出现在这里。")} />}
+        <ArtifactSitesPanel apiBaseUrl={apiBaseUrl} workspace={worktree?.path ?? workspace ?? ''} artifact={current} onPreview={onPreview} onToast={onToast} />
+      </div>}
+      {kind === 'deliverables' && <DeliverablesPanel conversationId={conversationId} apiBaseUrl={apiBaseUrl} connected={connected}
+        workspace={worktree?.path ?? workspace ?? null} onToast={onToast} refreshKey={refreshKey} presentedSequence={presentedSequence} />}
 
-  // Side-panel tab and width preferences follow the workspace across its conversations.
-  const memoryOwner = workspace?.trim() || worktree?.path || conversationId;
-  const resize = useResizableWidth(memoryOwner);
-  const tabs: Array<[InspectorTab, string]> = composeInspectorTabs([
-    ['overview', '任务概览'], ['artifacts', `产物${artifacts.length ? ` ${artifacts.length}` : ''}`], ['deliverables', '交付物'], ['activity', '步骤'], ['trajectory', '轨迹'], ['stats', '统计'], ['goals', '计划目标'], ['approvals', '审批审计'], ['changes', '改动'], ['rollout', '运行记录'], ['android', 'Android'], ['files', '文件'], ['treemap', '树图'], ['preview', '预览'], ['canvas', '画布'], ['specs', '规格'], ['terminal', '终端'], ['browser', '浏览器'], ['pluginui', '插件页面'], ['context', '上下文'], ['history', '会话检查'], ['processes', '进程'], ['dashboard', '看板'], ['inbox', t('队列')],
-  ], listInspectorTabs());
-  const tabIds = ['tabs', ...tabs.map(([id]) => id)].join('|');
-  const validLayoutTabs = useMemo(() => new Set(tabIds.split('|')), [tabIds]);
-  useEffect(() => {
-    const viewport = { width: window.innerWidth, height: window.innerHeight };
-    const snapshot = layoutPersistence.activate(memoryOwner, validLayoutTabs, viewport);
-    const { layout } = snapshot;
-    onTabRef.current(layout.tab);
-    setSplitTab(layout.splitTab);
-    setFloating(layout.floating);
-    setFloatPosition(layout.floatPosition);
-    setLoadedLayout(snapshot);
-  }, [memoryOwner, layoutPersistence, validLayoutTabs]);
-  useEffect(() => {
-    if (!loadedLayout || loadedLayout.conversationId !== memoryOwner) return;
-    layoutPersistence.persist(loadedLayout, { version: 1, tab, splitTab, floating, floatPosition },
-      validLayoutTabs, { width: window.innerWidth, height: window.innerHeight });
-  }, [memoryOwner, layoutPersistence, loadedLayout, tab, splitTab, floating, floatPosition, validLayoutTabs]);
-  const primaryTabs = tabs.filter(([id], index) => index < 4 || id === 'goals');
-  const availablePrimaryIds = primaryTabs.map(([id]) => id);
-  const availablePrimaryKey = availablePrimaryIds.join('|');
-  const [tabBar, setTabBar] = useState<InspectorTabBarState>(() => readTabBar(memoryOwner, availablePrimaryIds));
-  const tabBarRef = useRef<HTMLDivElement>(null);
-  const [draggedTab, setDraggedTab] = useState('');
-  useEffect(() => { setTabBar(readTabBar(memoryOwner, availablePrimaryIds)); }, [memoryOwner, availablePrimaryKey]);
-  const visiblePrimaryTabs = tabBar.order.filter((id) => availablePrimaryIds.includes(id) && !tabBar.closed.includes(id))
-    .map((id) => primaryTabs.find(([candidate]) => candidate === id)!).filter(Boolean);
-  const updateTabBar = (next: InspectorTabBarState) => { setTabBar(next); writeTabBar(memoryOwner, next); };
-  const selectedPrimary = primaryTabs.some(([id]) => id === tab);
-  const panelId = useId();
-  const dockRef = useRef<HTMLElement>(null);
-  useEffect(() => {
-    const owner = dockRef.current;
-    if (owner) return observeDockFocus(owner);
-  }, [conversationId]);
-  const extraTab = selectedPrimary ? undefined : tabs.find(([id]) => id === tab);
-  const headerButton = 'pressable grid size-7 shrink-0 place-items-center rounded-md text-fg-2 hover:bg-hover hover:text-fg aria-pressed:bg-selected aria-pressed:text-heading';
-  const extensionTab = getInspectorTab(tab);
-  const splitExtension = splitTab ? getInspectorTab(splitTab) : undefined;
-  const wide = WIDE.includes(tab) || Boolean(extensionTab?.wide) || Boolean(getInspectorTabSlot(tab)?.wide);
-  const frameStyle = {
-    ...inspectorCssVars(tab),
-    ...(!fullScreenDiff && resize.width ? { width: resize.width } : {}),
-    ...(floating && floatPosition ? { left: floatPosition.left, top: floatPosition.top, right: 'auto', bottom: 'auto' } : {}),
-  } as CSSProperties;
-  return <aside ref={dockRef} tabIndex={-1} {...inspectorSlotAttributes(tab)} data-atlas-inspector="" aria-label={fullScreenDiff ? '全屏差异查看器' : '任务面板'} style={frameStyle}
+      {kind === 'activity' && (run ? <>
+        {steps.length ? <ol className="m-0 grid list-none gap-2.5 p-0">
+          {steps.map((step) => <li key={step.id} className="grid grid-cols-[10px_minmax(0,1fr)] gap-2.5 text-[13px]">
+            <span className={cn('mt-[7px] size-2 rounded-full', step.state === 'failed' ? 'bg-danger' : step.state === 'running' ? 'bg-brand' : 'bg-ok')} />
+            <span className="min-w-0"><span className="text-fg">{step.verb}</span>{step.target && <code className="ml-1.5 [overflow-wrap:anywhere] font-mono text-[11.5px] text-fg-2" translate="no">{step.target}</code>}
+              <small className="block text-[11.5px] tabular-nums text-fg-3">{new Date(step.startedAt).toLocaleTimeString()}{step.endedAt ? `，${duration(step.startedAt, step.endedAt)}` : ''}</small></span>
+          </li>)}
+        </ol> : <Empty title={t("这次没有调用工具")} body={t("Atlas 直接回答了，没有读文件或运行命令。")} />}
+        <button type="button" aria-expanded={raw} onClick={() => setRaw((value) => !value)} className="mt-5 text-[12px] tabular-nums text-fg-3 underline decoration-line-strong underline-offset-[3px] hover:text-fg">{raw ? t("收起原始事件") : t(`查看原始事件（${events.length}）`)}</button>
+        {raw && <ul className="mt-2 grid list-none gap-1 p-0 font-mono text-[11.5px] text-fg-3">{events.map((event) => {
+          const line = `${new Date(event.timestamp).toLocaleTimeString()} ${event.type} ${String(event.data.name ?? event.data.phase ?? event.data.status ?? '')}`;
+          return <li key={event.id} className="truncate tabular-nums" title={line}>{line}</li>;
+        })}</ul>}
+      </> : <Empty title={t("还没有开始")} body={t("发出一个任务后，Atlas 做的每一步都会记在这里。")} />)}
+
+      {kind === 'trajectory' && <TrajectoryPanel events={events} messages={messages} conversationId={conversationId} runStatus={run?.status}
+        eventsTruncated={run?.eventsTruncated} droppedEventCount={run?.droppedEventCount} />}
+
+      {kind === 'stats' && <StatsView snapshot={statsSnapshot} />}
+      {kind === 'history' && <InspectorSessionHistory key={`${conversationId}:${instance.id}`} conversationId={conversationId}
+        events={events} stats={statsSnapshot} username={username} />}
+
+      {kind === 'goals' && <GoalPlanPanel apiBaseUrl={apiBaseUrl} connected={connected} conversationId={conversationId} events={events} onToast={onToast} refreshKey={refreshKey} />}
+
+      {kind === 'approvals' && <div className="grid gap-4"><InspectorApprovalLinks apiBaseUrl={apiBaseUrl} connected={connected} /><ApprovalInspectorPanel apiBaseUrl={apiBaseUrl} connected={connected} /><FeedbackAuditPanel apiBaseUrl={apiBaseUrl} connected={connected} refreshKey={refreshKey} /></div>}
+
+      {kind === 'changes' && <ChangesPanel runId={run?.id} runStatus={run?.status} apiBaseUrl={apiBaseUrl} connected={connected} onToast={onToast} onAsk={onAsk} workspace={worktree?.path ?? workspace} fullscreen={fullScreenDiff} onOpenFullscreen={() => onFullScreenDiffChange?.(true)} />}
+      {kind === 'rollout' && <RolloutPanel runId={run?.id} apiBaseUrl={apiBaseUrl} conversationId={conversationId} />}
+      {kind === 'android' && <AndroidEmulatorPanel apiBaseUrl={apiBaseUrl} workspace={worktree?.path ?? workspace} connected={connected} />}
+
+      {kind === 'specs' && <SpecsPanel workspace={worktree?.path ?? workspace} onChooseWorkspace={onChooseWorkspace} refreshKey={refreshKey} onAsk={onAsk} />}
+      {kind === 'files' && <FilesPanel workspace={worktree?.path ?? workspace} onChooseWorkspace={onChooseWorkspace} refreshKey={refreshKey} onPreview={onPreview} runEvents={run?.events} onShowChanges={() => ensureInstance('changes')} initialFilePath={instance.filePath ?? ''} onCiteToChat={onCiteToChat} onToast={onToast} />}
+      {kind === 'treemap' && <RepoTreemapPanel workspace={worktree?.path ?? workspace} onChooseWorkspace={onChooseWorkspace} onOpenFile={(path) => { useAtlasStore.getState().requestFileOpen(path); ensureInstance('files', { filePath: path }); }} />}
+      {kind === 'preview' && <FilesPanel workspace={worktree?.path ?? workspace} onChooseWorkspace={onChooseWorkspace} refreshKey={refreshKey} onPreview={onPreview} previewOnly previewPath={instance.filePath ?? previewPath} onCiteToChat={onCiteToChat} onToast={onToast} />}
+      {kind === 'canvas' && <AgentCanvasPanel events={canvasEvents} />}
+
+      {kind === 'terminal' && <div className="h-full">
+        {/* Terminal and browser get an opaque workbench surface: no glass-on-glass grey. */}
+        <div className="inspector-panel-surface h-full min-h-0 overflow-hidden rounded-xl p-2">
+          {workspace || !connected ? connected
+            ? <TerminalPanel conversationId={conversationId} cwd={workspace!} active={instance.id === activeInstanceId} command={scopedTerminalCommand} onSendToAtlas={onSendToAtlas} />
+            : <Empty title={t("后端没有连接")} body={t("连上 Atlas 后端后才能打开终端。")} />
+            : <Empty title={t("先选工作目录")} body={t("终端会在这个会话的工作目录里打开。")} icon={<FolderOpen size={22} aria-hidden="true" />}
+              action={<button type="button" onClick={onChooseWorkspace} className="primary-fill inline-flex h-8 items-center gap-2 rounded-lg px-3.5 text-[13px] font-medium"><FolderOpen size={15} aria-hidden="true" />{t("选择文件夹")}</button>} />}
+        </div>
+      </div>}
+
+      {kind === 'browser' && <div className="h-full">
+        <div className="inspector-panel-surface h-full min-h-0 overflow-hidden rounded-xl p-2">
+          <BrowserPanel url={instance.url ?? ''} onUrl={(url) => { setInstances((items) => items.map((item) => item.id === instance.id ? { ...item, url } : item)); onBrowserUrl(url); }}
+            suggestions={browserSuggestions} onPick={onPick} onToast={onToast} onAsk={onAsk}
+            workspace={worktree?.path ?? workspace}
+            apiBaseUrl={apiBaseUrl} runId={run?.id} events={events} />
+        </div>
+      </div>}
+
+      {kind === 'pluginui' && <div className="h-full min-h-0 overflow-auto">
+        <PluginUiPanel apiBaseUrl={apiBaseUrl} sessionId={conversationId} />
+      </div>}
+
+      {kind === 'processes' && <ProcessesPanel onToast={onToast} />}
+
+      {kind === 'dashboard' && <SessionDashboardPanel apiBaseUrl={apiBaseUrl} conversationId={conversationId} messages={messages} steps={dashboardSteps} />}
+      {kind === 'inbox' && <InboxPanel apiBaseUrl={apiBaseUrl} conversationId={conversationId} />}
+
+      {kind === 'context' && <ContextTab conversationTitle={conversationTitle} modelName={modelName} run={run} tools={tools} skills={skills} activeSkills={activeSkills}
+        capabilities={capabilities} workspace={workspace} onChooseWorkspace={onChooseWorkspace} connected={connected}
+        conversationId={conversationId} worktree={worktree} onWorktreeChanged={onWorktreeChanged} onToast={onToast} onPreview={onPreview} onAsk={onAsk} />}
+      {extension && kind !== 'stats' && <SlotErrorBoundary
+        slotName={extension.label}
+        owner={getInspectorTabOwner(extension.id)}
+        compact
+      >
+        <SlotContent render={extension.render} context={{ conversationId, apiBaseUrl, connected, workspace, onToast }} />
+      </SlotErrorBoundary>}
+    </>;
+  };
+  const panelInstances = instances.filter((instance) => mountedInstances[instance.id] || instance.id === activeInstance?.id);
+  return <aside ref={dockRef} tabIndex={-1} {...inspectorSlotAttributes(activeKind)} data-atlas-inspector="" aria-label={fullScreenDiff ? '全屏差异查看器' : '任务面板'} style={frameStyle}
     className={cn('glass-panel relative flex shrink-0 flex-col overflow-hidden rounded-2xl', fullScreenDiff ? 'fixed inset-3 z-40 min-w-0' : floating ? 'fixed bottom-4 right-4 top-14 z-40 min-w-0 w-[min(620px,82vw)]' : 'min-w-0', !fullScreenDiff && !floating && !resize.width && (wide ? 'w-[min(480px,62vw)]' : 'w-[min(340px,62vw)]'))}>
     {!fullScreenDiff && <div role="separator" aria-orientation="vertical" aria-label={t("拖动或使用方向键调整任务面板宽度，双击恢复自动")} aria-valuemin={widthLimits().min} aria-valuemax={widthLimits().max} aria-valuenow={Math.min(widthLimits().max, Math.max(widthLimits().min, resize.width ?? (wide ? 480 : 340)))} tabIndex={0} title={t("拖动或用方向键调整宽度，双击恢复自动")}
       onPointerDown={resize.start} onDoubleClick={resize.reset} onKeyDown={resize.resizeByKeyboard}
@@ -285,152 +587,81 @@ export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false,
             <strong className="shrink-0 text-[13px] font-semibold text-heading">{t(`任务面板`)}</strong>
             {extraTab && <span className="min-w-0 truncate text-[11.5px] text-fg-2" title={extraTab[1]}>{extraTab[1]}</span>}
           </div>
-          <button type="button" aria-label={t("查看任务面板标签概览")} title={t("所有标签")} aria-pressed={tab === 'tabs'} onClick={() => onTab('tabs')} className={headerButton}><LayoutGrid size={15} aria-hidden="true" /></button>
+          <button type="button" aria-label={t("查看任务面板标签概览")} title={t("所有标签")} aria-pressed={activeKind === 'tabs'} onClick={() => ensureInstance('tabs')} className={headerButton}><LayoutGrid size={15} aria-hidden="true" /></button>
           <button type="button" aria-label={splitTab ? '关闭分屏' : '拆分任务面板'} title={splitTab ? '关闭分屏' : '拆分任务面板'} aria-pressed={Boolean(splitTab)} onClick={() => setSplitTab((current) => current ? null : 'overview')} className={headerButton}><Columns2 size={15} aria-hidden="true" /></button>
           <button type="button" aria-label={floating ? '停靠任务面板' : '浮动任务面板'} title={floating ? '停靠任务面板' : '浮动任务面板'} aria-pressed={floating} onClick={() => setFloating((value) => !value)} className={headerButton}><PanelRight size={15} aria-hidden="true" /></button>
         </>}
         <button type="button" aria-label={fullScreenDiff ? '关闭差异查看器' : '收起任务面板'} title={fullScreenDiff ? '关闭差异查看器' : '收起任务面板'} onClick={onClose} className={headerButton}><X size={15} aria-hidden="true" /></button>
       </div>
       {!fullScreenDiff && <div className="flex min-w-0 items-center gap-1 px-2 pb-2">
-        <div ref={tabBarRef} className="flex min-w-0 flex-1 gap-0.5 overflow-x-auto" role="tablist" aria-label={t("任务面板常用标签")}>
-        {visiblePrimaryTabs.map(([id, label], index) => <div key={id} draggable className="group relative flex min-w-[60px] flex-1">
-          <button type="button" role="tab" aria-label={label} aria-selected={tab === id} aria-controls={panelId} title={label} tabIndex={tab === id || (index === 0 && !selectedPrimary) ? 0 : -1} onClick={() => onTab(id)}
-          onDragStart={(event) => { setDraggedTab(id); event.dataTransfer.setData('text/plain', id); event.dataTransfer.effectAllowed = 'move'; }}
-          onDragOver={(event) => event.preventDefault()}
-          onDrop={(event) => {
-            event.preventDefault();
-            const source = event.dataTransfer.getData('text/plain') || draggedTab;
-            if (!source || source === id) return;
-            const order = visiblePrimaryTabs.map(([tabId]) => tabId);
-            const from = order.indexOf(source), to = order.indexOf(id);
-            if (from < 0 || to < 0) return;
-            order.splice(from, 1); order.splice(to, 0, source);
-            updateTabBar({ ...tabBar, order: [...order, ...tabBar.order.filter((tabId) => !order.includes(tabId))] });
-            setDraggedTab('');
-          }}
-          onKeyDown={(event) => {
-            const last = visiblePrimaryTabs.length - 1;
-            const next = event.key === 'ArrowRight' ? (index + 1) % visiblePrimaryTabs.length : event.key === 'ArrowLeft' ? (index + last) % visiblePrimaryTabs.length : event.key === 'Home' ? 0 : event.key === 'End' ? last : null;
-            if (next === null) return;
-            event.preventDefault();
-            onTab(visiblePrimaryTabs[next][0]);
-            tabBarRef.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
-          }}
-          className={cn('pressable min-h-8 min-w-0 flex-1 overflow-hidden rounded-md px-0.5 pr-5 text-[11.5px] [overflow-wrap:anywhere]', tab === id ? 'bg-selected font-semibold text-heading' : 'text-fg-2 hover:bg-hover hover:text-fg')}>{label}</button>
-          <button type="button" aria-label={t(`关闭${label}标签`)} title={t(`关闭${label}标签`)} onClick={() => {
-            const next = { ...tabBar, closed: [...tabBar.closed, id] };
-            updateTabBar(next);
-            if (tab === id) onTab(visiblePrimaryTabs.find(([candidate]) => candidate !== id)?.[0] ?? 'tabs');
-          }} className="absolute right-0.5 top-1/2 hidden size-5 -translate-y-1/2 rounded text-fg-3 hover:bg-hover hover:text-fg group-hover:grid place-items-center"><X size={11} aria-hidden="true" /></button>
-        </div>)}
+        {tabBarOverflow.left && <button type="button" aria-label={t("向左滚动标签")} title={t("向左滚动标签")} onClick={() => tabBarRef.current?.scrollBy({ left: -120, behavior: 'smooth' })} className="pressable grid size-6 shrink-0 place-items-center rounded text-fg-3 hover:bg-hover hover:text-fg"><ChevronLeft size={12} aria-hidden="true" /></button>}
+        <div ref={tabBarRef} onScroll={updateTabBarOverflow} className="flex min-w-0 flex-1 gap-0.5 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" role="tablist" aria-label={t("任务面板实例标签")} data-inspector-tabstrip>
+        {instances.map((instance, index) => {
+          const label = instanceLabel(instance);
+          const active = instance.id === activeInstance?.id;
+          return <div key={instance.id} data-inspector-instance={instance.id} draggable
+            onDragStart={(event) => { setDraggedInstance(instance.id); event.dataTransfer.setData('text/plain', instance.id); event.dataTransfer.effectAllowed = 'move'; }}
+            onDragEnd={() => setDraggedInstance('')}
+            onDragOver={(event) => event.preventDefault()}
+            onDrop={(event) => {
+              event.preventDefault();
+              const source = event.dataTransfer.getData('text/plain') || draggedInstance;
+              if (!source || source === instance.id) return;
+              setInstances((current) => {
+                const order = moveInspectorInstanceBefore(current.map((item) => item.id), source, instance.id);
+                return order.map((id) => current.find((item) => item.id === id)!).filter(Boolean);
+              });
+              setDraggedInstance('');
+            }}
+            className="group relative flex min-w-[60px] max-w-[156px] flex-1">
+            <button ref={(node) => { if (node) instanceTabRefs.current.set(instance.id, node); else instanceTabRefs.current.delete(instance.id); }}
+              type="button" role="tab" aria-label={label} aria-selected={active} aria-controls={panelId} title={label}
+              tabIndex={active || (index === 0 && !activeInstance) ? 0 : -1}
+              onClick={(event) => { if (event.button === 1) return; activateInstance(instance); }}
+              onAuxClick={(event) => { if (event.button !== 1) return; event.preventDefault(); event.stopPropagation(); closeInstance(instance.id); }}
+              onKeyDown={(event) => {
+                const last = instances.length - 1;
+                const next = event.key === 'ArrowRight' ? (index + 1) % instances.length : event.key === 'ArrowLeft' ? (index + last) % instances.length : event.key === 'Home' ? 0 : event.key === 'End' ? last : null;
+                if (next === null) return;
+                event.preventDefault();
+                activateInstance(instances[next]);
+                instanceTabRefs.current.get(instances[next].id)?.focus();
+              }}
+              className={cn('pressable min-h-8 min-w-0 flex-1 overflow-hidden rounded-md px-2 pr-5 text-left text-[11.5px]', active ? 'bg-selected font-semibold text-heading' : 'text-fg-2 hover:bg-hover hover:text-fg')}><span className="block truncate">{label}</span></button>
+            <button type="button" aria-label={t(`关闭${label}标签`)} title={t(`关闭${label}标签`)} onClick={(event) => { event.preventDefault(); event.stopPropagation(); closeInstance(instance.id); }}
+              className="absolute right-0.5 top-1/2 hidden size-5 -translate-y-1/2 place-items-center rounded text-fg-3 hover:bg-hover hover:text-fg group-hover:grid group-focus-within:grid"><X size={11} aria-hidden="true" /></button>
+          </div>;
+        })}
         </div>
-        <button type="button" aria-label={t("添加任务面板标签")} title={t("添加任务面板标签")} onClick={() => updateTabBar({ ...tabBar, closed: [] })} className={headerButton}><Plus size={14} aria-hidden="true" /></button>
+        {tabBarOverflow.right && <button type="button" aria-label={t("向右滚动标签")} title={t("向右滚动标签")} onClick={() => tabBarRef.current?.scrollBy({ left: 120, behavior: 'smooth' })} className="pressable grid size-6 shrink-0 place-items-center rounded text-fg-3 hover:bg-hover hover:text-fg"><ChevronRight size={12} aria-hidden="true" /></button>}
+        <Menu>
+          <MenuTrigger asChild><button type="button" aria-label={t("添加任务面板标签")} title={t("添加任务面板标签")} className={headerButton}><Plus size={14} aria-hidden="true" /></button></MenuTrigger>
+          <MenuContent align="end" className="min-w-[190px]">
+            <MenuLabel>{t("新建实例")}</MenuLabel>
+            <MenuItem onSelect={() => ensureInstance('files', { filePath: previewPath || undefined, forceNew: true })}><FileText />{t("新建文件实例")}</MenuItem>
+            <MenuItem onSelect={() => ensureInstance('browser', { url: browserUrl || undefined, forceNew: true })}><Globe />{t("新建网页实例")}</MenuItem>
+            <MenuItem onSelect={() => ensureInstance('terminal', { forceNew: true })}><Terminal />{t("新建终端实例")}</MenuItem>
+            <MenuItem onSelect={() => ensureInstance('changes', { forceNew: true })}><Columns2 />{t("新建改动面板实例")}</MenuItem>
+            <MenuSeparator />
+            <MenuItem onSelect={() => ensureInstance('tabs')}><LayoutGrid />{t("所有标签")}</MenuItem>
+          </MenuContent>
+        </Menu>
       </div>}
     </div>
 
     <div className={cn('grid min-h-0 flex-1 grid-rows-[minmax(0,1fr)]', splitTab && 'grid-cols-[minmax(0,1fr)_minmax(0,1fr)] divide-x divide-line')}>
-    <div id={panelId} tabIndex={-1} data-inspector-pane={tab} data-dock-pane="primary" data-dock-occurrence={tab} role="tabpanel" aria-label={tabs.find(([id]) => id === tab)?.[1] ?? '任务面板内容'} className="inspector-scroll min-h-0 scroll-contain overflow-auto p-4">
-      {tab === 'tabs' && <section aria-label={t("任务面板标签概览")} className="grid grid-cols-[repeat(auto-fit,minmax(min(122px,100%),1fr))] gap-2">
-        {tabs.map(([id, label]) => <button key={id} type="button" onClick={() => onTab(id)} className="pressable flex min-h-12 flex-col items-start justify-center gap-0.5 rounded-lg bg-sunken/60 p-2.5 text-left hover:bg-hover">
-          <span className="text-[13px] font-medium text-fg">{label}</span><span className="text-[11.5px] tabular-nums text-fg-3">{id === 'artifacts' ? t(`${artifacts.length} 个产物`) : id === 'activity' ? t(`${steps.length} 个当前步骤`) : id === 'changes' && run ? RUN_LABEL[run.status] ?? run.status : null}</span>
-        </button>)}
-      </section>}
-      {tab === 'overview' && <TaskOverviewPanel events={events} artifacts={artifacts} messages={messages} onTab={onTab} />}
-      {tab === 'artifacts' && <div className="grid gap-2">
-        {artifacts.length ? <>
-          {artifacts.map((artifact) => <button key={artifact.id} type="button" onClick={() => setSelected(artifact.id === selected ? '' : artifact.id)}
-            className={cn('pressable card-surface flex items-start gap-3 rounded-xl p-3 text-left', selected === artifact.id && 'shadow-[inset_0_0_0_1px_var(--brand)]')}>
-            <FileText size={16} aria-hidden="true" className="mt-0.5 shrink-0 text-brand" />
-            <span className="min-w-0"><b className="block truncate text-[13.5px] font-medium text-fg" title={artifact.name}>{artifact.name}</b><small className="block truncate text-[12px] text-fg-3" title={artifact.path ?? artifact.type}>{artifact.path ?? artifact.type}</small></span>
-          </button>)}
-          {current?.summary && <p className="mt-2 rounded-xl bg-sunken p-3 text-[13px] leading-[1.7] text-fg-2">{current.summary}</p>}
-          {current?.path && <ArtifactActions path={current.path} root={worktree?.path ?? workspace ?? ''} onPreview={onPreview} />}
-        </> : <Empty title={t("还没有产物")} body={t("Atlas 写出或改动的文件、生成的报告会出现在这里。")} />}
-        <ArtifactSitesPanel apiBaseUrl={apiBaseUrl} workspace={worktree?.path ?? workspace ?? ''} artifact={current} onPreview={onPreview} onToast={onToast} />
-      </div>}
-      {tab === 'deliverables' && <DeliverablesPanel conversationId={conversationId} apiBaseUrl={apiBaseUrl} connected={connected}
-        workspace={worktree?.path ?? workspace ?? null} onToast={onToast} refreshKey={refreshKey} presentedSequence={presentedSequence} />}
-
-      {tab === 'activity' && (run ? <>
-        {steps.length ? <ol className="m-0 grid list-none gap-2.5 p-0">
-          {steps.map((step) => <li key={step.id} className="grid grid-cols-[10px_minmax(0,1fr)] gap-2.5 text-[13px]">
-            <span className={cn('mt-[7px] size-2 rounded-full', step.state === 'failed' ? 'bg-danger' : step.state === 'running' ? 'bg-brand' : 'bg-ok')} />
-            <span className="min-w-0"><span className="text-fg">{step.verb}</span>{step.target && <code className="ml-1.5 [overflow-wrap:anywhere] font-mono text-[11.5px] text-fg-2" translate="no">{step.target}</code>}
-              <small className="block text-[11.5px] tabular-nums text-fg-3">{new Date(step.startedAt).toLocaleTimeString()}{step.endedAt ? `，${duration(step.startedAt, step.endedAt)}` : ''}</small></span>
-          </li>)}
-        </ol> : <Empty title={t("这次没有调用工具")} body={t("Atlas 直接回答了，没有读文件或运行命令。")} />}
-        <button type="button" aria-expanded={raw} onClick={() => setRaw((value) => !value)} className="mt-5 text-[12px] tabular-nums text-fg-3 underline decoration-line-strong underline-offset-[3px] hover:text-fg">{raw ? t("收起原始事件") : t(`查看原始事件（${events.length}）`)}</button>
-        {raw && <ul className="mt-2 grid list-none gap-1 p-0 font-mono text-[11.5px] text-fg-3">{events.map((event) => {
-          const line = `${new Date(event.timestamp).toLocaleTimeString()} ${event.type} ${String(event.data.name ?? event.data.phase ?? event.data.status ?? '')}`;
-          return <li key={event.id} className="truncate tabular-nums" title={line}>{line}</li>;
-        })}</ul>}
-      </> : <Empty title={t("还没有开始")} body={t("发出一个任务后，Atlas 做的每一步都会记在这里。")} />)}
-
-      {tab === 'trajectory' && <TrajectoryPanel events={events} messages={messages} conversationId={conversationId} runStatus={run?.status}
-        eventsTruncated={run?.eventsTruncated} droppedEventCount={run?.droppedEventCount} />}
-
-      {tab === 'stats' && <StatsView snapshot={statsSnapshot} />}
-      {tab === 'history' && <InspectorSessionHistory key={conversationId} conversationId={conversationId}
-        events={events} stats={statsSnapshot} username={username} />}
-
-      {tab === 'goals' && <GoalPlanPanel apiBaseUrl={apiBaseUrl} connected={connected} conversationId={conversationId} events={events} onToast={onToast} refreshKey={refreshKey} />}
-
-      {tab === 'approvals' && <div className="grid gap-4"><InspectorApprovalLinks apiBaseUrl={apiBaseUrl} connected={connected} /><ApprovalInspectorPanel apiBaseUrl={apiBaseUrl} connected={connected} /><FeedbackAuditPanel apiBaseUrl={apiBaseUrl} connected={connected} refreshKey={refreshKey} /></div>}
-
-      {tab === 'changes' && <ChangesPanel runId={run?.id} runStatus={run?.status} apiBaseUrl={apiBaseUrl} connected={connected} onToast={onToast} onAsk={onAsk} workspace={worktree?.path ?? workspace} fullscreen={fullScreenDiff} onOpenFullscreen={() => onFullScreenDiffChange?.(true)} />}
-      {tab === 'rollout' && <RolloutPanel runId={run?.id} apiBaseUrl={apiBaseUrl} conversationId={conversationId} />}
-      {tab === 'android' && <AndroidEmulatorPanel apiBaseUrl={apiBaseUrl} workspace={worktree?.path ?? workspace} connected={connected} />}
-
-      {tab === 'specs' && <SpecsPanel workspace={worktree?.path ?? workspace} onChooseWorkspace={onChooseWorkspace} refreshKey={refreshKey} onAsk={onAsk} />}
-      {tab === 'files' && <FilesPanel workspace={worktree?.path ?? workspace} onChooseWorkspace={onChooseWorkspace} refreshKey={refreshKey} onPreview={onPreview} runEvents={run?.events} onShowChanges={() => onTab('changes')} initialFilePath={previewPath} onCiteToChat={onCiteToChat} onToast={onToast} />}
-      {tab === 'treemap' && <RepoTreemapPanel workspace={worktree?.path ?? workspace} onChooseWorkspace={onChooseWorkspace} onOpenFile={(path) => { useAtlasStore.getState().requestFileOpen(path); onTab('files'); }} />}
-      {tab === 'preview' && <FilesPanel workspace={worktree?.path ?? workspace} onChooseWorkspace={onChooseWorkspace} refreshKey={refreshKey} onPreview={onPreview} previewOnly previewPath={previewPath} onCiteToChat={onCiteToChat} onToast={onToast} />}
-      {tab === 'canvas' && <AgentCanvasPanel events={canvasEvents} />}
-
-      {terminalOpened && <div className={cn('h-full', tab !== 'terminal' && 'hidden')}>
-        {/* Terminal and browser get an opaque workbench surface: no glass-on-glass grey. */}
-        <div className="inspector-panel-surface h-full min-h-0 overflow-hidden rounded-xl p-2">
-          {workspace || !connected ? connected
-            ? <TerminalPanel conversationId={conversationId} cwd={workspace!} active={tab === 'terminal'} command={scopedTerminalCommand} onSendToAtlas={onSendToAtlas} />
-            : <Empty title={t("后端没有连接")} body={t("连上 Atlas 后端后才能打开终端。")} />
-            : <Empty title={t("先选工作目录")} body={t("终端会在这个会话的工作目录里打开。")} icon={<FolderOpen size={22} aria-hidden="true" />}
-              action={<button type="button" onClick={onChooseWorkspace} className="primary-fill inline-flex h-8 items-center gap-2 rounded-lg px-3.5 text-[13px] font-medium"><FolderOpen size={15} aria-hidden="true" />{t("选择文件夹")}</button>} />}
-        </div>
-      </div>}
-
-      {browserOpened && <div className={cn('h-full', tab !== 'browser' && 'hidden')}>
-        <div className="inspector-panel-surface h-full min-h-0 overflow-hidden rounded-xl p-2">
-          <BrowserPanel url={browserUrl} onUrl={onBrowserUrl} suggestions={browserSuggestions} onPick={onPick} onToast={onToast} onAsk={onAsk}
-            workspace={worktree?.path ?? workspace}
-            apiBaseUrl={apiBaseUrl} runId={run?.id} events={events} />
-        </div>
-      </div>}
-
-      {tab === 'pluginui' && <div className="h-full min-h-0 overflow-auto">
-        <PluginUiPanel apiBaseUrl={apiBaseUrl} sessionId={conversationId} />
-      </div>}
-
-      {tab === 'processes' && <ProcessesPanel onToast={onToast} />}
-
-      {tab === 'dashboard' && <SessionDashboardPanel apiBaseUrl={apiBaseUrl} conversationId={conversationId} messages={messages} steps={dashboardSteps} />}
-      {tab === 'inbox' && <InboxPanel apiBaseUrl={apiBaseUrl} conversationId={conversationId} />}
-
-      {tab === 'context' && <ContextTab conversationTitle={conversationTitle} modelName={modelName} run={run} tools={tools} skills={skills} activeSkills={activeSkills}
-        capabilities={capabilities} workspace={workspace} onChooseWorkspace={onChooseWorkspace} connected={connected}
-        conversationId={conversationId} worktree={worktree} onWorktreeChanged={onWorktreeChanged} onToast={onToast} onPreview={onPreview} onAsk={onAsk} />}
-      {extensionTab && tab !== 'stats' && <SlotErrorBoundary
-        slotName={extensionTab.label}
-        owner={getInspectorTabOwner(extensionTab.id)}
-        compact
-      >
-        <SlotContent render={extensionTab.render} context={{ conversationId, apiBaseUrl, connected, workspace, onToast }} />
-      </SlotErrorBoundary>}
-    </div>
+    {panelInstances.map((instance) => {
+      const active = instance.id === activeInstance?.id;
+      return <div key={instance.id} id={active ? panelId : undefined} tabIndex={-1} data-inspector-instance-panel={instance.id} data-inspector-pane={instance.kind} data-dock-pane="primary" data-dock-occurrence={instance.id} role="tabpanel" aria-label={instanceLabel(instance)} hidden={!active}
+        className="inspector-scroll min-h-0 scroll-contain overflow-auto p-4">
+        {renderPanelContent(instance)}
+      </div>;
+    })}
     {splitTab && <section aria-label={t("分屏面板")} tabIndex={-1} data-dock-pane="split" data-dock-occurrence={splitTab} className="flex min-h-0 flex-col">
       <div className="flex items-center gap-2 border-b border-line px-3 py-2">
         <label htmlFor="inspector-split-tab" className="shrink-0 text-[11.5px] text-fg-3">{t(`分屏标签`)}</label>
         <select id="inspector-split-tab" value={splitTab} onChange={(event) => setSplitTab(event.target.value)} className="min-w-0 flex-1 rounded-md bg-sunken px-2 py-1 text-[12px] text-fg">
-          {tabs.filter(([id]) => id !== tab).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+          {tabs.filter(([id]) => id !== activeKind).map(([id, label]) => <option key={id} value={id}>{label}</option>)}
         </select>
         <button type="button" aria-label={t("关闭分屏")} onClick={() => setSplitTab(null)} className="pressable grid size-7 shrink-0 place-items-center rounded-lg text-fg-3 hover:bg-hover hover:text-fg"><X size={14} aria-hidden="true" /></button>
       </div>
@@ -440,7 +671,7 @@ export default function Inspector({ tab, onTab, onClose, fullScreenDiff = false,
         </SlotErrorBoundary> : <div className="grid gap-2 text-[12px] text-fg-2">
           <strong>{tabs.find(([id]) => id === splitTab)?.[1] ?? splitTab}</strong>
           <p className="m-0 text-fg-3">{t(`此标签已加入分屏布局。`)}</p>
-          <button type="button" onClick={() => onTab(splitTab)} className="justify-self-start rounded-lg bg-sunken px-2.5 py-1.5 hover:bg-hover">{t(`在主面板打开`)}</button>
+          <button type="button" onClick={() => ensureInstance(splitTab)} className="justify-self-start rounded-lg bg-sunken px-2.5 py-1.5 hover:bg-hover">{t(`在主面板打开`)}</button>
         </div>}
       </div>
     </section>}

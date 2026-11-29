@@ -7,6 +7,7 @@ import { api } from '../../services/api';
 import { Button } from '../../ui/Button';
 import { cn } from '../../ui/cn';
 import { field } from '../agents/shared';
+import BotsDialog from '../../components/BotsDialog';
 
 /** 渠道字段的显隐表：secret 字段走系统凭据库（POST /credential），其余走 PUT /accounts。 */
 interface ChannelField { key: string; label: string; secret?: boolean; placeholder?: string }
@@ -88,6 +89,7 @@ export default function ChannelsSettings({ apiBaseUrl, onToast }: { apiBaseUrl: 
   const [whatsappPairing, setWhatsAppPairing] = useState<WhatsAppPairing>({ state: 'not_running', qr: '', error: '' });
   const [whatsappQrData, setWhatsAppQrData] = useState('');
   const [webhookBots, setWebhookBots] = useState<WebhookBotHealth>({});
+  const [botsOpen, setBotsOpen] = useState(false);
 
   useEffect(() => {
     void api<{ client_id: string; client_secret_configured: boolean; redirect_uri: string }>(apiBaseUrl, '/api/channels/slack/oauth/config')
@@ -339,6 +341,7 @@ export default function ChannelsSettings({ apiBaseUrl, onToast }: { apiBaseUrl: 
         <Radio size={16} className="text-brand" />
         <b className="font-medium text-fg">{t(`渠道 Gateway`)}</b>
         <span className="flex-1" />
+        <Button size="sm" variant="ghost" aria-label={t("打开 Bot 管理")} onClick={() => setBotsOpen(true)}>{t("Bot 管理")}</Button>
         <Button size="icon-sm" variant="ghost" aria-label={t("刷新状态")} onClick={() => void reload()}>{loading ? <LoaderCircle className="spin" /> : <RefreshCw />}</Button>
       </header>
       {degraded
@@ -512,5 +515,6 @@ export default function ChannelsSettings({ apiBaseUrl, onToast }: { apiBaseUrl: 
         {manualDelivery && <span role="status" className="text-[11.5px] text-fg-3">{t(`${manualDelivery.message} · ${manualDelivery.channel}/${manualDelivery.target} · 尝试 ${manualDelivery.attempts}${manualDelivery.next_retry_at ? ` · 下次重试 ${new Date(manualDelivery.next_retry_at * 1000).toLocaleTimeString()}` : ''} · key ${manualDelivery.idempotency_key.slice(0, 12)}`)}</span>}
       </div>
     </section>
+    <BotsDialog apiBaseUrl={apiBaseUrl} open={botsOpen} onOpenChange={setBotsOpen} onToast={onToast} />
   </div>;
 }

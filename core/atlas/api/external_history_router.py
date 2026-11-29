@@ -32,6 +32,7 @@ async def scan_external_history(
     services: Annotated[AppServices, Depends(get_app_services)],
     source: str,
     days: int | None = None,
+    workspace: str | None = None,
 ) -> dict[str, Any]:
     """List recent text-bearing sessions under the recognized local history roots."""
     del services  # The scan reads only the current user's recognized local roots.
@@ -40,7 +41,7 @@ async def scan_external_history(
     from atlas.runtime.external_import import list_external_history
 
     try:
-        return await asyncio.to_thread(list_external_history, source, days)
+        return await asyncio.to_thread(list_external_history, source, days, workspace)
     except (OSError, ValueError) as exc:
         raise HTTPException(status_code=500, detail=f"扫描外部会话失败：{exc}") from exc
 

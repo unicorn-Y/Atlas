@@ -140,6 +140,26 @@ CREATE_WORKFLOW_TOOL_SPEC: dict[str, Any] = {
                     "`.ts`/`.mts`/`.cts`/`.tsx` path selects TypeScript. Use this OR `script`."
                 ),
             },
+            "saved": {
+                "type": "object",
+                "description": (
+                    "Run a saved .dwf.ts definition by name instead of inline script. "
+                    "scope disambiguates project vs global; args fills its declared arguments."
+                ),
+                "properties": {
+                    "name": {"type": "string", "minLength": 1, "maxLength": 64},
+                    "scope": {"type": "string", "enum": ["project", "global"]},
+                    "args": {"type": "object"},
+                },
+                "required": ["name"],
+                "additionalProperties": False,
+            },
+            "args": {
+                "type": "object",
+                "description": "Arguments for a saved workflow or a path script that declares them.",
+            },
+            "max_concurrency": {"type": "integer", "minimum": 1},
+            "subagent_model": {"type": "string"},
             "resume_workflow_id": {
                 "type": "string",
                 "description": (
@@ -153,6 +173,69 @@ CREATE_WORKFLOW_TOOL_SPEC: dict[str, Any] = {
     },
 }
 
+
+#: ZCode-compatible named workflow tools. ``CreateWorkflow`` can run a saved
+#: definition by name; ``AmendWorkflow`` starts a new run from an existing one;
+#: save/list manage the ``.dwf.ts`` directory scan.
+LIST_SAVED_WORKFLOWS_TOOL_SPEC: dict[str, Any] = {
+    "name": "ListSavedWorkflows",
+    "description": (
+        "List reusable dynamic workflow definitions (<name>.dwf.ts) visible from the "
+        "current workspace, project scope first then the machine-wide scope. Returns "
+        "name, description, whenToUse, argument declarations and scope; never returns "
+        "script bodies. Check here before writing a workflow from scratch."
+    ),
+    "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+}
+
+SAVE_WORKFLOW_TOOL_SPEC: dict[str, Any] = {
+    "name": "SaveWorkflow",
+    "description": (
+        "Save a reusable dynamic workflow as <name>.dwf.ts in the project or global "
+        "scope. Never call this unsolicited: suggest saving when a workflow looks "
+        "reusable and wait for the user. The script is the TypeScript body only; the "
+        "metadata block is generated from description/whenToUse/args. The file is "
+        "typechecked before it is written."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "name": {"type": "string", "minLength": 1, "maxLength": 64},
+            "description": {"type": "string", "minLength": 1, "maxLength": 2000},
+            "whenToUse": {"type": "string", "maxLength": 2000},
+            "scope": {"type": "string", "enum": ["project", "global"]},
+            "script": {"type": "string", "description": "TypeScript body, no metadata block."},
+            "script_path": {"type": "string", "description": "File inside the workspace holding the body."},
+            "args": {"type": "object", "description": "Argument declarations keyed by name."},
+            "run_id": {"type": "string", "description": "Provenance: run this definition came from."},
+        },
+        "required": ["name", "description", "scope"],
+        "additionalProperties": False,
+    },
+}
+
+AMEND_WORKFLOW_TOOL_SPEC: dict[str, Any] = {
+    "name": "AmendWorkflow",
+    "description": (
+        "Start a new dynamic workflow run from an existing run's script, optionally "
+        "with a revised script and a different concurrency bound. The predecessor is "
+        "stopped if it is still live; the new run records it as its predecessor. Use "
+        "this instead of CreateWorkflow when revising an existing run."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "run_id": {"type": "string", "minLength": 1},
+            "name": {"type": "string", "maxLength": 160},
+            "script": {"type": "string", "description": "Revised TypeScript body; omit to keep the predecessor script."},
+            "script_path": {"type": "string"},
+            "max_concurrency": {"type": "integer", "minimum": 1},
+            "subagent_model": {"type": "string"},
+        },
+        "required": ["run_id"],
+        "additionalProperties": False,
+    },
+}
 
 #: Bound on one EvalWorkflowSnippet source. Parsing a script is cheap, but the
 #: tool is model-facing, so a runaway payload must not reach the AST parser.
@@ -252,6 +335,20 @@ def normalize_create_workflow_arguments(arguments: Mapping[str, Any]) -> dict[st
         # Not part of the ZCode surface; accepted because a resumed
         # script-authored workflow still needs its saved-script fingerprint.
         normalized["scriptHash"] = script_hash
+    saved = arguments.get("saved")
+    if isinstance(saved, Mapping):
+        normalized["saved"] = {
+            key: saved[key]
+            for key in ("name", "scope", "args", "path")
+            if key in saved
+        }
+    args = arguments.get("args")
+    if isinstance(args, Mapping):
+        normalized["args"] = dict(args)
+    for key in ("max_concurrency", "subagent_model"):
+        value = arguments.get(key)
+        if value is not None:
+            normalized[key] = value
     return normalized
 
 
@@ -699,6 +796,7 @@ async def _execute_typescript_workflow(
     emit_event: Callable[[dict[str, Any]], Any],
     run_timeout_s: float,
     compile_timeout_s: float,
+    extra_args: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Compile, journal and execute one TypeScript workflow script."""
     saved_graph: WorkflowGraph | None = None
@@ -784,6 +882,7 @@ async def _execute_typescript_workflow(
                     "script": source,
                     "scriptLanguage": "typescript",
                     "scriptHash": hashlib.sha256(source.encode("utf-8")).hexdigest(),
+                    **dict(extra_args or {}),
                 },
             )
         else:
@@ -793,6 +892,7 @@ async def _execute_typescript_workflow(
                 "script": source,
                 "scriptLanguage": "typescript",
                 "scriptHash": hashlib.sha256(source.encode("utf-8")).hexdigest(),
+                **dict(extra_args or {}),
             }
             for title in analysis.phases:
                 if not any(phase.title == title for phase in graph.phases):
@@ -1558,6 +1658,48 @@ async def _execute_typescript_workflow(
         project.cleanup()
 
 
+async def _request_workflow_confirmation(
+    runtime: Any,
+    tool_name: str,
+    preview: Mapping[str, Any],
+) -> tuple[bool, str]:
+    """Raise the workflow confirmation through the run's approval transport.
+
+    ZCode asks in every permission mode. Atlas therefore sends a forced ask:
+    the approval payload carries the phase timeline and script, and the host
+    decides whether a session grant already covers the tool. When no approval
+    callback is wired (headless / TUI bypass) the run proceeds without a
+    window, matching the reference clients.
+    """
+
+    if bool(getattr(runtime, "workflow_confirmation_bypass", False)):
+        return True, ""
+    callback = getattr(runtime, "approval_callback", None)
+    if not callable(callback):
+        return True, ""
+    request_id = f"approval:workflow-{uuid.uuid4().hex[:12]}"
+    payload = {
+        "_approval_force": True,
+        "_approval_reason": (
+            f"Agent 请求运行工作流「{preview.get('name') or tool_name}」；"
+            f"{preview.get('phaseCount') or 0} 个阶段。"
+        ),
+        "workflow_preview": dict(preview),
+    }
+    try:
+        answer = callback(request_id, tool_name, payload)
+        if inspect.isawaitable(answer):
+            answer = await answer
+    except Exception as exc:  # noqa: BLE001 - a broken transport fails closed
+        return False, f"workflow confirmation failed: {exc}"
+    from atlas.safety.permission_broker import decision_from_answer
+
+    decision = decision_from_answer(answer, request_id=request_id)
+    if decision.outcome == "allowed-once":
+        return True, decision.reason
+    return False, decision.reason
+
+
 async def execute_workflow_tool(
     agent: Any,
     runtime: Any,
@@ -1583,6 +1725,40 @@ async def execute_workflow_tool(
         raise ValueError("Workflow execution requires an active workspace")
     goal = str(arguments.get("goal") or "").strip()
     resume_id = str(arguments.get("resume_workflow_id") or "").strip()
+    saved_source = arguments.get("saved") if isinstance(arguments.get("saved"), Mapping) else None
+    if saved_source is not None:
+        if resume_id:
+            raise ValueError("saved cannot be combined with resume_workflow_id")
+        from atlas.workflow.saved import SavedWorkflowError, load_saved_workflow
+
+        try:
+            loaded = load_saved_workflow(
+                workspace,
+                str(saved_source.get("name") or ""),
+                scope=str(saved_source.get("scope") or "") or None,
+                args=arguments.get("args", saved_source.get("args")),
+            )
+        except SavedWorkflowError as exc:
+            return {
+                "content": f"saved workflow rejected: {exc}",
+                "is_error": True,
+                "outcome": "failed",
+                "error": {"code": exc.code, "message": str(exc)},
+            }
+        arguments = {
+            **dict(arguments),
+            "script": str(loaded["script"]),
+            "script_language": "typescript",
+            "script_path": str(loaded["path"]),
+            "name": str(arguments.get("name") or loaded["name"]),
+            "_saved": {
+                "name": loaded["name"],
+                "scope": loaded["scope"],
+                "path": loaded["path"],
+                "args": loaded.get("args") or {},
+            },
+        }
+        goal = goal or str(loaded["name"])
     if bool(goal) == bool(resume_id):
         raise ValueError("Provide exactly one of goal or resume_workflow_id")
 
@@ -1660,6 +1836,54 @@ async def execute_workflow_tool(
     explicit_language = str(arguments.get("script_language") or "").strip() or None
     language = _resolve_script_language(explicit_language, script_path, script_source)
 
+    if (
+        script_source
+        and not resume_id
+        and not bool(arguments.get("_workflow_confirmed"))
+    ):
+        from atlas.workflow.preview import build_workflow_preview
+
+        preview = build_workflow_preview(
+            name=str(arguments.get("name") or goal or Path(script_path or "").stem or "Workflow"),
+            source=script_source,
+            language=language,
+            script_path=script_path or None,
+            saved=arguments.get("_saved") if isinstance(arguments.get("_saved"), dict) else (
+                arguments.get("saved") if isinstance(arguments.get("saved"), dict) else None
+            ),
+            args=arguments.get("args") if isinstance(arguments.get("args"), dict) else None,
+            max_concurrency=(
+                int(arguments["max_concurrency"])
+                if isinstance(arguments.get("max_concurrency"), int) else None
+            ),
+            subagent_model=str(arguments.get("subagent_model") or "") or None,
+            predecessor=arguments.get("_predecessor") if isinstance(arguments.get("_predecessor"), dict) else None,
+        )
+        # A DSL script that cannot parse has no window: the compiler's error is
+        # the next thing the model sees.
+        if preview.get("valid") or language != "dsl":
+            allowed, feedback = await _request_workflow_confirmation(runtime, tool_name, preview)
+            if not allowed:
+                message = "The workflow run was not approved by the user."
+                if feedback:
+                    message += f"\nUser feedback: {feedback}"
+                return {
+                    "content": message,
+                    "is_error": True,
+                    "outcome": "failed",
+                    "status": "rejected",
+                    "workflow": preview,
+                    "feedback": feedback,
+                }
+
+    extra_args = {
+        key: arguments[key]
+        for key in ("_predecessor", "max_concurrency", "subagent_model", "args")
+        if arguments.get(key) is not None
+    }
+    if arguments.get("_saved") is not None:
+        extra_args["saved"] = arguments["_saved"]
+
     saved_graph: WorkflowGraph | None = None
     if resume_id:
         saved_graph = await asyncio.to_thread(journal.load_graph, resume_id)
@@ -1693,6 +1917,7 @@ async def execute_workflow_tool(
                 emit_event=emit_runtime_event,
                 run_timeout_s=ts_run_timeout_s,
                 compile_timeout_s=ts_compile_timeout_s,
+                extra_args=extra_args,
             )
         if language == "typescript":
             raise ValueError("workflow was saved in the DSL, not TypeScript")
@@ -1715,6 +1940,7 @@ async def execute_workflow_tool(
             emit_event=emit_runtime_event,
             run_timeout_s=ts_run_timeout_s,
             compile_timeout_s=ts_compile_timeout_s,
+            extra_args=extra_args,
         )
 
     if not resume_id:
@@ -1866,6 +2092,225 @@ async def execute_create_workflow_tool(
         normalized,
         usage_callback=usage_callback,
         tool_name="CreateWorkflow",
+    )
+
+
+def _saved_tool_workspace(runtime: Any) -> str:
+    workspace = str(getattr(runtime, "workspace", "") or "").strip()
+    if not workspace:
+        raise ValueError("This action requires an active workspace.")
+    if workspace.startswith("ssh://"):
+        raise ValueError("Saved workflows support local workspaces only.")
+    return workspace
+
+
+def _read_saved_tool_script(runtime: Any, arguments: Mapping[str, Any]) -> tuple[str, str]:
+    inline = str(arguments.get("script") or "")
+    path = str(arguments.get("script_path") or "").strip()
+    if bool(inline.strip()) == bool(path):
+        raise ValueError("Provide exactly one of script or script_path")
+    if path:
+        return _read_snippet_file(runtime, path), path
+    return inline, ""
+
+
+async def execute_list_saved_workflows_tool(
+    agent: Any,
+    runtime: Any,
+    arguments: Mapping[str, Any],
+    *,
+    usage_callback: Callable[[dict[str, Any]], Any] | None = None,
+) -> dict[str, Any]:
+    """List ``.dwf.ts`` definitions without reading their script bodies."""
+
+    del usage_callback, arguments
+    from atlas.workflow.saved import SavedWorkflowError, list_saved_workflows
+
+    try:
+        workspace = _saved_tool_workspace(runtime)
+        listing = list_saved_workflows(workspace)
+    except (OSError, ValueError, SavedWorkflowError) as exc:
+        return {"content": str(exc), "is_error": True, "outcome": "failed"}
+    return {
+        "content": json.dumps(listing, ensure_ascii=False),
+        "data": listing,
+        "outcome": "completed",
+    }
+
+
+async def execute_save_workflow_tool(
+    agent: Any,
+    runtime: Any,
+    arguments: Mapping[str, Any],
+    *,
+    usage_callback: Callable[[dict[str, Any]], Any] | None = None,
+) -> dict[str, Any]:
+    """Typecheck and write one named definition with its metadata block."""
+
+    del usage_callback, agent
+    from atlas.workflow.saved import SavedWorkflowError, save_saved_workflow
+
+    try:
+        if bool(getattr(runtime, "read_only", False)) or getattr(runtime, "mode", "act") == "plan":
+            raise PermissionError("Saving a workflow is unavailable in read-only plan mode.")
+        workspace = _saved_tool_workspace(runtime)
+        source, script_path = _read_saved_tool_script(runtime, arguments)
+        if not source.strip():
+            raise ValueError("A workflow script body is required.")
+        if ts_facade.toolchain_available():
+            check = await ts_facade.typecheck_source(source, timeout_s=30.0)
+            if not check.ok:
+                diagnostics = [item.to_dict() for item in check.diagnostics]
+                return {
+                    "content": "saved workflow rejected: TypeScript typecheck failed: "
+                               + "; ".join(item.render() for item in check.diagnostics[:8]),
+                    "is_error": True,
+                    "outcome": "failed",
+                    "diagnostics": diagnostics,
+                }
+        result = await asyncio.to_thread(
+            save_saved_workflow,
+            workspace,
+            name=str(arguments.get("name") or ""),
+            description=str(arguments.get("description") or ""),
+            script=source,
+            scope=str(arguments.get("scope") or ""),
+            when_to_use=str(arguments.get("whenToUse") or "") or None,
+            args=arguments.get("args") if isinstance(arguments.get("args"), dict) else None,
+            overwrite=True,
+        )
+        result["scriptPath"] = script_path or None
+        return {"content": json.dumps(result, ensure_ascii=False), "data": result, "outcome": "completed"}
+    except (OSError, ValueError, TypeError, SavedWorkflowError, ts_facade.TsUnavailable) as exc:
+        return {"content": str(exc), "is_error": True, "outcome": "failed"}
+
+
+async def execute_amend_workflow_tool(
+    agent: Any,
+    runtime: Any,
+    arguments: Mapping[str, Any],
+    *,
+    usage_callback: Callable[[dict[str, Any]], Any] | None = None,
+) -> dict[str, Any]:
+    """Start a new run from an existing TypeScript run's script."""
+
+    if not isinstance(arguments, Mapping):
+        raise ValueError("AmendWorkflow arguments must be an object")
+    if not _workflow_tool_allowed(
+        "AmendWorkflow",
+        getattr(runtime, "tool_allow", None),
+        getattr(runtime, "tool_deny", ()),
+    ):
+        raise PermissionError("AmendWorkflow is not allowed in this run")
+    if bool(getattr(runtime, "read_only", False)) or getattr(runtime, "mode", "act") == "plan":
+        raise PermissionError("Workflow execution is unavailable in read-only plan mode")
+    run_id = str(arguments.get("run_id") or "").strip()
+    if not run_id:
+        raise ValueError("run_id is required")
+    workspace = str(getattr(runtime, "workspace", "") or "").strip()
+    if not workspace or workspace.startswith("ssh://"):
+        return {"content": "AmendWorkflow requires a local workspace.", "is_error": True, "outcome": "failed"}
+    journal = WorkflowJournal()
+    try:
+        predecessor = await asyncio.to_thread(journal.load_graph, run_id)
+        predecessor_status = await asyncio.to_thread(journal.status, run_id)
+    except KeyError:
+        return {"content": f"Unknown workflow run: {run_id}", "is_error": True, "outcome": "failed"}
+    if not _workflow_is_typescript(predecessor):
+        return {
+            "content": "AmendWorkflow supports TypeScript workflow runs; this run was authored in the Atlas DSL.",
+            "is_error": True,
+            "outcome": "failed",
+        }
+    script_source = str(arguments.get("script") or "")
+    script_path = str(arguments.get("script_path") or "").strip()
+    if bool(script_source.strip()) and script_path:
+        raise ValueError("Provide at most one of script or script_path")
+    if script_path:
+        script_source = _read_snippet_file(runtime, script_path)
+    inherited = not script_source.strip()
+    if inherited:
+        script_source = str(predecessor.args.get("script") or "")
+    if not script_source.strip():
+        return {"content": "The predecessor run has no stored script to amend.", "is_error": True, "outcome": "failed"}
+    name = str(arguments.get("name") or predecessor.goal or "Workflow")
+    from atlas.workflow.preview import build_workflow_preview
+
+    preview = build_workflow_preview(
+        name=name,
+        source=script_source,
+        language="typescript",
+        script_path=script_path or None,
+        max_concurrency=(
+            int(arguments["max_concurrency"]) if isinstance(arguments.get("max_concurrency"), int) else None
+        ),
+        subagent_model=str(arguments.get("subagent_model") or "") or None,
+        predecessor={
+            "run_id": run_id,
+            "status": predecessor_status,
+            "script_inherited": inherited,
+            "will_stop": predecessor_status in {"running", "paused"},
+        },
+    )
+    if not bool(arguments.get("_workflow_confirmed")):
+        allowed, feedback = await _request_workflow_confirmation(runtime, "AmendWorkflow", preview)
+        if not allowed:
+            message = "The workflow run was not approved by the user."
+            if feedback:
+                message += f"\nUser feedback: {feedback}"
+            return {
+                "content": message, "is_error": True, "outcome": "failed",
+                "status": "rejected", "workflow": preview, "feedback": feedback,
+            }
+    if predecessor_status in {"running", "paused"}:
+        try:
+            await asyncio.to_thread(journal.request_cancel, run_id)
+        except (KeyError, OSError, ValueError):
+            pass
+    from atlas.config import get_config
+
+    config = get_config()
+
+    def number(key: str, default: float, minimum: float, maximum: float) -> float:
+        value = config.get(key, default)
+        try:
+            return min(max(float(value), minimum), maximum)
+        except (TypeError, ValueError):
+            return default
+
+    extra_args: dict[str, Any] = {
+        "_predecessor": preview.get("predecessor"),
+    }
+    if arguments.get("max_concurrency") is not None:
+        extra_args["max_concurrency"] = arguments["max_concurrency"]
+    if arguments.get("subagent_model"):
+        extra_args["subagent_model"] = arguments["subagent_model"]
+
+    async def emit_amend_event(event: dict[str, Any]) -> None:
+        exec_manager = getattr(runtime, "exec_manager", None)
+        if exec_manager is not None and event.get("workflow_id"):
+            exec_manager.append_job_output(
+                str(event["workflow_id"]), json.dumps(event, ensure_ascii=False) + "\n",
+            )
+        await _workflow_event(runtime, event)
+
+    return await _execute_typescript_workflow(
+        agent=agent,
+        runtime=runtime,
+        journal=journal,
+        source=script_source,
+        goal=name,
+        workspace=workspace,
+        workflow_id=str(uuid.uuid4()),
+        resume=False,
+        conversation_id=str(getattr(runtime, "conversation_id", "") or ""),
+        exec_manager=getattr(runtime, "exec_manager", None),
+        pause_event=getattr(runtime, "pause_event", None),
+        cancel_event=getattr(runtime, "cancel_event", None),
+        emit_event=emit_amend_event,
+        run_timeout_s=number("engine.workflow_ts_timeout_s", 1800.0, 10.0, 86_400.0),
+        compile_timeout_s=number("engine.workflow_ts_compile_timeout_s", 30.0, 5.0, 300.0),
+        extra_args=extra_args,
     )
 
 
@@ -2312,6 +2757,9 @@ def workflow_alias_tool_schemas() -> list[dict[str, Any]]:
     """
     return [
         _model_tool_schema(CREATE_WORKFLOW_TOOL_SPEC),
+        _model_tool_schema(AMEND_WORKFLOW_TOOL_SPEC),
+        _model_tool_schema(SAVE_WORKFLOW_TOOL_SPEC),
+        _model_tool_schema(LIST_SAVED_WORKFLOWS_TOOL_SPEC),
         _model_tool_schema(EVAL_WORKFLOW_SNIPPET_TOOL_SPEC),
     ]
 
@@ -2320,6 +2768,9 @@ def workflow_alias_tool_schemas() -> list[dict[str, Any]]:
 WORKFLOW_TOOL_EXECUTORS: dict[str, Callable[..., Any]] = {
     "workflow": execute_workflow_tool,
     "CreateWorkflow": execute_create_workflow_tool,
+    "AmendWorkflow": execute_amend_workflow_tool,
+    "SaveWorkflow": execute_save_workflow_tool,
+    "ListSavedWorkflows": execute_list_saved_workflows_tool,
     "EvalWorkflowSnippet": execute_eval_workflow_snippet_tool,
 }
 
@@ -2327,6 +2778,9 @@ WORKFLOW_TOOL_EXECUTORS: dict[str, Callable[..., Any]] = {
 __all__ = [
     "WORKFLOW_TOOL_SPEC",
     "CREATE_WORKFLOW_TOOL_SPEC",
+    "AMEND_WORKFLOW_TOOL_SPEC",
+    "SAVE_WORKFLOW_TOOL_SPEC",
+    "LIST_SAVED_WORKFLOWS_TOOL_SPEC",
     "EVAL_WORKFLOW_SNIPPET_TOOL_SPEC",
     "EVAL_WORKFLOW_SNIPPET_MAX_BYTES",
     "EVAL_WORKFLOW_SNIPPET_MIN_TIMEOUT_MS",
@@ -2337,5 +2791,8 @@ __all__ = [
     "normalize_create_workflow_arguments",
     "execute_workflow_tool",
     "execute_create_workflow_tool",
+    "execute_amend_workflow_tool",
+    "execute_save_workflow_tool",
+    "execute_list_saved_workflows_tool",
     "execute_eval_workflow_snippet_tool",
 ]

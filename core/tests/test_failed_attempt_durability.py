@@ -52,3 +52,26 @@ def test_recording_failure_never_raises(tmp_path):
     blocked = tmp_path / "not-a-dir"
     blocked.write_text("x", encoding="utf-8")
     assert record_failed_attempt(blocked / "engine", "c", category="x", detail="y") is None
+
+
+def test_repeated_failure_for_one_run_is_one_durable_event(tmp_path):
+    """The run-event funnel can be re-entered; replay must not show two rows."""
+    home = tmp_path / "engine"
+    first = record_failed_attempt(
+        home, "conv-dup", category="model", detail="boom", run_id="run-dup",
+    )
+    second = record_failed_attempt(
+        home, "conv-dup", category="runtime", detail="different wording",
+        run_id="run-dup",
+    )
+    assert first == second
+    with _open_db(home) as db:
+        events = db.list_session_events("conv-dup")
+    assert [row["event_type"] for row in events] == ["attempt/failed"]
+    # Another run still gets its own fact.
+    third = record_failed_attempt(
+        home, "conv-dup", category="tool", detail="other", run_id="run-other",
+    )
+    assert third != first
+    with _open_db(home) as db:
+        assert len(db.list_session_events("conv-dup")) == 2

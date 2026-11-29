@@ -25,8 +25,13 @@ PRESET_ID_PATTERN = re.compile(r"[A-Za-z0-9_-]{1,100}")
 #: :mod:`atlas.presets.permissions` ranks these from widest to narrowest.
 PERMISSION_MODES = (
     "full_access",
+    "yolo",
+    "auto",
     "auto_file",
+    "guarded",
+    "edit",
     "ask_writes",
+    "build",
     "ask_each",
     "plan",
     "read_only",

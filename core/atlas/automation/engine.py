@@ -204,11 +204,32 @@ def _is_reminder(record: dict[str, Any]) -> bool:
     return str(record.get("name") or "").startswith(REMINDER_NAME_PREFIX)
 
 
+def _schedule_limit_reached(record: dict[str, Any], *, now: datetime | None = None) -> str:
+    """Return a skip reason when ``max_runs``/``end_at`` close the schedule."""
+    max_runs = int(record.get("max_runs") or 0)
+    run_count = int((record.get("state") or {}).get("run_count") or 0)
+    if max_runs > 0 and run_count >= max_runs:
+        return "max-runs"
+    end_at = str(record.get("end_at") or "").strip()
+    if end_at:
+        try:
+            deadline = datetime.fromisoformat(end_at)
+        except ValueError:
+            return ""
+        if deadline.tzinfo is None:
+            deadline = deadline.replace(tzinfo=UTC)
+        if (now or datetime.now(UTC)) >= deadline:
+            return "end-at"
+    return ""
+
+
 def compute_next_run_at(record: dict[str, Any], *, from_time: datetime | None = None) -> str:
     """展示用 next_run_at：cron 用 croniter 推导；interval 从 last_run_at 顺推。"""
     trigger = record.get("trigger") or {}
     kind = trigger.get("kind")
     now = from_time or datetime.now(UTC)
+    if _schedule_limit_reached(record, now=now):
+        return ""
     try:
         if kind == "cron" and trigger.get("cron_expr"):
             from croniter import croniter
@@ -826,9 +847,22 @@ class AutomationEngine:
         started_at = _utc_now_iso()
         if record is None:
             return {"status": "skipped", "reason": "missing", "delivery": "not-requested"}
-        if not record.get("enabled") or record["state"].get("paused_reason"):
+        if not record.get("enabled"):
+            return {"status": "skipped", "reason": "paused", "delivery": "not-requested"}
+        limit_reason = _schedule_limit_reached(record)
+        if limit_reason:
+            return {"status": "skipped", "reason": limit_reason, "delivery": "not-requested"}
+        if record["state"].get("paused_reason"):
             return {"status": "skipped", "reason": "paused", "delivery": "not-requested"}
         payload = record["payload"]
+        # Session-bound automation: every agent turn lands in the bound task's
+        # conversation. ``payload.conversation_id`` stays an explicit override;
+        # the synthetic ``automation-<id>`` fallback is applied by the run-drive
+        # dispatcher when neither is set (existing contract).
+        target_task_id = str(record.get("target_task_id") or "").strip()
+        configured_conversation = str(payload.get("conversation_id") or "").strip()
+        conversation_id = configured_conversation or target_task_id
+        receipt_conversation = conversation_id or f"automation-{automation_id}"
         status, error, result = "ok", "", None
         try:
             kind = payload["kind"]
@@ -860,7 +894,8 @@ class AutomationEngine:
                         "reasoning_effort": payload.get("reasoning_effort", ""),
                         "skills": payload.get("skills", []),
                         "wake_mode": payload.get("wake_mode", ""),
-                        "conversation_id": payload.get("conversation_id", ""),
+                        "conversation_id": conversation_id,
+                        "target_task_id": target_task_id,
                         "workspace": execution.get("workspace", ""),
                         "worktree_path": execution.get("worktree_path", ""),
                         "worktree_branch": execution.get("worktree_branch", ""),
@@ -886,12 +921,14 @@ class AutomationEngine:
             latest = self._store.get(automation_id)
             if latest is not None:
                 self._cleanup_record_worktree(latest)
-        delivery = await self._settle_delivery(record, {"status": status, "result": result})
+        delivery = await self._settle_delivery(
+            record, {"status": status, "result": result, "run_id": run_id},
+        )
         return {
             "run_id": run_id,
             "automation_id": automation_id,
             "automation_name": str(record.get("name") or automation_id),
-            "conversation_id": str(payload.get("conversation_id") or f"automation-{automation_id}")
+            "conversation_id": receipt_conversation
                 if payload.get("kind") == "agent_turn" and not _is_reminder(record) else "",
             "status": status,
             "error": error,
@@ -997,7 +1034,10 @@ class AutomationEngine:
             return "unknown"
         delivery = record.get("delivery") or {}
         # Reminders always notify the owner, including ones stored with mode "none".
-        if delivery.get("mode") != "channel" and not _is_reminder(record):
+        # ``bot`` is the ZCode bot-origin delivery target; it carries the same
+        # terminal-result contract as ``channel`` but resolves provider/chat from
+        # the bot binding instead of a manually configured target.
+        if delivery.get("mode") not in {"channel", "bot"} and not _is_reminder(record):
             return "not-requested"
         if self._deliver is None:
             return "not-delivered"
@@ -1024,7 +1064,11 @@ class AutomationEngine:
             "last_run_at": run.get("finished_at") or _utc_now_iso(),
             "last_status": status,
             "last_error": run.get("error", ""),
+            "run_count": int(record["state"].get("run_count") or 0) + 1,
         }
+        max_runs = int(record.get("max_runs") or 0)
+        if max_runs > 0 and fields["run_count"] >= max_runs:
+            fields["paused_reason"] = "max-runs"
         if status == "ok":
             fields["consecutive_errors"] = 0
         else:

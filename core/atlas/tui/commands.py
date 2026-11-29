@@ -31,6 +31,7 @@ SLASH_COMMANDS: tuple[SlashCommandSpec, ...] = (
     SlashCommandSpec("/pwd", "显示当前工作目录", "/pwd"),
     SlashCommandSpec("/cd", "切换工作目录", "/cd <目录> | /cd --none"),
     SlashCommandSpec("/daybreak", "长任务模式开关", "/daybreak [on|off|status]"),
+    SlashCommandSpec("/dwf", "查看、停止或恢复本会话的动态工作流运行", "/dwf [list|cancel [runId]|resume <runId>]"),
     SlashCommandSpec("/app", "在 Atlas 桌面端打开当前会话", "/app [草稿]"),
 )
 

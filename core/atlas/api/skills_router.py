@@ -233,20 +233,64 @@ def _service(name: str, services: AppServices) -> Any:
 async def list_skills(
     services: Annotated[AppServices, Depends(get_app_services)],
     category: str | None = Query(None),
+    include_disabled: bool = Query(False),
 ) -> dict[str, Any]:
-    """Return all available skills, optionally filtered by category."""
+    """Return available skills, optionally filtered by category.
+
+    The default catalog excludes skills the user disabled; settings passes
+    ``include_disabled=true`` so the switch remains visible and reversible.
+    """
     skill_mgr = services.skill_mgr
     if skill_mgr is None:
         from atlas import server as _atlas_server
 
         skill_mgr = _atlas_server.skill_mgr
     assert skill_mgr is not None
-    skills = skill_mgr.list_skills(category=category)
+    skills = skill_mgr.list_skills(category=category, include_disabled=include_disabled)
     return {
         "count": len(skills),
         "categories": skill_mgr.categories,
+        "disabled_count": len(skill_mgr.disabled_skill_names),
         "skills": [s.to_dict() for s in skills],
     }
+
+
+@router.post("/api/skills/{name}/enabled")
+async def set_skill_enabled(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    name: str,
+    payload: dict[str, Any] = Body(...),
+) -> dict[str, Any]:
+    """Persist one skill's user switch.
+
+    Disabling a skill hides it from every model-facing catalog, trigger match,
+    capability registration and activation; the record stays discoverable via
+    ``GET /api/skills?include_disabled=true`` so it can be re-enabled.
+    """
+    skill_mgr = services.skill_mgr
+    if skill_mgr is None:
+        from atlas import server as _atlas_server
+
+        skill_mgr = _atlas_server.skill_mgr
+    assert skill_mgr is not None
+    if not isinstance(payload.get("enabled"), bool):
+        raise HTTPException(status_code=422, detail="enabled must be a boolean")
+    info = skill_mgr.get_skill(name, include_disabled=True)
+    if info is None:
+        raise HTTPException(status_code=404, detail=f"Skill not found: {name}")
+    result = skill_mgr.set_enabled(name, bool(payload["enabled"]))
+    updated = skill_mgr.get_skill(name, include_disabled=True)
+    return {**result, "skill": updated.to_dict() if updated is not None else info.to_dict()}
+
+
+@router.patch("/api/skills/{name}/enabled")
+async def patch_skill_enabled(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    name: str,
+    payload: dict[str, Any] = Body(...),
+) -> dict[str, Any]:
+    """Alias of the POST toggle kept for clients that use PATCH semantics."""
+    return await set_skill_enabled(services, name, payload)
 
 
 @router.get("/api/skills/{name}/dependencies")

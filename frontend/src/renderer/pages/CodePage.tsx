@@ -4,6 +4,7 @@ import { ChevronRight, CircleAlert, FolderGit2, LoaderCircle, Plus, RefreshCw, S
 import { api, relativeTime } from '../services/api';
 import ProjectSourcesPanel from './ProjectSourcesPanel';
 import ProjectModelSettings from './ProjectModelSettings';
+import ProjectManagementPanel from '../components/settings/ProjectManagementPanel';
 import { ProjectIcon, PROJECT_ICON_OPTIONS } from './ProjectIcon';
 import { Button } from '../ui/Button';
 import { PageState } from '../ui/PageState';
@@ -153,6 +154,8 @@ export default function CodePage({ apiBaseUrl, connected, onToast }: { apiBaseUr
     </header>
     {!connected && <PageState icon={FolderGit2} title={t("项目服务尚未连接")}>{t(`连接后可以浏览已有项目、导入工作目录或新建项目。`)}</PageState>}
     {error && <div className="error-note" role="alert"><CircleAlert size={16} className="shrink-0" /><span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{friendlyError(error)}</span><Button variant="ghost" size="sm" onClick={() => void refresh()} disabled={busy || !connected}>{t(`重试`)}</Button><Button variant="ghost" size="icon" aria-label={t("关闭错误提示")} onClick={() => setError('')}><X /></Button></div>}
+
+    <ProjectManagementPanel apiBaseUrl={apiBaseUrl} connected={connected} onToast={(message) => onToast(message)} />
 
     {creating && <form className={cn(panel, 'form mb-3')} onSubmit={(event) => void create(event)}>
       <h2 className="m-0 text-[15px] font-semibold text-heading">{t(`新建项目`)}</h2>

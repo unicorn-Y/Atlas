@@ -8,21 +8,52 @@ export interface ComposerDraft {
 }
 
 const WORKSPACE_KEY = 'atlas.conversations.draft-workspace';
+const PROJECT_KEY = 'atlas.conversations.draft-project';
+const HOST_KEY = 'atlas.conversations.draft-host';
+
+/** Extra identity for a blank draft when two projects share one directory (or an alias points at it). */
+export interface ComposerDraftScope {
+  projectId?: string;
+  /** Host/authority identity, e.g. the `user@host` part of an SSH workspace. */
+  host?: string;
+}
+
 const workspaceFor = (storage: Partial<Pick<Storage, 'getItem'>>, workspace?: string): string => {
   if (workspace !== undefined) return workspace.trim();
   // The store persists this selection before App reads/writes the blank draft.
   // Keeping the fallback here avoids changing the existing owner/wiring.
   try { return storage.getItem?.(WORKSPACE_KEY)?.trim() ?? ''; } catch { return ''; }
 };
-const keyFor = (conversationId: string, workspace = '') => {
+const scopeFor = (storage: Partial<Pick<Storage, 'getItem'>>, scope?: ComposerDraftScope): Required<ComposerDraftScope> => {
+  // An explicitly supplied scope is authoritative: `{}` means "no project/host",
+  // not "read whatever project the app currently has selected".
+  if (scope !== undefined) {
+    return { projectId: scope.projectId?.trim() ?? '', host: scope.host?.trim() ?? '' };
+  }
+  try {
+    return {
+      projectId: storage.getItem?.(PROJECT_KEY)?.trim() ?? '',
+      host: storage.getItem?.(HOST_KEY)?.trim() ?? '',
+    };
+  } catch { return { projectId: '', host: '' }; }
+};
+const keyFor = (conversationId: string, workspace = '', scope: Required<ComposerDraftScope> = { projectId: '', host: '' }) => {
   const id = conversationId || 'home';
-  return !conversationId && workspace ? `atlas.draft.v3.workspace.${encodeURIComponent(workspace)}` : `atlas.draft.v2.${id}`;
+  if (conversationId || !workspace) return `atlas.draft.v2.${id}`;
+  // Project and host identity keep two projects that point at the same directory
+  // (or the same path reached through two hosts) from sharing one blank draft.
+  if (scope.projectId || scope.host) {
+    const project = scope.projectId ? `project.${encodeURIComponent(scope.projectId)}` : '';
+    const host = scope.host ? `host.${encodeURIComponent(scope.host)}` : '';
+    return `atlas.draft.v4.workspace.${encodeURIComponent(workspace)}${project ? `.${project}` : ''}${host ? `.${host}` : ''}`;
+  }
+  return `atlas.draft.v3.workspace.${encodeURIComponent(workspace)}`;
 };
 
-export function readComposerDraft(storage: Pick<Storage, 'getItem'>, conversationId: string, workspace?: string): ComposerDraft {
+export function readComposerDraft(storage: Pick<Storage, 'getItem'>, conversationId: string, workspace?: string, scope?: ComposerDraftScope): ComposerDraft {
   try {
     const resolvedWorkspace = workspaceFor(storage, workspace);
-    const raw = storage.getItem(keyFor(conversationId, resolvedWorkspace));
+    const raw = storage.getItem(keyFor(conversationId, resolvedWorkspace, scopeFor(storage, scope)));
     if (raw) {
       const value: unknown = JSON.parse(raw);
       if (value && typeof value === 'object') {
@@ -40,10 +71,10 @@ export function readComposerDraft(storage: Pick<Storage, 'getItem'>, conversatio
   } catch { return { text: '', mentions: [], attachments: [] }; }
 }
 
-export function writeComposerDraft(storage: Pick<Storage, 'setItem' | 'removeItem'> & Partial<Pick<Storage, 'getItem'>>, conversationId: string, draft: ComposerDraft, workspace?: string): void {
+export function writeComposerDraft(storage: Pick<Storage, 'setItem' | 'removeItem'> & Partial<Pick<Storage, 'getItem'>>, conversationId: string, draft: ComposerDraft, workspace?: string, scope?: ComposerDraftScope): void {
   try {
     const resolvedWorkspace = workspaceFor(storage, workspace);
-    const key = keyFor(conversationId, resolvedWorkspace);
+    const key = keyFor(conversationId, resolvedWorkspace, scopeFor(storage, scope));
     if (!draft.text && !draft.mentions.length && !draft.attachments.length) {
       storage.removeItem(key);
       if (conversationId || !resolvedWorkspace) storage.removeItem(`atlas.draft.${conversationId || 'home'}`);

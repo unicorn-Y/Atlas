@@ -765,6 +765,9 @@ class ComputerUseRuntime:
             application=application or None,
             executable=args.get("executable"),
             args=list(raw_args) if raw_args is not None else None,
+            activate=bool(args.get("activate", False)),
+            new_instance=bool(args.get("new_instance", False)),
+            urls=args.get("urls"),
         )
 
     def _cleanup_artifacts(self) -> None:
@@ -783,6 +786,29 @@ class ComputerUseRuntime:
             return self._success(self._locate_element(args))
         if action == "open_app":
             return self._success(self._open_app(args))
+        if action == "list_apps":
+            from atlas.cua.app_observation import list_applications
+
+            foreground = int(self._user32.GetForegroundWindow() or 0)
+            apps = list_applications(self._windows(), focused_window_id=foreground)
+            return self._success({"action": action, "foreground_window_id": foreground, "applications": apps})
+        if action == "observe_app":
+            from atlas.cua.app_observation import observe_application
+
+            foreground = int(self._user32.GetForegroundWindow() or 0)
+            return self._success(observe_application(
+                self._driver,
+                self._frame_registry,
+                app_id=args.get("app_id"),
+                pid=args.get("pid"),
+                window_id=args.get("window_id"),
+                focused_window_id=foreground,
+                include_screenshot=args.get("include_screenshot", True),
+                include_ax_tree=args.get("include_ax_tree", True),
+                max_depth=args.get("max_depth"),
+                max_nodes=args.get("max_nodes"),
+                timeout_seconds=args.get("timeout_seconds"),
+            ))
         if action == "list":
             windows = self._windows()
             foreground = int(self._user32.GetForegroundWindow() or 0)
@@ -874,6 +900,26 @@ class ComputerUseRuntime:
                 raise ValueError("element_index requires the matching snapshot_id")
             target_args["element_index"] = int(args["element_index"])
             target_args["snapshot_id"] = str(args["snapshot_id"])
+
+        plan: dict[str, Any] | None = None
+        if name in {"computer_keyboard", "computer_mouse"} and args.get("strategy") is not None:
+            from atlas.cua.action_strategy import plan_input_strategy
+
+            action = str(args.get("action") or "")
+            element_addressed = bool(args.get("element_token")) or args.get("element_index") is not None
+            # An explicit strategy opts into the new planner.  Without it the
+            # historical targeted/background path is preserved for compatibility.
+            plan = plan_input_strategy(
+                action,
+                element_addressed=element_addressed,
+                a11y_available=self.cua_backend is not None,
+                requested=args.get("strategy"),
+            )
+            if plan["delivery"] == "event":
+                checkpoint()
+                return await asyncio.to_thread(
+                    self._keyboard if name == "computer_keyboard" else self._mouse, args,
+                )
 
         if name == "computer_observe":
             cua_name = "get_window_state"
@@ -975,9 +1021,33 @@ class ComputerUseRuntime:
                         "pid": pid, "window_id": window_id,
                         "element_token": element.get("element_token"),
                         "text_length": len(str(args.get("text", ""))),
+                        "dispatch_status": "sent",
+                        "possibly_sent": True,
                     })
+        if (
+            normalized["is_error"]
+            and plan is not None
+            and "event" in plan["attempts"]
+            and self._should_fall_back_to_events(normalized)
+        ):
+            # Accessibility delivery failed for a non-authorization reason;
+            # auto mode may use real input events.  a11y-only requests never
+            # reach this branch because their attempts exclude "event".
+            checkpoint()
+            return await asyncio.to_thread(
+                self._keyboard if name == "computer_keyboard" else self._mouse, args,
+            )
         checkpoint()
         return normalized
+
+    @staticmethod
+    def _should_fall_back_to_events(result: dict[str, Any]) -> bool:
+        detail = json.dumps(result, ensure_ascii=False, default=str).casefold()
+        denied_markers = (
+            "permission", "unauthorized", "denied", "revoked", "expired",
+            "cancelled", "canceled", "stopped",
+        )
+        return not any(marker in detail for marker in denied_markers)
 
     def _snapshot_element(
         self, pid: int, window_id: int, args: dict[str, Any],

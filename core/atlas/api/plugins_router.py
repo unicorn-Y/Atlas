@@ -133,15 +133,33 @@ async def active_plugin_tools(
 @router.get("/api/plugins/references")
 async def plugin_references(
     services: Annotated[AppServices, Depends(get_app_services)],
+    workspace: str | None = Query(default=None),
+    include_disabled: bool = Query(default=True),
 ) -> dict[str, Any]:
-    """Return a categorized, collision-safe directory of plugin references."""
+    """Return a categorized, collision-safe directory of plugin references.
+
+    Each row carries the diagnostics a session-level catalog needs:
+    ``conflict``/``ambiguous`` for duplicate names, ``disabled_in_session`` when
+    the owning plugin is off in the requested workspace, and
+    ``untrusted_source`` when the plugin has no official attestation. This is
+    the reference catalog ZCode uses to warn before a plugin-qualified name is
+    selected; it grants no execution rights.
+    """
     plugin_runtime = _service("plugin_runtime", services)
     if plugin_runtime is None:
-        return {"references": []}
+        return {"references": [], "catalogRevision": 0, "generatedAt": None}
     references: list[dict[str, Any]] = []
-    for plugin in plugin_runtime.discover():
+    for plugin in plugin_runtime.discover(workspace):
         plugin_name = str(plugin.get("name") or "")
-        for category, key in (("skill", "skills"), ("command", "commands"), ("agent", "agents")):
+        enabled = bool(plugin.get("enabled", True))
+        if not include_disabled and not enabled:
+            continue
+        source = str(plugin.get("source") or "")
+        trusted_source = bool(plugin.get("official")) or source in {"bundled", "builtin"}
+        for category, key in (
+            ("skill", "skills"), ("command", "commands"), ("agent", "agents"),
+            ("mcp", "mcp_servers"),
+        ):
             values = plugin.get(key, [])
             if not isinstance(values, list):
                 continue
@@ -151,16 +169,93 @@ async def plugin_references(
                     "id": f"plugin:{plugin_name}:{category}:{name}",
                     "name": name, "category": category, "plugin": plugin_name,
                     "qualifiedName": f"{plugin_name}/{name}",
-                    "enabled": bool(plugin.get("enabled", True)),
+                    "enabled": enabled,
+                    "disabled_in_session": not enabled,
+                    "untrusted_source": not trusted_source,
+                    "source": source,
                 })
     counts: dict[tuple[str, str], int] = {}
     for item in references:
         key = (str(item["category"]), str(item["name"]).casefold())
         counts[key] = counts.get(key, 0) + 1
     for item in references:
-        item["ambiguous"] = counts[(str(item["category"]), str(item["name"]).casefold())] > 1
-        item["displayName"] = item["qualifiedName"] if item["ambiguous"] else item["name"]
-    return {"references": references}
+        ambiguous = counts[(str(item["category"]), str(item["name"]).casefold())] > 1
+        item["ambiguous"] = ambiguous
+        item["conflict"] = ambiguous
+        item["displayName"] = item["qualifiedName"] if ambiguous else item["name"]
+        item["reason"] = (
+            "ambiguous plugin reference" if ambiguous
+            else "plugin disabled in this workspace" if item["disabled_in_session"]
+            else "plugin source is not official" if item["untrusted_source"]
+            else ""
+        )
+    return {
+        "references": references,
+        "catalogRevision": int(getattr(plugin_runtime, "_revision", 0) or 0),
+        "generatedAt": datetime.now(timezone.utc).isoformat(),
+    }
+
+
+@router.get("/api/plugins/official/catalog")
+async def official_plugin_catalog(
+    services: Annotated[AppServices, Depends(get_app_services)],
+) -> dict[str, Any]:
+    """Bundled first-party plugin seed catalog merged with installed state.
+
+    Atlas does not host a plugin CDN; this endpoint exposes the bundled
+    definitions and required seed paths so the settings UI can show what is
+    installed, what is incomplete, and what is only a seed reference. When
+    ``plugins.official.cdn_url`` and a pinned public key are configured, the
+    catalog is refreshed from the CDN with a signature check and a
+    last-known-good cache; any failure falls back to the bundled seed.
+    """
+    from atlas.plugins.official_catalog import (
+        load_official_cdn_manifest,
+        official_catalog,
+        parse_cdn_manifest,
+    )
+
+    plugin_runtime = _service("plugin_runtime", services)
+    cdn_url = ""
+    manifest_path = ""
+    public_key = ""
+    config = None
+    try:
+        from atlas.config import get_config
+
+        config = get_config()
+        cdn_url = str(config.get("plugins.official.cdn_url", "") or "")
+        manifest_path = str(config.get("plugins.official.cdn_manifest_path", "") or "")
+        public_key = str(config.get("plugins.official.cdn_public_key", "") or "")
+    except (ImportError, ValueError, TypeError):
+        config = None
+    cdn_manifest = None
+    cdn_source = "bundled"
+    cdn_error: str | None = None
+    if manifest_path:
+        # A pre-fetched (offline) CDN document is parsed fail-closed; a bad file
+        # leaves the bundled seed untouched rather than failing the route.
+        try:
+            from pathlib import Path
+
+            payload = json.loads(Path(manifest_path).expanduser().read_text(encoding="utf-8"))
+            cdn_manifest = parse_cdn_manifest(payload, public_key=public_key or None)
+            cdn_source = "file"
+        except (OSError, ValueError, TypeError) as exc:
+            cdn_manifest = None
+            cdn_error = f"离线 CDN 清单不可用：{exc}"
+    elif cdn_url:
+        resolution = await load_official_cdn_manifest(config)
+        cdn_manifest = resolution.get("manifest")
+        cdn_source = str(resolution.get("source") or "bundled")
+        cdn_error = resolution.get("error")
+    return official_catalog(
+        plugin_runtime,
+        cdn_url=cdn_url or None,
+        cdn_manifest=cdn_manifest,
+        cdn_source=cdn_source,
+        cdn_error=cdn_error,
+    )
 
 
 @router.get("/api/plugins/inventory")
@@ -283,16 +378,31 @@ async def get_plugin_private_config(
     scope: str = Query(default="user"),
     workspace: str | None = Query(default=None),
 ) -> dict[str, Any]:
-    """Read options from the private user or workspace plugin configuration."""
+    """Read options and the manifest ``userConfig`` schema for one plugin.
+
+    ``fields`` tells the settings editor which controls to render; ``options``
+    carries the saved values (scrubbed of credential-like material).
+    """
     try:
         options = await asyncio.to_thread(
             plugin_config_options, name, scope=scope, workspace=workspace,
         )
     except PluginStorageError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    plugin_runtime = _service("plugin_runtime", services)
+    fields: list[dict[str, Any]] = []
+    if plugin_runtime is not None:
+        try:
+            schema = await asyncio.to_thread(plugin_runtime.user_config_schema, name)
+            fields = schema.get("fields", []) if isinstance(schema, dict) else []
+        except (KeyError, OSError, ValueError, RuntimeError):
+            fields = []
     from atlas.secrets_store import scrub
 
-    return scrub({"name": name, "scope": scope, "options": options})
+    return scrub({
+        "name": name, "scope": scope, "options": options,
+        "configured_keys": sorted(options), "fields": fields,
+    })
 
 
 @router.put("/api/plugins/{name}/config")
@@ -1034,6 +1144,30 @@ async def update_plugin_marketplace(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@router.delete("/api/plugin-marketplaces/{name}")
+async def remove_plugin_marketplace(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    name: str,
+    plugins: str = Query(default="keep", pattern="^(keep|uninstall)$"),
+) -> dict[str, Any]:
+    """Remove a registered marketplace source.
+
+    Installed plugins are preserved by default; ``plugins=uninstall`` removes
+    only plugins that were installed from this marketplace.
+    """
+    plugin_runtime = _service("plugin_runtime", services)
+    if plugin_runtime is None:
+        raise HTTPException(status_code=503, detail="插件服务尚未就绪")
+    try:
+        return await asyncio.to_thread(
+            plugin_runtime.remove_marketplace, name, uninstall_plugins=plugins == "uninstall",
+        )
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc.args[0] if exc.args else exc)) from exc
+    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @router.get("/api/plugin-marketplaces/{name}/plugins")
 async def list_marketplace_plugins(
     services: Annotated[AppServices, Depends(get_app_services)],
@@ -1193,7 +1327,12 @@ async def revoke_plugin_compatibility_exemption(
             "report": await _server()._reload_extensions()}
 
 
-_EXTERNAL_IMPORT_SOURCES = {"claude", "codex"}
+_EXTERNAL_IMPORT_SOURCES = {
+    "claude", "codex", "openclaw",
+    "windsurf", "continue", "goose", "qwen", "opencode",
+    "trae", "kiro", "roo", "augment", "codebuddy",
+}
+_SOURCE_HINT = "source must be one of: " + ", ".join(sorted(_EXTERNAL_IMPORT_SOURCES))
 
 
 @router.get("/api/import/external/scan")
@@ -1201,9 +1340,9 @@ async def scan_external_import(
     services: Annotated[AppServices, Depends(get_app_services)],
     source: str, workspace: str | None = None,
 ) -> dict[str, Any]:
-    """Scan a Claude Code / Codex profile and list the importable items."""
+    """Scan a supported external agent profile and list importable items."""
     if source not in _EXTERNAL_IMPORT_SOURCES:
-        raise HTTPException(status_code=422, detail="source must be claude or codex")
+        raise HTTPException(status_code=422, detail=_SOURCE_HINT)
     try:
         from atlas.runtime.external_import import scan_external
     except ImportError as exc:
@@ -1221,13 +1360,13 @@ async def run_external_import(
     services: Annotated[AppServices, Depends(get_app_services)],
     req: dict[str, Any],
 ) -> dict[str, Any]:
-    """Import user-selected items from Claude Code / Codex; source dirs are read-only."""
+    """Import user-selected items from a supported external agent; source dirs are read-only."""
     source = str(req.get("source", ""))
     items = req.get("items")
     if source not in _EXTERNAL_IMPORT_SOURCES or not isinstance(items, list):
         raise HTTPException(
             status_code=422,
-            detail="source must be claude or codex and items must be a list",
+            detail=f"{_SOURCE_HINT} and items must be a list",
         )
     try:
         from atlas.runtime.external_import import import_external

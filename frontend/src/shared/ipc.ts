@@ -36,9 +36,21 @@ export interface CuaOverlayContent {
   title?: string;
   detail?: string;
   status?: CuaOverlayStatus;
+  /** Show the compact always-on-top PiP preview for this session. */
+  pip?: boolean;
+  /** Bounded PNG/JPEG data URL for the PiP thumbnail. */
+  thumbnail?: string;
+  sessionId?: string;
+  /** Conversation that owns the CUA session; used for cross-window focus. */
+  conversationId?: string;
+  /** Title of the app/window Atlas is driving; the PiP crops its live capture to it. */
+  targetWindow?: string;
 }
 export const CUA_OVERLAY_SHOW_CHANNEL = 'atlas:cua-overlay:show';
 export const CUA_OVERLAY_HIDE_CHANNEL = 'atlas:cua-overlay:hide';
+/** Main → renderer: the PiP/indicator asked to return to this CUA session. */
+export const CUA_FOCUS_SESSION_CHANNEL = 'atlas:cua-focus-session';
+export interface CuaFocusRequest { sessionId?: string; conversationId?: string }
 
 /** Open (or focus) the independent Resource Manager window. */
 export const RESOURCE_MANAGER_OPEN_CHANNEL = 'atlas:resource-manager:open';
@@ -169,7 +181,18 @@ export const BROWSER_HOST_RESIDENT_LIMIT = 16;
 
 export interface BrowserHostBounds { x: number; y: number; width: number; height: number }
 
-/** Renderer-visible tab state; `live` is true while a WebContentsView exists. */
+/**
+ * Renderer-visible tab state; `live` is true while a rendering WebContentsView
+ * is resident (a logically suspended view keeps its WebContents but is not live).
+ * `residency` mirrors ZCode's logical tab lifecycle:
+ * - `visible`: attached to the window and showing the page;
+ * - `background`: a live view that is detached but still resident;
+ * - `suspended`: the view was logically suspended or reclaimed; only the tab
+ *   shell remains addressable, and activating it resumes/recreates the view at
+ *   the remembered URL.
+ */
+export type BrowserHostResidency = 'visible' | 'background' | 'suspended';
+
 export interface BrowserHostTab {
   id: string;
   url: string;
@@ -178,6 +201,7 @@ export interface BrowserHostTab {
   canGoBack: boolean;
   canGoForward: boolean;
   live: boolean;
+  residency: BrowserHostResidency;
   /** Chromium id of the hosted webContents, or 0 when the tab has no live view. */
   webContentsId: number;
 }
@@ -186,7 +210,11 @@ export interface BrowserHostState { tabs: BrowserHostTab[]; activeId: string | n
 
 export type BrowserHostFailureCode =
   | 'tab-limit' | 'invalid-url' | 'url-credentials' | 'unknown-tab' | 'not-resident'
-  | 'no-history' | 'invalid-request' | 'host-unavailable' | 'internal';
+  | 'no-history' | 'invalid-request' | 'host-unavailable' | 'internal'
+  // Embedded-browser CDP bridge failures.
+  | 'cdp-unavailable' | 'cdp-attach-failed' | 'unknown-ref' | 'invalid-viewport'
+  // Page export failures.
+  | 'export-failed' | 'pdf-unavailable';
 
 export interface BrowserHostFailure { ok: false; code: BrowserHostFailureCode; message: string }
 export type BrowserHostStateResult = ({ ok: true } & BrowserHostState) | BrowserHostFailure;
@@ -195,6 +223,26 @@ export type BrowserHostOkResult = { ok: true } | BrowserHostFailure;
 export type BrowserHostExecutionResult = { ok: true; value: unknown } | BrowserHostFailure;
 export type BrowserHostCaptureResult = { ok: true; dataUrl: string } | BrowserHostFailure;
 export type BrowserHostFindResult = { ok: true; requestId: number } | BrowserHostFailure;
+
+/** PDF options accepted by `webContents.printToPDF`; bounded by the host. */
+export interface BrowserHostPdfOptions {
+  landscape?: boolean;
+  printBackground?: boolean;
+  pageSize?: 'A4' | 'A3' | 'Letter' | 'Legal';
+}
+export type BrowserHostPdfResult = { ok: true; dataBase64: string; bytes: number } | BrowserHostFailure;
+
+/** Page export target chosen in the browser toolbar. */
+export type BrowserExportFormat = 'png' | 'pdf';
+export interface BrowserPageExportOptions {
+  format: BrowserExportFormat;
+  /** Preferred file name; the host sanitises it and forces the extension. */
+  fileName?: string;
+}
+export type BrowserPageExportResult =
+  | { ok: true; canceled: false; path: string; format: BrowserExportFormat; bytes: number }
+  | { ok: true; canceled: true }
+  | BrowserHostFailure;
 
 export type BrowserHostSource = 'user' | 'agent';
 export interface BrowserHostCreateInput {
@@ -207,6 +255,24 @@ export interface BrowserHostCreateInput {
 }
 export interface BrowserHostFindOptions { forward?: boolean; findNext?: boolean; matchCase?: boolean }
 export type BrowserHostFindStopAction = 'clearSelection' | 'keepSelection' | 'activateSelection';
+
+/** Main-process site-permission prompt surfaced by the BrowserPanel bubble. */
+export type BrowserSitePermissionChoice = 'allow-once' | 'allow-site' | 'deny';
+export interface BrowserSitePermissionDevice { id: string; name: string }
+export interface BrowserSitePermissionPrompt {
+  id: number;
+  origin: string;
+  permission: string;
+  mediaTypes: string[];
+  devices: BrowserSitePermissionDevice[];
+  sources?: BrowserSitePermissionDevice[];
+  requestedAt: number;
+}
+export interface BrowserSitePermissionReply {
+  requestId: number;
+  choice: BrowserSitePermissionChoice;
+  deviceId?: string;
+}
 
 export type BrowserHostEventType =
   | 'created' | 'activated' | 'closed' | 'navigated' | 'loading' | 'title'
@@ -241,11 +307,110 @@ export interface BrowserHostApi {
   /** Trusted renderer-only page scripting for agent/user tab commands and design tooling. */
   execute(id: string, code: string): Promise<BrowserHostExecutionResult>;
   capture(id: string): Promise<BrowserHostCaptureResult>;
+  /** Render the tab to PDF via `webContents.printToPDF` (base64 result). */
+  printPdf(id: string, options?: BrowserHostPdfOptions): Promise<BrowserHostPdfResult>;
+  /** Capture/print the tab and save it through the native save dialog. */
+  exportPage(id: string, options: BrowserPageExportOptions): Promise<BrowserPageExportResult>;
   find(id: string, query: string, options?: BrowserHostFindOptions): Promise<BrowserHostFindResult>;
   stopFind(id: string, action: BrowserHostFindStopAction): Promise<BrowserHostOkResult>;
   openDevTools(id: string): Promise<BrowserHostOkResult>;
   setZoom(id: string, factor: number): Promise<BrowserHostOkResult>;
   onEvent(callback: (event: BrowserHostEvent) => void): () => void;
+}
+
+/**
+ * Embedded-browser CDP bridge (Electron `webContents.debugger`).
+ *
+ * The bridge attaches only to a WebContents owned by the main-process browser
+ * host. Its command surface is deliberately bounded: an accessibility snapshot
+ * with refs, ref-based click/type, an Emulation viewport override and page state.
+ * The renderer can never name an arbitrary WebContents id or supply JavaScript.
+ */
+export const BROWSER_CDP_PROTOCOL_VERSION = '1.3';
+/** Default and hard ceiling for emitted accessibility-tree nodes per snapshot. */
+export const BROWSER_CDP_DEFAULT_SNAPSHOT_NODES = 600;
+export const BROWSER_CDP_MAX_SNAPSHOT_NODES = 2_000;
+/** Maximum typed text accepted by one `type` command. */
+export const BROWSER_CDP_MAX_TEXT_LENGTH = 10_000;
+/** Bounded CSS-pixel viewport overrides (smaller than the smallest Chromium window). */
+export const BROWSER_CDP_MIN_VIEWPORT = 200;
+export const BROWSER_CDP_MAX_VIEWPORT = 4_096;
+
+export interface BrowserCdpSnapshotOptions {
+  /** Upper bound on emitted nodes; clamped to [1, BROWSER_CDP_MAX_SNAPSHOT_NODES]. */
+  maxNodes?: number;
+  /** Include ignored/hidden accessibility nodes (still bounded by `maxNodes`). */
+  includeHidden?: boolean;
+}
+
+/** One accessibility node in a bounded snapshot; `ref` is present when clickable/typeable. */
+export interface BrowserCdpSnapshotNode {
+  ref?: string;
+  role: string;
+  name: string;
+  value?: string;
+  description?: string;
+  disabled?: boolean;
+  checked?: boolean | 'mixed';
+  expanded?: boolean;
+  selected?: boolean;
+  level?: number;
+  depth: number;
+}
+
+export interface BrowserCdpSnapshot {
+  url: string;
+  title: string;
+  /** Compact accessibility-tree text with `[ref=eN]` markers usable by click/type. */
+  text: string;
+  nodes: BrowserCdpSnapshotNode[];
+  refCount: number;
+  truncated: boolean;
+}
+
+export interface BrowserCdpPageState {
+  url: string;
+  title: string;
+  readyState: string;
+  loading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  viewportWidth: number;
+  viewportHeight: number;
+  scrollX: number;
+  scrollY: number;
+  attached: boolean;
+  /** Active Emulation override, or null when the page uses the view's real size. */
+  viewport: BrowserCdpViewport | null;
+}
+
+export interface BrowserCdpViewport { width: number; height: number }
+export interface BrowserCdpTypeOptions {
+  /** Press Enter after the text is inserted. */
+  submit?: boolean;
+}
+
+export type BrowserCdpAttachResult = { ok: true; attached: boolean; alreadyAttached: boolean } | BrowserHostFailure;
+export type BrowserCdpSnapshotResult = { ok: true; snapshot: BrowserCdpSnapshot } | BrowserHostFailure;
+export type BrowserCdpActionResult = { ok: true; action: 'click' | 'type'; ref: string; textLength?: number } | BrowserHostFailure;
+export type BrowserCdpViewportResult = { ok: true; viewport: BrowserCdpViewport | null } | BrowserHostFailure;
+export type BrowserCdpStateResult = { ok: true; state: BrowserCdpPageState } | BrowserHostFailure;
+
+export interface BrowserCdpApi {
+  /** Attach the debugger to the tab's embedded WebContents; idempotent. */
+  attach(id: string): Promise<BrowserCdpAttachResult>;
+  /** Detach the debugger; refs from earlier snapshots become stale. */
+  detach(id: string): Promise<BrowserHostOkResult>;
+  snapshot(id: string, options?: BrowserCdpSnapshotOptions): Promise<BrowserCdpSnapshotResult>;
+  /** Click the element a snapshot assigned to `ref` (e.g. `e12` or `@e12`). */
+  click(id: string, ref: string): Promise<BrowserCdpActionResult>;
+  /** Focus, clear, and type into the element assigned to `ref`. */
+  type(id: string, ref: string, text: string, options?: BrowserCdpTypeOptions): Promise<BrowserCdpActionResult>;
+  /** Apply a bounded CSS-pixel viewport override via Emulation.setDeviceMetricsOverride. */
+  setViewport(id: string, width: number, height: number): Promise<BrowserCdpViewportResult>;
+  /** Clear the Emulation override and return to the view's real size. */
+  resetViewport(id: string): Promise<BrowserCdpViewportResult>;
+  state(id: string): Promise<BrowserCdpStateResult>;
 }
 
 export interface AtlasDesktopApi {
@@ -344,6 +509,8 @@ export interface AtlasDesktopApi {
   showCuaOverlay?(content: CuaOverlayContent): void;
   /** Hide the CUA overlay (run end, cancel, foreground denied). */
   hideCuaOverlay?(): void;
+  /** The PiP/indicator asked to return to this CUA session (window already focused). */
+  onCuaFocusSession?(callback: (request: CuaFocusRequest) => void): () => void;
   toggleTaskHud?(): Promise<boolean>;
   updateTaskHud?(data: { state: 'running' | 'waiting' | 'idle'; summary: string; conversationId?: string }): void;
   setTaskHudClickThrough?(enabled: boolean): void;
@@ -386,8 +553,12 @@ export interface AtlasDesktopApi {
   onFloatingDraft?(callback: (draft: { text: string; conversationId?: string }) => void): () => void;
   onFloatingComposerContext?(callback: (context: { selectedText: string; conversationId?: string }) => void): () => void;
   getFloatingComposerContext?(): Promise<{ selectedText: string; conversationId?: string }>;
-  /** Open one existing file in a fixed allowlisted IDE CLI, after validating it stays inside the workspace. */
-  openFileInEditor?(editor: PlatformEditorId, workspacePath: string, filePath: string): Promise<void>;
+  /**
+   * Open one existing file in a fixed allowlisted IDE CLI, after validating it stays inside the workspace.
+   * For `ssh://` workspaces pass `remoteUri` from `/api/workspace/remote-editor`; the main process
+   * validates the VS Code Remote URI against the workspace alias and target file before opening it.
+   */
+  openFileInEditor?(editor: PlatformEditorId, workspacePath: string, filePath: string, remoteUri?: string): Promise<void>;
   /** Receive validated atlas://conversation/<id> or atlas://settings/<section> routes. */
   onDeepLink?(callback: (route: AtlasDeepLink) => void): () => void;
   /** Backend startup progress (H8 §10.3): fires during boot; `ready`/`failed` are terminal. */
@@ -401,4 +572,6 @@ export interface AtlasDesktopApi {
   onBrowserAddressShortcut?(callback: () => void): () => void;
   /** Main-window WebContentsView host; web builds omit it and other windows fall back after list() is rejected. */
   browserHost?: BrowserHostApi;
+  /** Bounded CDP control for the embedded-browser host (Electron main-window only). */
+  browserCdp?: BrowserCdpApi;
 }

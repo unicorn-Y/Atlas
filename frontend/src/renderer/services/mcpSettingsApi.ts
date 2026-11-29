@@ -20,9 +20,30 @@ export interface McpRuntimeServer {
   state: string;
   tool_count: number;
   blocking_reason?: string | null;
+  plugin_id?: string | null;
+  always_load?: boolean;
+  cached_tools?: string[];
+  protocol_version?: string | null;
+  negotiated_protocol_version?: string | null;
 }
 
 export interface McpServerRow extends McpRuntimeServer {
+  tools: string[];
+  server_request_id?: string | null;
+}
+
+/** A server declared by a plugin manifest but absent from the manager list. */
+export interface McpPluginServerRow {
+  name: string;
+  plugin_id: string;
+  plugin_enabled: boolean;
+  plugin_loaded: boolean;
+  plugin_state: string;
+  declared: boolean;
+  state: string;
+  enabled: boolean;
+  transport: string;
+  tool_count: number;
   tools: string[];
 }
 
@@ -110,6 +131,45 @@ export async function loadMcpServers(baseUrl: string): Promise<McpServerRow[]> {
 export async function loadMcpStartupProgress(baseUrl: string): Promise<McpStartupProgress[]> {
   const result = await request<DependencyCheckResponse>(baseUrl, '/api/runtime/dependency-check');
   return result.mcp_runtime?.startup_progress ?? [];
+}
+
+export interface McpManagerOverviewRow extends McpRuntimeServer {
+  failure_kind?: string | null;
+  request_id?: string | null;
+  server_request_id?: string | null;
+  detail?: string | null;
+}
+
+export interface McpManagerOverview {
+  servers: McpManagerOverviewRow[];
+  pluginServers: McpPluginServerRow[];
+}
+
+/** Manager status plus plugin-declared servers, including not-yet-loaded rows. */
+export async function loadMcpManagerOverview(baseUrl: string): Promise<McpManagerOverview> {
+  const body = await request<{ servers?: McpManagerOverviewRow[]; plugin_servers?: McpPluginServerRow[] }>(
+    baseUrl, '/api/mcp/manager/servers',
+  );
+  return { servers: body.servers ?? [], pluginServers: body.plugin_servers ?? [] };
+}
+
+export interface McpWorkspaceTrust {
+  workspace: string;
+  server_key: string;
+  trusted: boolean;
+}
+
+export function loadMcpWorkspaceTrust(baseUrl: string, name: string, workspace: string): Promise<McpWorkspaceTrust> {
+  const suffix = new URLSearchParams({ workspace }).toString();
+  return request(baseUrl, `/api/mcp/manager/servers/${encodeURIComponent(name)}/workspace-trust?${suffix}`);
+}
+
+export function setMcpWorkspaceTrust(
+  baseUrl: string, name: string, workspace: string, trusted: boolean,
+): Promise<McpWorkspaceTrust> {
+  return request(baseUrl, `/api/mcp/manager/servers/${encodeURIComponent(name)}/workspace-trust`, {
+    method: 'PUT', body: JSON.stringify({ workspace, trusted }),
+  });
 }
 
 export function addMcpServer(baseUrl: string, config: McpServerRequest): Promise<McpServerToolListItem> {

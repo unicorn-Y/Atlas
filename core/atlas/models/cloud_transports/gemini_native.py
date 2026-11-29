@@ -193,9 +193,46 @@ def _parts_from_content(content: Any) -> list[dict[str, Any]]:
                             "mimeType": str(source.get("media_type") or "image/jpeg"),
                             "data": source["data"],
                         }})
+                elif item.get("type") == "inline_data":
+                    data = item.get("data")
+                    if isinstance(data, str) and data:
+                        parts.append({"inlineData": {
+                            "mimeType": str(item.get("mime_type") or "application/pdf"),
+                            "data": data,
+                        }})
+                elif item.get("type") in {"file", "document", "input_file"}:
+                    inline = _inline_pdf_part(item)
+                    if inline is not None:
+                        parts.append(inline)
+                    else:
+                        file = item.get("file") if isinstance(item.get("file"), dict) else item
+                        url = file.get("url") or file.get("file_url") or ""
+                        parts.append({"text": f"[Document: {url or 'unsupported file'}]"})
         return parts
     text = _coerce_text(content)
     return [{"text": text}] if text else []
+
+
+def _inline_pdf_part(item: Mapping[str, Any]) -> dict[str, Any] | None:
+    """One Gemini ``inlineData`` part for a PDF document part.
+
+    Gemini's inline data carries the bytes, not a remote URL (remote files need
+    the Files API URI), so only a ``data:application/pdf`` payload converts.
+    Everything else is left to the visible text notice.
+    """
+    file = item.get("file") if isinstance(item.get("file"), dict) else item
+    raw = str(
+        file.get("url") or file.get("file_data") or file.get("data") or ""
+    )
+    if not raw.startswith("data:") or "," not in raw:
+        return None
+    header, _, data = raw.partition(",")
+    media_type = header[5:].split(";", 1)[0].strip().lower()
+    if ";base64" not in header.lower() or not data:
+        return None
+    if media_type not in {"application/pdf", "application/x-pdf"}:
+        return None
+    return {"inlineData": {"mimeType": "application/pdf", "data": data}}
 
 
 def _parse_tool_arguments(arguments: Any) -> Any:

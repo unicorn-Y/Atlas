@@ -95,6 +95,25 @@ def default_state_path() -> Path:
 class TelegramAdapter(ChannelAdapter):
     name = "telegram"
 
+    @classmethod
+    def capabilities(cls) -> dict[str, Any]:
+        return {
+            "inbound": True, "outbound": True, "attachments": True,
+            "groups": True, "mentions": True,
+            "reply_granularity": [
+                "assistantChanges", "assistantToolcallsChanges", "summaryChanges",
+            ],
+            "threads": False,
+            "streaming_cards": False, "registration": "botfather_qr",
+            # ZCode telegram provider: progressive edits of one message plus a
+            # typing indicator; long replies use the markdown chunk plan.
+            "streaming": "edit_message",
+            "typing": True,
+            "chunking": "markdown_plan",
+            "max_message_length": MAX_TEXT_LENGTH,
+            "max_reply_messages": MAX_REPLY_MESSAGES,
+        }
+
     def __init__(self, config: dict[str, Any], dispatcher) -> None:
         super().__init__(config, dispatcher)
         self.account = str(config.get("account") or "")
@@ -372,6 +391,29 @@ class TelegramAdapter(ChannelAdapter):
     #: Chunk-plan limit and per-reply message ceiling (never a truncation slice).
     max_message_length = MAX_TEXT_LENGTH
     max_reply_messages = MAX_REPLY_MESSAGES
+
+    def reply_plan(self, text: str):
+        """Delivery plan for one reply (markdown-aware chunks + file fallback)."""
+        return plan_long_reply(
+            redact_for_egress(str(text or "")), self.max_message_length,
+            self.max_reply_messages,
+        )
+
+    async def send_typing(self, chat_id: str) -> bool:
+        """Show the Telegram ``typing`` indicator for the current reply."""
+        try:
+            await self._request("sendChatAction", {"chat_id": chat_id, "action": "typing"})
+        except (AdapterAuthError, ChannelAdapterError):
+            return False
+        return True
+
+    async def send_stream_update(self, chat_id: str, message_id: str, content: str) -> SendResult:
+        """Edit one in-progress reply (ZCode telegram streaming granularity)."""
+        return await self.edit_message(chat_id, message_id, content)
+
+    async def begin_stream(self, chat_id: str, content: str, *, reply_to: str = "") -> SendResult:
+        """Send the first visible piece of a streamed reply."""
+        return await self.send(chat_id, content, reply_to=reply_to)
 
     async def send(
         self,

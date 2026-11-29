@@ -115,6 +115,7 @@ _FAMILY_BY_NAME = {
     "read_office": "office", "create_document": "office",
     "create_spreadsheet": "office", "create_presentation": "office",
     "export_pdf": "office", "office_recalculate": "office", "office_render": "office",
+    "review_document": "office",
     "run_checks": "checks",
     "security_scan": "checks",
     "lsp_diagnostics": "code_intel", "lsp_hover": "code_intel",

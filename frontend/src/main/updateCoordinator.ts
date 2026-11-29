@@ -19,9 +19,11 @@ export type UpdatePhase =
   | 'verifying'
   | 'ready'
   | 'installing'
+  | 'rolling-back'
   | 'error';
 
-export type UpdateFailedOperation = 'configuration' | 'check' | 'download' | 'install';
+export type UpdateFailedOperation =
+  | 'configuration' | 'check' | 'download' | 'install' | 'rollback';
 
 export interface DesktopUpdateState {
   phase: UpdatePhase;
@@ -48,6 +50,10 @@ export interface UpdateCoordinatorDeps {
   install(installerPath: string, silent: boolean, forceRunAfter: boolean): void | Promise<void>;
   /** Restart services stopped by beforeRestart when handoff fails synchronously. */
   restoreAfterInstallFailure?(error: unknown): Promise<void> | void;
+  /** The last known-good release this installation can return to, if any. */
+  previousRelease?(): { version: string; installerPath: string } | undefined;
+  /** Restore the previous release. Only called after the guards in `rollback`. */
+  rollback?(previous: { version: string; installerPath: string }): void | Promise<void>;
   /** Task authorization/admission/shutdown work that must finish before handoff. */
   beforeRestart?(): boolean | Promise<boolean>;
   /** A quit already started; an automatic handoff must not begin. */
@@ -149,6 +155,7 @@ export class DesktopUpdateCoordinator {
   private checkOperation: Promise<DesktopUpdateState> | undefined;
   private downloadOperation: Promise<DesktopUpdateState> | undefined;
   private installOperation: Promise<DesktopUpdateState> | undefined;
+  private rollbackOperation: Promise<DesktopUpdateState> | undefined;
   private installer = '';
   private status: ReleaseStatus | undefined;
   private ownerHeld = false;
@@ -344,6 +351,52 @@ export class DesktopUpdateCoordinator {
       }
     }).finally(() => { this.installOperation = undefined; });
     return this.installOperation;
+  }
+
+  /**
+   * Return to the last known-good release after a failed or unhealthy install.
+   * Only a prepared target or an install failure can roll back: a running
+   * download/install and a pending channel switch refuse instead of racing.
+   */
+  async rollback(revision = this.generation): Promise<DesktopUpdateState> {
+    this.assertLive();
+    if (revision !== this.generation) return this.state;
+    if (this.deps.isSwitching?.()) throw new Error('更新渠道切换尚未完成。');
+    if (this.downloadOperation || this.installOperation || this.rollbackOperation) {
+      throw new Error('更新仍在进行中，暂时无法回滚。');
+    }
+    const previous = this.deps.previousRelease?.();
+    if (!previous || !this.deps.rollback) throw new Error('没有可回滚的上一版本。');
+    if (this.current.phase !== 'ready'
+        && !(this.current.phase === 'error' && this.current.failedOperation === 'install')) {
+      throw new Error('当前没有可以回滚的安装。');
+    }
+    if (!this.ownerHeld && this.deps.acquireOwner) {
+      this.ownerHeld = this.deps.acquireOwner();
+      if (!this.ownerHeld) throw new Error('另一个进程正在处理桌面更新。');
+    }
+    const generation = this.generation;
+    this.rollbackOperation ??= Promise.resolve().then(async () => {
+      this.deps.journal?.('rollback-requested');
+      this.setState({ phase: 'rolling-back', version: previous.version });
+      try {
+        await this.deps.rollback!(previous);
+        if (generation !== this.generation || this.disposed) return this.state;
+        this.release = { kind: 'none' };
+        this.installer = '';
+        this.status = undefined;
+        this.generation += 1;
+        this.deps.journal?.('rollback-complete');
+        return this.setState({ phase: 'idle' });
+      } catch (error) {
+        if (generation !== this.generation || this.disposed) return this.state;
+        this.deps.journal?.('rollback-failed');
+        return this.setState(this.failure(error, 'rollback'));
+      } finally {
+        this.releaseOwner();
+      }
+    }).finally(() => { this.rollbackOperation = undefined; });
+    return this.rollbackOperation;
   }
 
   /** Cancel an in-flight download; the download promise settles with an error state. */

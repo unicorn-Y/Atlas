@@ -429,19 +429,37 @@ def kernel_tool_schemas(*, include_workflow: bool) -> list[dict[str, Any]]:
         _function_schema("send_message_to_user_async", "Send a short asynchronous message to the user in the current run.", {
             "message": {"type": "string"},
         }, ["message"]),
-        _function_schema("CronCreate", "Create a persistent local scheduled agent task (cron or one-shot ISO 8601 time).", {
+        _function_schema("CronCreate", "Create a persistent scheduled automation in the Automation store (cron, interval, or one-shot ISO 8601 time).", {
             "name": {"type": "string"}, "schedule": {"type": "string"},
             "prompt": {"type": "string"}, "timezone": {"type": "string"},
-        }, ["name", "schedule", "prompt"]),
-        _function_schema("CronList", "List persistent local scheduled agent tasks.", {}),
-        _function_schema("CronUpdate", "Update a persistent local scheduled agent task.", {
+            "intervalUnit": {"type": "string", "enum": ["second", "minute", "hour", "day", "week"]},
+            "interval": {"type": "number", "minimum": 0.001},
+            "targetTaskId": {"type": "string"},
+            "max_runs": {"type": "integer", "minimum": 0},
+            "end_at": {"type": "string"},
+        }, ["prompt"]),
+        _function_schema("CronList", "List persistent scheduled automations.", {
+            "status": {"type": "string", "enum": ["all", "active", "paused"]},
+        }),
+        _function_schema("CronUpdate", "Update a persistent scheduled automation.", {
             "id": {"type": "string"}, "name": {"type": "string"},
             "schedule": {"type": "string"}, "prompt": {"type": "string"},
             "timezone": {"type": "string"}, "enabled": {"type": "boolean"},
+            "intervalUnit": {"type": "string", "enum": ["second", "minute", "hour", "day", "week"]},
+            "interval": {"type": "number", "minimum": 0.001},
+            "targetTaskId": {"type": "string"},
+            "max_runs": {"type": "integer", "minimum": 0},
+            "end_at": {"type": "string"},
         }, ["id"]),
-        _function_schema("CronDelete", "Delete a persistent local scheduled agent task.", {
+        _function_schema("CronDelete", "Delete a persistent scheduled automation.", {
             "id": {"type": "string"},
         }, ["id"]),
+        _function_schema("CronPause", "Pause (or resume) one scheduled automation by id.", {
+            "id": {"type": "string"}, "paused": {"type": "boolean"}, "reason": {"type": "string"},
+        }, ["id"]),
+        _function_schema("CronPauseSelf", "Pause (or resume) the automation that owns this conversation/run.", {
+            "id": {"type": "string"}, "paused": {"type": "boolean"}, "reason": {"type": "string"},
+        }),
         _function_schema("ScheduleWakeup", "Schedule this conversation to resume at a future time; stop=true cancels its pending wakeup.", {
             "at": {"type": "string", "description": "ISO 8601 timestamp with timezone."},
             "prompt": {"type": "string"}, "stop": {"type": "boolean"},

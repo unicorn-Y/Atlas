@@ -22,6 +22,7 @@ import {
   type PageSignalEvent,
   type PageSignalSummary,
 } from './pageSignals';
+import type { DesignTemplate } from './designTemplates';
 
 const CATEGORY_LABELS = localizeTable({ color: '颜色', font: '字体', spacing: '间距', radius: '圆角', other: '其他' } as const);
 const STRATEGY_LABELS: Record<string, string> = localizeTable({
@@ -53,6 +54,7 @@ export default function DesignOverlayToolbar({
   onApplySuggestion, onApplyAllSuggestions, onConfirmApply, onCancelApply, onRollback,
   signalsOn = false, signalSummary = null, signalTimeline = [], signalError = '',
   onToggleSignals, onClearSignals,
+  templates = [], onUseTemplate,
 }: {
   tokens: DesignToken[];
   patches: DesignTokenPatch[];
@@ -81,8 +83,11 @@ export default function DesignOverlayToolbar({
   signalError?: string;
   onToggleSignals?: () => void;
   onClearSignals?: () => void;
+  templates?: DesignTemplate[];
+  onUseTemplate?: (template: DesignTemplate) => void;
 }) {
   const [filter, setFilter] = useState<'all' | DesignToken['category']>('all');
+  const [templateId, setTemplateId] = useState('');
   const [copyStatus, setCopyStatus] = useState('');
   const visibleTokens = useMemo(() => tokens.filter((token) => filter === 'all' || token.category === filter), [tokens, filter]);
   const copy = (label: string, text: string) => {
@@ -118,6 +123,20 @@ export default function DesignOverlayToolbar({
         <input aria-label={t(`编辑 ${token.name}`)} value={token.value} onChange={(event) => onChange(token.name, event.target.value)} className="h-7 min-w-0 rounded-md bg-sunken px-2 font-mono text-[10.5px] text-fg outline-none shadow-[inset_0_0_0_1px_var(--line)] focus:shadow-[inset_0_0_0_1px_var(--brand)]" />
       </label>) : <p className="m-0 py-3 text-center text-[11px] text-fg-3">{t(`此页面没有可读取的 :root 自定义属性`)}</p>}
     </div>
+    {templates.length > 0 && <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-line pt-2" aria-label={t("设计起点模板")}>
+      <span className="min-w-0 flex-1 text-[10.5px] text-fg-3">{t(`设计起点模板 · ${templates.length} 个`)}</span>
+      <label className="sr-only" htmlFor="browser-design-template">{t("选择设计模板")}</label>
+      <select id="browser-design-template" value={templateId || templates[0]?.id || ''} onChange={(event) => setTemplateId(event.target.value)}
+        className="h-7 max-w-44 rounded-md bg-sunken px-2 text-[11px] text-fg">
+        {templates.map((template) => <option key={template.id} value={template.id}>{template.name}</option>)}
+      </select>
+      {onUseTemplate && <button type="button" onClick={() => {
+        const template = templates.find((item) => item.id === (templateId || templates[0]?.id));
+        if (template) onUseTemplate(template);
+      }} className="inline-flex h-7 items-center gap-1 rounded-lg bg-brand-soft px-2 text-[11px] text-fg hover:bg-hover">
+        <Send size={12} />{t("按模板实现")}
+      </button>}
+    </div>}
     <div className="mt-2 flex items-center gap-2 border-t border-line pt-2">
       <span className="min-w-0 flex-1 text-[10.5px] text-fg-3" aria-live="polite">{patches.length ? t(`${patches.length} 项待写回`) : t("尚未修改变量")}</span>
       <button type="button" disabled={!patches.length} onClick={onExport} className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-[11px] text-fg-2 hover:bg-hover disabled:opacity-40"><Download size={12} />{t("导出补丁")}</button>

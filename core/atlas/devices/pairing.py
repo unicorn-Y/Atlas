@@ -198,6 +198,29 @@ class PairingStore:
     def revoke_credential(self, device_id: str) -> None:
         with self._connection() as db:
             db.execute("DELETE FROM device_tokens WHERE device_id=?", (device_id,))
+            db.execute("DELETE FROM relay_challenges WHERE device_id=?", (device_id,))
+
+    def list_paired_devices(self, limit: int = 100) -> list[dict[str, Any]]:
+        """Device ids with a live long-lived credential (never the credential)."""
+
+        size = max(1, min(int(limit or 100), 500))
+        with self._connection() as db:
+            rows = db.execute(
+                "SELECT device_id,updated FROM device_tokens ORDER BY updated DESC LIMIT ?",
+                (size,),
+            ).fetchall()
+        return [
+            {"device_id": str(row["device_id"]), "paired": True, "updated": float(row["updated"])}
+            for row in rows
+        ]
+
+    def relay_challenge_count(self, device_id: str) -> int:
+        with self._connection() as db:
+            row = db.execute(
+                "SELECT COUNT(*) FROM relay_challenges WHERE device_id=? AND used=0 AND expires>=?",
+                (device_id, self.clock()),
+            ).fetchone()
+        return int(row[0] or 0) if row else 0
 
     # ------------------------------------------------------------------
     # Relay handshake challenges

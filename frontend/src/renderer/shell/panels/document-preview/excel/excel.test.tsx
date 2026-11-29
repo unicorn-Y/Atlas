@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import ExcelJS from 'exceljs';
-import { ExcelBody } from './ExcelBody';
+import { ExcelBody, nextSheetIndex } from './ExcelBody';
 import { convertExcel, excelFormat, mapWorkbook, parseExcel } from './convert';
 import { convertDelimited, decodeDelimitedText, parseDelimited } from './delimited';
 import { ExcelPreviewError } from './error';
@@ -116,6 +116,15 @@ describe('workbook parsing', () => {
 });
 
 describe('ExcelBody', () => {
+  it('navigates worksheet tabs with arrows, Home and End', () => {
+    expect(nextSheetIndex(1, 'ArrowRight', 3)).toBe(2);
+    expect(nextSheetIndex(2, 'ArrowRight', 3)).toBe(0);
+    expect(nextSheetIndex(0, 'ArrowLeft', 3)).toBe(2);
+    expect(nextSheetIndex(1, 'Home', 3)).toBe(0);
+    expect(nextSheetIndex(1, 'End', 3)).toBe(2);
+    expect(nextSheetIndex(1, 'Enter', 3)).toBeUndefined();
+  });
+
   it('explains that text content is not a workbook', () => {
     const html = renderToStaticMarkup(<ExcelBody path="book.xlsx" definition={{
       id: 'document-preview/excel', extensions: ['xlsx'], title: () => '表格', loading: 'bytes',

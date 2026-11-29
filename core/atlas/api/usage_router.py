@@ -7,6 +7,8 @@ injection — never a module-level singleton — so two app instances stay isola
 from __future__ import annotations
 
 import asyncio
+import csv
+import io
 import json
 import os
 import re
@@ -14,8 +16,9 @@ import tempfile
 import uuid
 from contextlib import suppress
 from dataclasses import asdict
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import structlog
 import yaml
@@ -36,6 +39,7 @@ from atlas.runtime.commands import (
     list_user_commands,
     render_user_command,
 )
+from atlas.runtime.command_availability import CommandAvailabilityStore
 from atlas.runtime.hooks import HookStore
 from atlas.usage import empty_usage_stats
 from atlas.safety.policy import (
@@ -337,6 +341,17 @@ def _user_commands(workspace: str | None = None) -> list[UserCommand]:
     )
 
 
+_command_availability_store: CommandAvailabilityStore | None = None
+
+
+def _command_availability() -> CommandAvailabilityStore:
+    """Process-wide command switch store (one JSON file under the data root)."""
+    global _command_availability_store
+    if _command_availability_store is None:
+        _command_availability_store = CommandAvailabilityStore()
+    return _command_availability_store
+
+
 def _render_recipe_command(recipe: dict[str, Any], values: dict[str, str]) -> dict[str, Any]:
     """Map a Recipe onto the command renderer contract ({{param}} + defaults)."""
     prompt = str(recipe.get("prompt", ""))
@@ -357,9 +372,20 @@ def _render_recipe_command(recipe: dict[str, Any], values: dict[str, str]) -> di
 async def list_commands(
     services: Annotated[AppServices, Depends(get_app_services)],
     workspace: str | None = None,
+    include_disabled: bool = Query(False),
 ) -> dict[str, Any]:
-    """List user-defined, plugin-contributed, and Recipe slash commands."""
-    commands = [item.to_dict() for item in _user_commands(workspace)]
+    """List user-defined, plugin-contributed, and Recipe slash commands.
+
+    Disabled commands are hidden by default so the composer catalog and model
+    prompt never offer them; settings passes ``include_disabled=true`` to show
+    the switch.
+    """
+    store = _command_availability()
+    commands: list[dict[str, Any]] = []
+    for item in _user_commands(workspace):
+        row = item.to_dict()
+        row["enabled"] = store.is_enabled(str(row["id"]))
+        commands.append(row)
     commands.extend({
         "id": f"plugin-handler:{item['name']}",
         "name": item["name"],
@@ -367,8 +393,34 @@ async def list_commands(
         "input": item["input"],
         "source": "plugin-handler",
         "invocation": "direct",
+        "enabled": store.is_enabled(f"plugin-handler:{item['name']}"),
     } for item in services.slash_command_registry.list())
-    return {"commands": commands}
+    if not include_disabled:
+        commands = [item for item in commands if item.get("enabled", True)]
+    return {"commands": commands, "disabled_count": len(store.disabled_ids())}
+
+
+@router.post("/api/commands/{command_id:path}/enabled")
+async def set_command_enabled(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    command_id: str,
+    req: dict[str, Any],
+    workspace: str | None = None,
+) -> dict[str, Any]:
+    """Persist one slash command's user switch.
+
+    IDs are the same values ``GET /api/commands`` exposes. A plugin-handler id
+    uses the ``plugin-handler:<name>`` form; Markdown/Recipe ids use
+    ``<source>:<relative-path>``.
+    """
+    if not isinstance(req.get("enabled"), bool):
+        raise HTTPException(status_code=422, detail="enabled must be a boolean")
+    known = {item.id for item in _user_commands(workspace)}
+    known.update(f"plugin-handler:{item['name']}" for item in services.slash_command_registry.list())
+    if command_id not in known:
+        raise HTTPException(status_code=404, detail=f"Command not found: {command_id}")
+    result = _command_availability().set_enabled(command_id, bool(req["enabled"]))
+    return result
 
 
 def _command_event_store() -> CommandInvocationStore:
@@ -458,6 +510,8 @@ async def invoke_plugin_command(
 ) -> dict[str, Any]:
     """Invoke a registered plugin handler through the ack envelope contract."""
     envelope = _command_envelope(req)
+    if not _command_availability().is_enabled(f"plugin-handler:{envelope.command}"):
+        raise HTTPException(status_code=409, detail="命令已被用户停用")
     store = _command_event_store()
     try:
         ack = await execute_command_envelope(
@@ -554,6 +608,8 @@ async def render_command(
 ) -> dict[str, Any]:
     """Expand one selected command body into a runnable prompt."""
     command_id = str(req.get("id", ""))
+    if not _command_availability().is_enabled(command_id):
+        raise HTTPException(status_code=409, detail="命令已被用户停用")
     command = next(
         (item for item in _user_commands(req.get("workspace")) if item.id == command_id), None,
     )
@@ -633,30 +689,264 @@ async def get_usage(
     }
 
 
-@router.get("/api/usage/stats")
-async def get_usage_stats(
-    services: Annotated[AppServices, Depends(get_app_services)],
-    days: int = Query(default=7, ge=1, le=365),
-    model: str | None = Query(default=None, max_length=256),
-) -> dict[str, Any]:
-    """ZCode-shaped turn/tool/approval snapshot from the agent database.
+def _snapshot_generated_ms(snapshot: dict[str, Any]) -> int:
+    """Epoch milliseconds for the ZCode AppUsageSnapshot ``generatedAt`` field."""
+    from datetime import UTC, datetime
 
-    ``/api/usage`` keeps its model-request contract; this additive endpoint
-    reports the kernel facts (daily token series by model, tool durations and
-    approval answers) for the dashboard's multi-model bars.
-    """
+    text = str(snapshot.get("generated_at") or "")
+    try:
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=UTC)
+        return int(moment.timestamp() * 1000)
+    except (TypeError, ValueError, OverflowError):
+        return int(datetime.now(UTC).timestamp() * 1000)
+
+
+def app_usage_snapshot(snapshot: dict[str, Any], *, range_key: str, time_zone: str) -> dict[str, Any]:
+    """Project the internal stats dict onto ZCode's exact AppUsageSnapshot wire shape."""
+    models = []
+    for row in snapshot.get("models", []):
+        total = int(row.get("totalTokens") or row.get("tokens") or 0)
+        models.append({
+            "modelId": row.get("modelId") or row.get("model") or None,
+            "totalTokens": total,
+            "inputTokens": int(row.get("input_tokens") or 0),
+            "outputTokens": int(row.get("output_tokens") or 0),
+            "requestCount": int(row.get("requestCount") or row.get("requests") or 0),
+            "share": float(row.get("share") or 0.0),
+        })
+    tools = []
+    for row in snapshot.get("tools", []):
+        count = int(row.get("callCount") or row.get("count") or 0)
+        errors = int(row.get("errorCount") or row.get("errors") or 0)
+        avg = row.get("avgDurationMs")
+        if avg is None:
+            avg = row.get("avg_duration_ms")
+        tools.append({
+            "toolName": row.get("toolName") or row.get("tool_name") or "(unknown)",
+            "callCount": count,
+            "errorCount": errors,
+            "errorRate": float(row.get("errorRate") or (errors / count if count else 0.0)),
+            "avgDurationMs": None if avg is None else int(avg),
+        })
+    return {
+        "range": range_key,
+        "generatedAt": _snapshot_generated_ms(snapshot),
+        "timeZone": time_zone,
+        "source": "agent-db",
+        "summary": snapshot.get("summary", {}),
+        "heatmap": snapshot.get("heatmap", {}),
+        "dailyModelUsage": snapshot.get("dailyModelUsage", []),
+        "models": models,
+        "tools": tools,
+    }
+
+
+async def _usage_stats_snapshot(
+    services: AppServices, *, days: int, model: str | None,
+    range_key: str = "", time_zone: str = "UTC",
+) -> dict[str, Any]:
     usage_ledger = _service("usage_ledger", services)
     stats_query = getattr(usage_ledger, "stats", None)
     if not callable(stats_query):
-        return empty_usage_stats(days=days)
+        return empty_usage_stats(
+            days=max(1, days), range_key=range_key or f"{max(1, days)}d",
+            time_zone=time_zone,
+        )
     try:
-        snapshot = stats_query(days=days, model=model)
+        try:
+            snapshot = stats_query(
+                days=days, model=model, range_key=range_key, time_zone=time_zone,
+            )
+        except TypeError:
+            # A fake/older ledger in a test double accepts only days/model.
+            snapshot = stats_query(days=days, model=model)
         if hasattr(snapshot, "__await__"):
             snapshot = await snapshot
     except Exception:  # noqa: BLE001 - a broken facts table must not 500 the dashboard
         log.exception("usage.stats_query_failed")
-        return empty_usage_stats(days=days)
-    return snapshot if isinstance(snapshot, dict) else empty_usage_stats(days=days)
+        return empty_usage_stats(
+            days=max(1, days), range_key=range_key or f"{max(1, days)}d",
+            time_zone=time_zone,
+        )
+    return snapshot if isinstance(snapshot, dict) else empty_usage_stats(
+        days=max(1, days), range_key=range_key or f"{max(1, days)}d", time_zone=time_zone)
+
+
+def _effective_usage_days(days: int, range_key: str | None) -> tuple[int, str]:
+    key = str(range_key or "").lower()
+    if key == "all":
+        return 0, "all"
+    if key == "7d":
+        return 7, "7d"
+    if key == "30d":
+        return 30, "30d"
+    return days, f"{days}d"
+
+
+@router.get("/api/usage/stats")
+async def get_usage_stats(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    days: int = Query(default=7, ge=1, le=3650),
+    model: str | None = Query(default=None, max_length=256),
+    range_key: str | None = Query(default=None, alias="range", pattern="^(all|7d|30d)$"),
+    time_zone: str = Query(default="UTC", alias="timeZone", max_length=64),
+) -> dict[str, Any]:
+    """Turn/tool/approval plus canonical per-request snapshot from the agent DB.
+
+    ``range=all|7d|30d`` and ``timeZone`` mirror ZCode's AppUsageRequest. The
+    response keeps the legacy ``daily``/``totals`` fields and adds the
+    AppUsageSnapshot ``summary``/``heatmap``/``dailyModelUsage``/``ttft``
+    blocks; ``/api/usage/app-stats`` exposes the exact wire shape.
+    """
+    effective_days, range_label = _effective_usage_days(days, range_key)
+    return await _usage_stats_snapshot(
+        services, days=effective_days, model=model,
+        range_key=range_label, time_zone=time_zone,
+    )
+
+
+@router.get("/api/usage/app-stats")
+async def get_app_usage_stats(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    range_key: str = Query(default="7d", alias="range", pattern="^(all|7d|30d)$"),
+    time_zone: str = Query(default="UTC", alias="timeZone", max_length=64),
+) -> dict[str, Any]:
+    """ZCode AppUsageSnapshot wire contract (``source=agent-db``)."""
+    effective_days, range_label = _effective_usage_days(7, range_key)
+    snapshot = await _usage_stats_snapshot(
+        services, days=effective_days, model=None,
+        range_key=range_label, time_zone=time_zone,
+    )
+    return app_usage_snapshot(snapshot, range_key=range_label, time_zone=time_zone)
+
+
+def _csv_cell(value: Any) -> str:
+    """CSV values from model/tool names must not become spreadsheet formulas."""
+    text = "" if value is None else str(value)
+    if text[:1] in {"=", "+", "-", "@"}:
+        return "'" + text
+    return text
+
+
+def _usage_export_table(
+    snapshot: dict[str, Any], group_by: str,
+) -> tuple[list[str], list[list[Any]]]:
+    if group_by == "day":
+        header = ["date", "input_tokens", "output_tokens", "tokens", "turns", "cost"]
+        rows = [
+            [row.get("date"), row["totals"].get("input_tokens"),
+             row["totals"].get("output_tokens"), row["totals"].get("tokens"),
+             row["totals"].get("turns"), row["totals"].get("cost")]
+            for row in snapshot.get("daily", [])
+        ]
+        return header, rows
+    if group_by == "model":
+        header = ["model", "input_tokens", "output_tokens", "tokens",
+                  "requests", "turns", "errors", "share"]
+        rows = [
+            [row.get("model"), row.get("input_tokens"), row.get("output_tokens"),
+             row.get("tokens"), row.get("requests"), row.get("turns"),
+             row.get("errors", 0), row.get("share", 0.0)]
+            for row in snapshot.get("models", [])
+        ]
+        return header, rows
+    if group_by == "source":
+        header = ["source", "input_tokens", "output_tokens", "tokens",
+                  "requests", "errors", "share"]
+        rows = [
+            [row.get("source"), row.get("input_tokens"), row.get("output_tokens"),
+             row.get("tokens"), row.get("requests"), row.get("errors", 0),
+             row.get("share", 0.0)]
+            for row in snapshot.get("sources", [])
+        ]
+        return header, rows
+    if group_by == "provider":
+        header = ["provider", "input_tokens", "output_tokens", "tokens",
+                  "requests", "errors", "share"]
+        rows = [
+            [row.get("provider"), row.get("input_tokens"), row.get("output_tokens"),
+             row.get("tokens"), row.get("requests"), row.get("errors", 0),
+             row.get("share", 0.0)]
+            for row in snapshot.get("providers", [])
+        ]
+        return header, rows
+    header = ["tool", "calls", "errors", "error_rate", "avg_duration_ms",
+              "total_duration_ms"]
+    rows = [
+        [row.get("tool_name"), row.get("callCount", row.get("count")),
+         row.get("errorCount", row.get("errors")), row.get("errorRate"),
+         row.get("avgDurationMs", row.get("avg_duration_ms")),
+         row.get("duration_ms")]
+        for row in snapshot.get("tools", [])
+    ]
+    return header, rows
+
+
+@router.get("/api/usage/retention")
+async def get_usage_retention() -> dict[str, Any]:
+    """Current retention policy for usage facts and canonical request rows."""
+    from atlas.usage import usage_retention_policy
+
+    return {"retention": usage_retention_policy(), "local_only": True}
+
+
+@router.get("/api/usage/export")
+async def export_usage(
+    services: Annotated[AppServices, Depends(get_app_services)],
+    format: Literal["csv", "json"] = Query(default="csv"),
+    range_key: str | None = Query(default=None, alias="range", pattern="^(all|7d|30d)$"),
+    time_zone: str = Query(default="UTC", alias="timeZone", max_length=64),
+    group_by: Literal["day", "model", "source", "provider", "tool"] = Query(
+        default="day", alias="groupBy"),
+    model: str | None = Query(default=None, max_length=256),
+    days: int = Query(default=7, ge=1, le=3650),
+) -> Any:
+    """Download the app-usage aggregation as CSV or JSON.
+
+    CSV is a single table selected by ``groupBy``; JSON is the full stats
+    snapshot (daily, models, sources, providers, tools, heatmap, retention).
+    Both read the same ``model_usage``/``turn_usage`` facts as /api/usage/stats.
+    """
+    from fastapi import Response
+
+    effective_days, range_label = _effective_usage_days(days, range_key)
+    snapshot = await _usage_stats_snapshot(
+        services, days=effective_days, model=model,
+        range_key=range_label, time_zone=time_zone,
+    )
+    stamp = datetime.now(UTC).strftime("%Y%m%d")
+    if format == "json":
+        body = json.dumps(
+            {"format": "atlas-usage-export", "version": 1,
+             "exported_at": datetime.now(UTC).isoformat(), "snapshot": snapshot},
+            ensure_ascii=False, separators=(",", ":"),
+        )
+        return Response(
+            content=body,
+            media_type="application/json",
+            headers={
+                "Content-Disposition": f'attachment; filename="atlas-usage-{stamp}.json"',
+                "X-Atlas-Local-Only": "1",
+            },
+        )
+    header, rows = _usage_export_table(snapshot, group_by)
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator="\n")
+    writer.writerow(header)
+    for row in rows:
+        writer.writerow([_csv_cell(value) for value in row])
+    return Response(
+        # BOM keeps Excel from mangling Chinese model/source labels.
+        content="\ufeff" + buffer.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="atlas-usage-{group_by}-{stamp}.csv"'),
+            "X-Atlas-Local-Only": "1",
+        },
+    )
 
 
 @router.get("/api/safety")

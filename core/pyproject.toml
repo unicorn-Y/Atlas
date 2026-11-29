@@ -167,6 +167,12 @@ asyncio_mode = "auto"
 # upgrades (the value matches the intended behaviour, not a new policy).
 asyncio_default_fixture_loop_scope = "function"
 addopts = "-m unit"
+# CI (`.github/workflows/ci.yml`) and `scripts/ci/affected_pytest.py` override the
+# default marker with `-m "not live and not desktop"`: hosted runners have no
+# desktop session and no provider credentials. `live` and `desktop` stay opt-in.
+testpaths = ["tests"]
+# Keep JUnit output (uploaded as a CI artifact) stable across pytest upgrades.
+junit_family = "xunit2"
 # pytest's built-in defaults, kept because overriding norecursedirs replaces the
 # whole list: without ".*" the stale .pytest_cache/.pytest-wave1-* dirs are
 # scanned and a Windows PermissionError aborts collection for a bare `pytest`.

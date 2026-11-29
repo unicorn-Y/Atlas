@@ -2037,11 +2037,22 @@ class LocalExecutionRuntime:
 
     @staticmethod
     def _runner_env() -> dict[str, str]:
-        """Extra env a confined runner child needs (module import path)."""
+        """Extra env a confined runner child needs (module import path + preinstalled tools)."""
         from atlas.safety.sandbox_provider import core_pythonpath
 
+        env: dict[str, str] = {}
         core = core_pythonpath()
-        return {"PYTHONPATH": core} if core else {}
+        if core:
+            env["PYTHONPATH"] = core
+        try:
+            from atlas.tools.preinstalled.env import agent_path_value
+
+            path = agent_path_value()
+            if path != os.environ.get("PATH", ""):
+                env["PATH"] = path
+        except (ImportError, OSError, ValueError, RuntimeError):
+            log.debug("local_execution.preinstalled_path_unavailable", exc_info=True)
+        return env
 
     def _edit_operation(self, args: dict[str, Any]) -> dict[str, Any]:
         """Precise string-replacement edit: read-before-edit + uniqueness.

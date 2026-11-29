@@ -35,6 +35,7 @@ from .errors import (
     CUA_BROKER_UNAVAILABLE,
     CUA_CANCELLED,
     CUA_DRIVER_UNSUPPORTED,
+    CUA_DRIVER_UNAVAILABLE,
     CUA_PERMISSION_DENIED,
     CUA_PERMISSION_EXPIRED,
     CUA_PERMISSION_REVOKED,
@@ -319,6 +320,38 @@ class CuaService:
     def attach_helper_broker(self, broker: HelperBroker | None) -> None:
         """Install/replace the broker used for sidecar helper routing."""
         self.helper_broker = broker
+
+    def register_helper_driver(
+        self,
+        factory: DriverFactory,
+        *,
+        verified: bool,
+        healthy: bool,
+        helper_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Register a helper driver only for a verified, healthy helper.
+
+        This is the injectable seam for a signed helper (and for tests): the
+        service never exposes a ``helper`` driver name until the caller supplies
+        lifecycle evidence.  Without registration ``run_helper_guarded`` fails
+        closed with ``CUA_DRIVER_UNAVAILABLE`` after token/grant checks.
+        """
+        if not verified or not healthy:
+            raise CuaError(
+                CUA_DRIVER_UNAVAILABLE,
+                "A helper driver can only be registered for a verified, healthy helper.",
+                details={"verified": bool(verified), "healthy": bool(healthy)},
+            )
+        self.leases.register("helper", factory)
+        if helper_id:
+            self.helper_id = str(helper_id)
+        return {
+            "driver": "helper",
+            "registered": True,
+            "verified": True,
+            "healthy": True,
+            "helper_id": self.helper_id,
+        }
 
     def authorize_helper_route(
         self,

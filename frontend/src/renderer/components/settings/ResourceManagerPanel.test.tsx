@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import ResourceManagerPanel, {
   mergeElectronMetrics,
   type NetworkSnapshot,
+  type RequestSnapshot,
   type ResourceSnapshot,
   type StorageSnapshot,
 } from './ResourceManagerPanel';
@@ -110,6 +111,20 @@ const NETWORK_SNAPSHOT: NetworkSnapshot = {
   },
 };
 
+const REQUESTS_SNAPSHOT: RequestSnapshot = {
+  generated_at: '2026-11-29T12:00:00+00:00',
+  in_flight: [
+    { id: 'req-live', method: 'GET', path: '/api/runtime/events', query: 'token=[redacted]', started_at: '2026-11-29T12:00:01+00:00', elapsed_ms: 42.5 },
+    { id: 'ws-live', ws: true, method: 'WS', path: '/ws/chat', started_at: '2026-11-29T12:00:00+00:00', elapsed_ms: 1234 },
+  ],
+  recent: [
+    { id: 'req-done', method: 'POST', path: '/api/conversations', status: 201, duration_ms: 18.2, started_at: '2026-11-29T11:59:58+00:00', outcome: 'completed' },
+    { id: 'ws-done', ws: true, method: 'WS', path: '/ws/chat', status: 1000, duration_ms: 9000, started_at: '2026-11-29T11:58:00+00:00', outcome: 'closed' },
+  ],
+  counts: { in_flight: 2, recent: 2, total_seen: 40, dropped_in_flight: 0 },
+  limits: { max_in_flight: 200, max_recent: 200, limit: 100 },
+};
+
 let calls: string[] = [];
 let mounted: Array<{ container: HTMLDivElement; root: Root }> = [];
 
@@ -150,6 +165,7 @@ type ResourceOverrides = {
   snapshot?: ResourceSnapshot;
   storage?: StorageSnapshot | 'error';
   network?: NetworkSnapshot | 'error';
+  requests?: RequestSnapshot | 'error';
 };
 
 /** Route each resource route to its own fixture; `'error'` makes the call reject. */
@@ -159,6 +175,7 @@ function stubResources(overrides: ResourceOverrides = {}) {
     snapshot = SNAPSHOT,
     storage = STORAGE_SNAPSHOT,
     network = NETWORK_SNAPSHOT,
+    requests = REQUESTS_SNAPSHOT,
   } = overrides;
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     const url = String(input);
@@ -170,6 +187,10 @@ function stubResources(overrides: ResourceOverrides = {}) {
     if (url.endsWith('/api/resources/network')) {
       if (network === 'error') throw new Error('网络不可用');
       return { ok: true, status: 200, json: async () => network } as Response;
+    }
+    if (url.endsWith('/api/resources/requests')) {
+      if (requests === 'error') throw new Error('请求不可用');
+      return { ok: true, status: 200, json: async () => requests } as Response;
     }
     return { ok: true, status: 200, json: async () => snapshot } as Response;
   }));
@@ -276,6 +297,40 @@ describe('ResourceManagerPanel', () => {
     });
     expect(calls).toHaveLength(2);
     expect(button.disabled).toBe(false);
+  });
+
+  it('accumulates a bounded time-series history for the metric cards', async () => {
+    let samples = 0;
+    vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
+      calls.push(String(input));
+      samples += 1;
+      const snapshot: ResourceSnapshot = {
+        ...SNAPSHOT,
+        system: { ...SNAPSHOT.system, cpu_percent: samples === 1 ? 10 : 30 },
+        totals: { ...SNAPSHOT.totals, count: samples === 1 ? 3 : 4 },
+      };
+      return { ok: true, status: 200, json: async () => snapshot } as Response;
+    }));
+
+    const container = await renderPanel(
+      <ResourceManagerPanel apiBaseUrl="http://backend" pollIntervalMs={60_000} />,
+    );
+    const chart = container.querySelector('[data-resource-history="整机 CPU 历史"]')!;
+    expect(chart.getAttribute('data-history-samples')).toBe('1');
+    expect(chart.querySelector('svg')).toBeNull();
+
+    const button = container.querySelector('[aria-label="刷新资源占用"]') as HTMLButtonElement;
+    await act(async () => {
+      button.click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    const nextChart = container.querySelector('[data-resource-history="整机 CPU 历史"]')!;
+    expect(nextChart.getAttribute('data-history-samples')).toBe('2');
+    expect(nextChart.querySelector('svg polyline')).not.toBeNull();
+    expect(nextChart.textContent).toContain('最近 2 次');
+    expect(nextChart.textContent).toContain('当前 30.0%');
+    expect(nextChart.textContent).toContain('最高 30.0%');
+    expect(container.querySelector('[data-resource-history="进程数历史"]')!.textContent).toContain('4 个进程');
   });
 
   it('polls while visible and stops the timer while the page is hidden', async () => {
@@ -506,6 +561,30 @@ describe('ResourceManagerPanel', () => {
     expect(container.querySelector('[aria-label="存储类别"]')).toBeNull();
   });
 
+  it('renders the live request timeline with WS rows and redacted queries', async () => {
+    stubResources();
+    const container = await renderPanel(
+      <ResourceManagerPanel apiBaseUrl="http://backend" pollIntervalMs={60_000} />,
+    );
+    await clickTab(container, '请求');
+
+    expect(calls).toContain('http://backend/api/resources/requests');
+    const panel = container.querySelector('[role="tabpanel"][aria-label="请求"]')!;
+    expect(panel.textContent).toContain('进行中的请求');
+    expect(panel.textContent).toContain('累计记录 40 个请求');
+
+    const table = container.querySelector('[aria-label="请求列表"]')!;
+    expect(table.textContent).toContain('/api/runtime/events');
+    expect(table.textContent).toContain('token=[redacted]');
+    expect(table.textContent).toContain('WS');
+    expect(table.textContent).toContain('201');
+    expect(table.textContent).toContain('42.5 ms');
+    // Live rows are pinned above completed ones.
+    const rows = Array.from(table.querySelectorAll('tbody tr'));
+    expect(rows[0].getAttribute('data-request-live')).toBe('true');
+    expect(rows[rows.length - 1].getAttribute('data-request-live')).toBeNull();
+  });
+
   it('renders storage totals, disk headroom, categories and the truncation notice', async () => {
     stubResources();
     const container = await renderPanel(
@@ -562,7 +641,7 @@ describe('ResourceManagerPanel', () => {
 
     const processTable = container.querySelector('[aria-label="连接最多的进程"]')!;
     const headers = Array.from(processTable.querySelectorAll('thead th')).map((cell) => cell.textContent);
-    expect(headers).toEqual(['PID', '名称', '角色', '连接数']);
+    expect(headers).toEqual(['PID', '名称', '角色', '已建立', '监听', '连接数']);
     expect(processTable.textContent).toContain('node.exe');
     expect(processTable.textContent).toContain('MCP 服务');
     expect(processTable.textContent).toContain('9');

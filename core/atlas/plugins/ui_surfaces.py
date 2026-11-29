@@ -30,6 +30,18 @@ may call. The manifest may declare one server (string) or several (array of
 strings); the parsed value keeps that shape (an empty list when absent or
 invalid). Names are trimmed, truncated to :data:`MAX_SERVER_NAME` and capped at
 :data:`MAX_SERVERS_PER_SURFACE`.
+
+Two further pieces serve the conversation-side host that ZCode implements in
+``packages/ui/src/plugin-ui``:
+
+* :func:`extract_tool_result_ui_meta` reads the ``_meta.ui.resourceUri`` of an
+  MCP tool result (the ``ui://`` page a tool call wants rendered inline), and
+  :func:`match_surface_for_ui_meta` maps that metadata onto one parsed surface.
+* :class:`SurfaceSessionRegistry` implements the ``availability: "session"``
+  lifecycle: one page instance per open tool call, several instances of the
+  same surface per conversation, deterministic instance ids for re-renders and
+  bounded capacity. The registry is deliberately in-memory; an instance is a
+  live UI handle, not persisted state.
 """
 
 from __future__ import annotations
@@ -38,7 +50,10 @@ import json
 import os
 import re
 import stat
-from collections.abc import Iterator, Mapping
+import threading
+import time
+import uuid
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -58,6 +73,26 @@ MAX_ENTRY_LENGTH = 512
 #: and become request fields, so they are bounded like every other declaration.
 MAX_SERVER_NAME = 128
 MAX_SERVERS_PER_SURFACE = 8
+
+#: Tool-result ``_meta`` is untrusted MCP output. It is parsed as a bounded
+#: tree: a huge or deeply nested payload contributes no inline page.
+MAX_TOOL_RESULT_UI_META_BYTES = 256 * 1024
+MAX_TOOL_RESULT_UI_META_DEPTH = 8
+MAX_TOOL_RESULT_UI_META_ITEMS = 32
+MAX_PLUGIN_ID = 200
+#: Session and tool-call ids become registry keys and frontend widget-state
+#: keys; keep them short, printable and bounded like every other declaration.
+MAX_SESSION_ID = 200
+MAX_TOOL_CALL_ID = 200
+#: Live session-surface instances are bounded per session, per surface and
+#: globally so a malicious page/tool loop cannot grow the host without limit.
+MAX_INSTANCES_PER_SESSION = 16
+MAX_INSTANCES_PER_SURFACE = 8
+MAX_SURFACE_SESSIONS = 128
+#: Idle instances are dropped after two hours; a session closing drops its own.
+SURFACE_INSTANCE_IDLE_SECONDS = 2 * 60 * 60
+#: Display modes a tool-result page may request from the host.
+TOOL_RESULT_DISPLAY_MODES = ("inline", "side", "fullscreen")
 #: Plugin pages are addressed by URL path segment; keep ids filesystem and
 #: route safe instead of accepting arbitrary manifest text.
 _ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
@@ -80,6 +115,14 @@ class SurfaceOutsideRootError(SurfaceError):
 
 class SurfaceTooLargeError(SurfaceError):
     """The declared entry exceeds the HTML size limit."""
+
+
+class SurfaceSessionError(SurfaceError):
+    """A session-scoped surface instance cannot be opened or addressed."""
+
+
+class SurfaceInstanceLimitError(SurfaceSessionError):
+    """The bounded live-instance budget for a session/surface was exhausted."""
 
 
 def load_manifest(root: Path) -> dict[str, Any]:
@@ -421,15 +464,407 @@ def read_surface_html(
         raise SurfaceError("entry 必须是 UTF-8 编码的 HTML") from exc
 
 
+# ---------------------------------------------------------------------------
+# Tool-result UI metadata (``_meta.ui.resourceUri``)
+# ---------------------------------------------------------------------------
+
+
+def _bounded_text(value: Any, limit: int) -> str:
+    if not isinstance(value, str):
+        return ""
+    text = value.strip()
+    if not text or any(ord(char) < 0x20 for char in text):
+        return ""
+    return text[:limit]
+
+
+def _valid_tool_result_resource_uri(value: Any) -> str:
+    """Accept only a bounded ``ui://plugin/page`` resource reference.
+
+    Tool output is untrusted. A malformed or oversized URI contributes no page;
+    traversal segments are rejected for the same reason the entry resolver
+    rejects them, even though the URI is only used as a lookup key here.
+    """
+    text = _bounded_text(value, MAX_RESOURCE_URI)
+    if not text.startswith("ui://"):
+        return ""
+    rest = text[len("ui://"):]
+    if "/" not in rest:
+        return ""
+    if any(part == ".." for part in rest.split("/")):
+        return ""
+    return text
+
+
+def _parse_ui_meta_fields(value: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Normalise one ``ui`` metadata object; ``None`` when it names no page."""
+    raw_uri = value.get("resourceUri")
+    if raw_uri is None:
+        raw_uri = value.get("resource_uri")
+    resource_uri = _valid_tool_result_resource_uri(raw_uri)
+    if not resource_uri:
+        return None
+
+    def first_text(*keys: str, limit: int) -> str:
+        for key in keys:
+            text = _bounded_text(value.get(key), limit)
+            if text:
+                return text
+        return ""
+
+    meta: dict[str, Any] = {"resourceUri": resource_uri}
+    plugin_id = first_text("pluginId", "plugin_id", "plugin", limit=MAX_PLUGIN_ID)
+    if plugin_id:
+        meta["pluginId"] = plugin_id
+    server_name = first_text("serverName", "server_name", "server", limit=MAX_SERVER_NAME)
+    if server_name:
+        meta["serverName"] = server_name
+    surface = first_text("surface", "surfaceId", "surface_id", limit=MAX_SURFACE_ID)
+    if surface:
+        meta["surface"] = surface
+    mode = first_text(
+        "preferredDisplayMode", "preferred_display_mode", "displayMode", "display_mode",
+        limit=32,
+    ).lower()
+    if mode in TOOL_RESULT_DISPLAY_MODES:
+        meta["preferredDisplayMode"] = mode
+    for key, field in (("showInline", "showInline"), ("show_inline", "showInline")):
+        if isinstance(value.get(key), bool):
+            meta[field] = value[key]
+    for key, field in (("isError", "isError"), ("is_error", "isError")):
+        if isinstance(value.get(key), bool):
+            meta[field] = value[key]
+    return meta
+
+
+def _ui_meta_from_mapping(value: Any) -> dict[str, Any] | None:
+    if not isinstance(value, Mapping):
+        return None
+    for key in ("ui", "io.modelcontextprotocol/ui"):
+        nested = value.get(key)
+        if isinstance(nested, Mapping):
+            parsed = _parse_ui_meta_fields(nested)
+            if parsed:
+                return parsed
+    return _parse_ui_meta_fields(value)
+
+
+def extract_tool_result_ui_meta(value: Any) -> dict[str, Any] | None:
+    """Extract ``_meta.ui.resourceUri`` from a tool result of any common shape.
+
+    MCP results reach the host as a result object, a list of content blocks, a
+    JSON string (Atlas stores a clipped JSON rendering on the timeline) or a
+    ZCode-style ``display.ui`` object. The walk is bounded and only follows
+    known result keys, so unrelated ``resourceUri`` fields cannot make a random
+    payload open a page.
+    """
+    seen: set[int] = set()
+
+    def walk(node: Any, depth: int) -> dict[str, Any] | None:
+        if depth > MAX_TOOL_RESULT_UI_META_DEPTH:
+            return None
+        if isinstance(node, str):
+            text = node.strip()
+            if not text or len(text.encode("utf-8", "ignore")) > MAX_TOOL_RESULT_UI_META_BYTES:
+                return None
+            if text[0] not in "[{":
+                return None
+            try:
+                parsed = json.loads(text)
+            except (ValueError, TypeError):
+                return None
+            return walk(parsed, depth + 1)
+        if isinstance(node, Mapping):
+            marker = id(node)
+            if marker in seen:
+                return None
+            seen.add(marker)
+            for key in ("_meta", "meta"):
+                parsed = _ui_meta_from_mapping(node.get(key))
+                if parsed:
+                    return parsed
+            display = node.get("display")
+            if isinstance(display, Mapping):
+                parsed = _ui_meta_from_mapping(display.get("ui"))
+                if parsed:
+                    if "serverName" not in parsed:
+                        server_name = _bounded_text(
+                            display.get("serverName") or display.get("server_name"),
+                            MAX_SERVER_NAME,
+                        )
+                        if server_name:
+                            parsed["serverName"] = server_name
+                    return parsed
+            for key in ("ui", "io.modelcontextprotocol/ui", "resourceMeta"):
+                parsed = _ui_meta_from_mapping(node.get(key))
+                if parsed:
+                    return parsed
+            for key in (
+                "result", "content", "contents", "structuredContent", "structured_content",
+                "data", "output", "execution", "output_contract", "outputContract",
+                "presentation_meta", "presentationMeta", "toolCall", "tool_call", "raw",
+            ):
+                if key in node:
+                    parsed = walk(node[key], depth + 1)
+                    if parsed:
+                        return parsed
+            return None
+        if isinstance(node, (list, tuple)):
+            for item in list(node)[:MAX_TOOL_RESULT_UI_META_ITEMS]:
+                parsed = walk(item, depth + 1)
+                if parsed:
+                    return parsed
+        return None
+
+    return walk(value, 0)
+
+
+def _plugin_from_resource_uri(resource_uri: str) -> str:
+    rest = resource_uri[len("ui://"):] if resource_uri.startswith("ui://") else ""
+    return rest.split("/", 1)[0] if "/" in rest else ""
+
+
+def _surface_server_names(surface: Mapping[str, Any]) -> list[str]:
+    raw = surface.get("server")
+    items = raw if isinstance(raw, list) else [raw]
+    return [item.strip() for item in items if isinstance(item, str) and item.strip()]
+
+
+def match_surface_for_ui_meta(
+    surfaces: Sequence[Mapping[str, Any]],
+    meta: Mapping[str, Any] | None,
+    *,
+    plugin: str = "",
+    server: str = "",
+) -> dict[str, Any] | None:
+    """Match tool-result UI metadata to one parsed surface of one plugin.
+
+    ``surfaces`` must be the parsed rows of a single plugin (``parse_ui_surfaces``
+    output). Exact ``resourceUri`` wins, then an explicit surface id, then a
+    unique page-basename match. A declared ``pluginId`` that contradicts
+    ``plugin`` matches nothing rather than opening a foreign plugin's page.
+    """
+    if not isinstance(meta, Mapping):
+        return None
+    resource_uri = _valid_tool_result_resource_uri(meta.get("resourceUri"))
+    if not resource_uri:
+        return None
+    declared_plugin = _bounded_text(meta.get("pluginId"), MAX_PLUGIN_ID)
+    if declared_plugin and plugin and declared_plugin != plugin:
+        return None
+    rows = [dict(surface) for surface in surfaces if isinstance(surface, Mapping)]
+    if not rows:
+        return None
+
+    exact = next((row for row in rows if row.get("resourceUri") == resource_uri), None)
+    if exact is not None:
+        return exact
+
+    surface_id = _bounded_text(meta.get("surface"), MAX_SURFACE_ID)
+    if surface_id:
+        by_id = next((row for row in rows if row.get("id") == surface_id), None)
+        if by_id is not None:
+            return by_id
+
+    basename = _resource_basename(resource_uri)
+    if not basename:
+        return None
+    candidates = [
+        row for row in rows
+        if _resource_basename(str(row.get("resourceUri") or "")) == basename
+    ]
+    if not candidates:
+        candidates = [
+            row for row in rows
+            if str(row.get("entry") or "").replace("\\", "/").rsplit("/", 1)[-1] == basename
+        ]
+    server_name = _bounded_text(meta.get("serverName"), MAX_SERVER_NAME) or server
+    if server_name and len(candidates) > 1:
+        bound = [row for row in candidates if server_name in _surface_server_names(row)]
+        if bound:
+            candidates = bound
+    if len(candidates) == 1:
+        return candidates[0]
+    return None
+
+
+# ---------------------------------------------------------------------------
+# ``availability: session`` page instances
+# ---------------------------------------------------------------------------
+
+
+class SurfaceSessionRegistry:
+    """Bounded in-memory lifecycle for session-scoped plugin pages.
+
+    One conversation owns many page instances: the same surface may be opened
+    by several tool calls (e.g. two documents), and re-rendering the same tool
+    call must address the same instance. ``open`` is therefore idempotent on
+    ``(session_id, plugin, surface_id, tool_call_id)`` and distinct otherwise.
+    """
+
+    def __init__(self, *, clock: Callable[[], float] | None = None) -> None:
+        self._clock = clock or time.monotonic
+        self._lock = threading.RLock()
+        self._instances: dict[str, dict[str, Any]] = {}
+        self._sequence = 0
+
+    @staticmethod
+    def _key(value: Any, limit: int, label: str) -> str:
+        if not isinstance(value, str) or not value.strip():
+            raise SurfaceSessionError(f"{label} 不能为空")
+        text = value.strip()
+        if len(text) > limit:
+            text = text[:limit]
+        if any(ord(char) < 0x20 for char in text):
+            raise SurfaceSessionError(f"{label} 不允许包含控制字符")
+        return text
+
+    @staticmethod
+    def _public(row: Mapping[str, Any]) -> dict[str, Any]:
+        return {key: value for key, value in row.items() if not str(key).startswith("_")}
+
+    def _prune_locked(self, now: float) -> None:
+        expired = [
+            instance_id for instance_id, row in self._instances.items()
+            if now - float(row.get("last_seen_at", now)) > SURFACE_INSTANCE_IDLE_SECONDS
+        ]
+        for instance_id in expired:
+            self._instances.pop(instance_id, None)
+
+    def open(
+        self,
+        *,
+        plugin: str,
+        surface_id: str,
+        session_id: str,
+        tool_call_id: str = "",
+        resource_uri: str = "",
+    ) -> dict[str, Any]:
+        plugin_name = self._key(plugin, MAX_PLUGIN_ID, "plugin")
+        surface_key = self._key(surface_id, MAX_SURFACE_ID, "surface_id")
+        session_key = self._key(session_id, MAX_SESSION_ID, "session_id")
+        tool_key = self._key(tool_call_id, MAX_TOOL_CALL_ID, "tool_call_id") if tool_call_id else ""
+        uri = _valid_tool_result_resource_uri(resource_uri)
+        with self._lock:
+            now = self._clock()
+            self._prune_locked(now)
+            if tool_key:
+                for row in self._instances.values():
+                    if (
+                        row["session_id"] == session_key
+                        and row["plugin"] == plugin_name
+                        and row["surface_id"] == surface_key
+                        and row["tool_call_id"] == tool_key
+                    ):
+                        row["last_seen_at"] = now
+                        if uri:
+                            row["resource_uri"] = uri
+                        return {**self._public(row), "reused": True}
+            sessions = {row["session_id"] for row in self._instances.values()}
+            if session_key not in sessions and len(sessions) >= MAX_SURFACE_SESSIONS:
+                raise SurfaceInstanceLimitError("同时活跃的会话页面数量达到上限")
+            session_instances = [
+                row for row in self._instances.values() if row["session_id"] == session_key
+            ]
+            if len(session_instances) >= MAX_INSTANCES_PER_SESSION:
+                raise SurfaceInstanceLimitError("本会话打开的插件页面实例达到上限")
+            surface_instances = [
+                row for row in session_instances
+                if row["plugin"] == plugin_name and row["surface_id"] == surface_key
+            ]
+            if len(surface_instances) >= MAX_INSTANCES_PER_SURFACE:
+                raise SurfaceInstanceLimitError("同一插件页面在本会话的实例达到上限")
+            instance_id = f"psi_{uuid.uuid4().hex}"
+            self._sequence += 1
+            row = {
+                "instance_id": instance_id,
+                "plugin": plugin_name,
+                "surface_id": surface_key,
+                "session_id": session_key,
+                "tool_call_id": tool_key,
+                "resource_uri": uri,
+                "state_key": f"{plugin_name}/{surface_key}/{instance_id}",
+                "created_at": now,
+                "last_seen_at": now,
+                "_sequence": self._sequence,
+            }
+            self._instances[instance_id] = row
+            return {**self._public(row), "reused": False}
+
+    def list(self, session_id: str) -> list[dict[str, Any]]:
+        session_key = self._key(session_id, MAX_SESSION_ID, "session_id")
+        with self._lock:
+            self._prune_locked(self._clock())
+            ordered = sorted(
+                (
+                    (int(row.get("_sequence") or 0), self._public(row))
+                    for row in self._instances.values()
+                    if row["session_id"] == session_key
+                ),
+                key=lambda item: (item[0], item[1]["instance_id"]),
+            )
+        return [row for _sequence, row in ordered]
+
+    def touch(self, instance_id: str, session_id: str) -> dict[str, Any]:
+        id_key = self._key(instance_id, 64, "instance_id")
+        session_key = self._key(session_id, MAX_SESSION_ID, "session_id")
+        with self._lock:
+            row = self._instances.get(id_key)
+            if row is None or row["session_id"] != session_key:
+                raise SurfaceSessionError("插件页面实例不存在或不属于此会话")
+            row["last_seen_at"] = self._clock()
+            return self._public(row)
+
+    def close(self, instance_id: str, session_id: str) -> bool:
+        id_key = self._key(instance_id, 64, "instance_id")
+        session_key = self._key(session_id, MAX_SESSION_ID, "session_id")
+        with self._lock:
+            row = self._instances.get(id_key)
+            if row is None or row["session_id"] != session_key:
+                return False
+            self._instances.pop(id_key, None)
+            return True
+
+    def close_session(self, session_id: str) -> int:
+        session_key = self._key(session_id, MAX_SESSION_ID, "session_id")
+        with self._lock:
+            doomed = [
+                instance_id for instance_id, row in self._instances.items()
+                if row["session_id"] == session_key
+            ]
+            for instance_id in doomed:
+                self._instances.pop(instance_id, None)
+            return len(doomed)
+
+    def reset(self) -> None:
+        with self._lock:
+            self._instances.clear()
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._instances)
+
+
 __all__ = [
+    "MAX_INSTANCES_PER_SESSION",
+    "MAX_INSTANCES_PER_SURFACE",
+    "MAX_RESOURCE_URI",
     "MAX_SURFACE_HTML_BYTES",
+    "MAX_SURFACE_SESSIONS",
+    "SURFACE_INSTANCE_IDLE_SECONDS",
     "SurfaceError",
+    "SurfaceInstanceLimitError",
     "SurfaceNotFoundError",
     "SurfaceOutsideRootError",
+    "SurfaceSessionError",
+    "SurfaceSessionRegistry",
     "SurfaceTooLargeError",
+    "extract_tool_result_ui_meta",
     "load_manifest",
+    "match_surface_for_ui_meta",
     "parse_ui_surfaces",
     "read_surface_html",
     "resolve_entry",
     "surface_status",
 ]
+

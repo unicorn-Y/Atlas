@@ -919,6 +919,8 @@ class WindowsCuaDriver(CuaDriver):
                 "action": action,
                 "coordinates": {"x": final.x, "y": final.y},
                 "foreground_window_id": int(self.user32.GetForegroundWindow() or 0),
+                "dispatch_status": "sent",
+                "possibly_sent": True,
             }
         )
 
@@ -1053,18 +1055,23 @@ class WindowsCuaDriver(CuaDriver):
         elif action in {"press", "down", "up"}:
             key = str(args.get("key", "")).upper()
             vk = self._key_code(key)
-            key_events = []
+            try:
+                hold_seconds = float(args.get("hold_seconds") or 0)
+            except (TypeError, ValueError):
+                hold_seconds = 0.0
+            hold_seconds = max(0.0, min(10.0, hold_seconds))
             if action in {"press", "down"}:
-                key_events.append((vk, 0, 0))
-            if action in {"press", "up"}:
-                key_events.append((vk, 0x0002, 0))
-            self._send_key_events(key_events)
+                self._send_key_events([(vk, 0, 0)])
+                if hold_seconds:
+                    self._check_guard()
+                    time.sleep(hold_seconds)
             target = self._focused_window()
             if not target:
                 raise RuntimeError("No focused window is available for the requested key")
             if action in {"press", "down"}:
                 self._post_key(target, vk, key_up=False)
             if action in {"press", "up"}:
+                self._send_key_events([(vk, 0x0002, 0)])
                 self._post_key(target, vk, key_up=True)
         elif action == "hotkey":
             keys = [str(key).upper() for key in args.get("keys", [])]
@@ -1085,6 +1092,12 @@ class WindowsCuaDriver(CuaDriver):
                 "action": action,
                 "foreground_window_id": int(self.user32.GetForegroundWindow() or 0),
                 "text_length": len(str(args.get("text", ""))) if action == "type" else None,
+                "hold_seconds": (
+                    max(0.0, min(10.0, float(args.get("hold_seconds") or 0)))
+                    if action in {"press", "down"} else 0
+                ),
+                "dispatch_status": "sent",
+                "possibly_sent": True,
             }
         )
 
@@ -1309,6 +1322,9 @@ class WindowsCuaDriver(CuaDriver):
         application: str | None = None,
         executable: str | None = None,
         args: list[str] | tuple[str, ...] | None = None,
+        activate: bool = False,
+        new_instance: bool = False,
+        urls: list[str] | tuple[str, ...] | None = None,
         **_: Any,
     ) -> dict[str, Any]:
         """Launch an allowlisted executable without a shell."""
@@ -1326,6 +1342,10 @@ class WindowsCuaDriver(CuaDriver):
             policy=policy,
             guard=self._check_guard,
             window_resolver=self._windows_for_pid,
+            focus_window=self._focus_window,
+            activate=bool(activate),
+            new_instance=bool(new_instance),
+            urls=urls,
         )
         self._check_guard()
         result["driver"] = self.name

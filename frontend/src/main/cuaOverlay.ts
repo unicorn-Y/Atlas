@@ -14,8 +14,10 @@
  * `textContent` (never `innerHTML`), and the initial HTML is escaped.
  */
 
-import { BrowserWindow, screen } from 'electron';
+import { BrowserWindow, desktopCapturer, screen } from 'electron';
 import type { CuaOverlayContent, CuaOverlayStatus } from '../shared/ipc.js';
+import { CuaPipSessionTracker, computeCuaPipBounds, normalizeCuaPipContent, normalizeCuaPipTargetWindow, pickCuaPipCaptureSource, type CuaPipContent } from './cuaOverlayPip.js';
+import { CuaFocusRouter, type CuaFocusRequest } from './cuaFocusRouter.js';
 
 export const CUA_OVERLAY_WIDTH = 360;
 export const CUA_OVERLAY_HEIGHT = 72;
@@ -332,14 +334,207 @@ function createOverlayWindow(state: CuaOverlayState): BrowserWindow | null {
 }
 
 /**
- * Show (or update) the single overlay with the current CUA step. Safe to call
+ * Small always-on-top PiP preview for the active CUA session.  It shares no
+ * renderer with the indicator: the thumbnail is a bounded data URL injected as
+ * an `img.src`, never HTML.
+ */
+let cuaPipWindow: BrowserWindow | null = null;
+let cuaPipReady = false;
+const cuaPipTracker = new CuaPipSessionTracker();
+const cuaFocusRouter = new CuaFocusRouter();
+let cuaFocusRequest: CuaFocusRequest = {};
+
+// Live PiP frames come from a throttled screen thumbnail while CUA is active.
+// The renderer only sends bounded text; it never has to ship image bytes over IPC.
+const CUA_PIP_CAPTURE_INTERVAL_MS = 1500;
+const CUA_PIP_CAPTURE_SIZE = { width: 320, height: 200 };
+const CUA_PIP_SESSION_ID = 'active-cua';
+let cuaPipCaptureTimer: ReturnType<typeof setInterval> | null = null;
+let cuaPipCaptureBusy = false;
+let cuaPipCaptureContent: CuaOverlayContent | null = null;
+
+async function captureCuaPipFrame(): Promise<void> {
+  if (cuaPipCaptureBusy || overlayDisposed) return;
+  const capturer = desktopCapturer as typeof desktopCapturer | undefined;
+  if (!capturer?.getSources) return;
+  cuaPipCaptureBusy = true;
+  try {
+    // Prefer a window source for the app Atlas is driving: the window capture is
+    // already cropped to that app. Without a target window, fall back to the
+    // primary display exactly like a plain preview.
+    const targetWindow = normalizeCuaPipTargetWindow(
+      cuaPipTracker.current().targetWindow || cuaPipCaptureContent?.targetWindow,
+    );
+    const sources = await capturer.getSources({
+      types: targetWindow ? ['window', 'screen'] : ['screen'],
+      thumbnailSize: CUA_PIP_CAPTURE_SIZE,
+    });
+    if (overlayDisposed || !cuaPipCaptureContent) return;
+    const display = screen.getPrimaryDisplay();
+    const source = pickCuaPipCaptureSource(sources, { targetWindow, displayId: display.id });
+    const thumbnail = source?.thumbnail?.toDataURL?.() ?? '';
+    if (!thumbnail) return;
+    updateCuaPip({
+      ...cuaPipCaptureContent,
+      pip: true,
+      sessionId: cuaPipTracker.current().sessionId || CUA_PIP_SESSION_ID,
+      ...(targetWindow ? { targetWindow } : {}),
+      thumbnail,
+    });
+  } catch {
+    // Capture can fail on a locked session or denied screen permission; the
+    // text-only PiP remains useful and the next tick retries.
+  } finally {
+    cuaPipCaptureBusy = false;
+  }
+}
+
+function startCuaPipCapture(content: CuaOverlayContent | null): void {
+  cuaPipCaptureContent = content;
+  if (cuaPipCaptureTimer !== null) return;
+  // A step event often carries its own target-window thumbnail; keep it for the
+  // first interval instead of immediately replacing it with a screen grab.
+  if (!content?.thumbnail) void captureCuaPipFrame();
+  cuaPipCaptureTimer = setInterval(() => { void captureCuaPipFrame(); }, CUA_PIP_CAPTURE_INTERVAL_MS);
+  if (typeof cuaPipCaptureTimer === 'object' && 'unref' in cuaPipCaptureTimer) {
+    (cuaPipCaptureTimer as { unref?: () => void }).unref?.();
+  }
+}
+
+function stopCuaPipCapture(): void {
+  cuaPipCaptureContent = null;
+  if (cuaPipCaptureTimer === null) return;
+  clearInterval(cuaPipCaptureTimer);
+  cuaPipCaptureTimer = null;
+}
+
+/** Register the Atlas window lookup used when the PiP/indicator is clicked. */
+export function setCuaFocusHandler(handler: (request: CuaFocusRequest) => boolean): void {
+  cuaFocusRouter.setFocusCallback(handler);
+}
+
+/**
+ * Return from the PiP to the owning session. Called on PiP focus (a real user
+ * click) and available to the indicator for the same purpose.
+ */
+export function focusCuaSession(request: CuaFocusRequest = cuaFocusRequest): boolean {
+  if (overlayDisposed) return false;
+  const result = cuaFocusRouter.route(request);
+  if (result.routed) hideCuaPip();
+  return result.routed;
+}
+
+function buildCuaPipHtml(): string {
+  return `<!doctype html><html><head><meta charset="utf-8"><style>
+    html,body{margin:0;height:100%;background:#111;color:#f5f5f5;font:12px system-ui;overflow:hidden}
+    #frame{position:relative;height:100%;width:100%}
+    #thumb{height:100%;width:100%;object-fit:cover;display:none;background:#000}
+    #empty{position:absolute;inset:0;display:grid;place-items:center;color:#888}
+    #bar{position:absolute;left:0;right:0;bottom:0;padding:6px 8px;background:linear-gradient(transparent,rgba(0,0,0,.8))}
+    #title{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+    #detail{opacity:.75;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  </style></head><body><div id="frame">
+    <img id="thumb" alt=""><div id="empty">电脑操控</div>
+    <div id="bar"><div id="title"></div><div id="detail"></div></div>
+  </div></body></html>`;
+}
+
+function positionCuaPip(win: BrowserWindow): void {
+  const bounds = computeCuaPipBounds(screen.getPrimaryDisplay().workArea);
+  win.setBounds(bounds);
+}
+
+function renderCuaPip(win: BrowserWindow, content: CuaPipContent): void {
+  if (win.isDestroyed() || !cuaPipReady) return;
+  const payload = JSON.stringify({
+    title: content.title, detail: content.detail, status: content.status,
+    thumbnail: content.thumbnail,
+  });
+  void win.webContents.executeJavaScript(`(() => {
+    const data = ${payload};
+    const thumb = document.getElementById('thumb');
+    const empty = document.getElementById('empty');
+    document.getElementById('title').textContent = data.title || '';
+    document.getElementById('detail').textContent = data.detail || '';
+    document.body.dataset.status = data.status;
+    if (data.thumbnail) {
+      thumb.src = data.thumbnail; thumb.style.display = 'block'; empty.style.display = 'none';
+    } else {
+      thumb.removeAttribute('src'); thumb.style.display = 'none'; empty.style.display = 'grid';
+    }
+    return true;
+  })()`).catch(() => undefined);
+}
+
+function createCuaPipWindow(): BrowserWindow {
+  const win = new BrowserWindow({
+    width: 320, height: 200, frame: false, resizable: false, show: false,
+    skipTaskbar: true, alwaysOnTop: true, focusable: true,
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false },
+  });
+  win.setAlwaysOnTop(true, 'floating');
+  // Clicking the preview is an explicit "take me back" gesture; focus is
+  // forwarded to the owning Atlas window instead of staying on the PiP.
+  win.on('focus', () => { focusCuaSession(); });
+  if (typeof (win as unknown as { setVisibleOnAllWorkspaces?: (value: boolean) => void }).setVisibleOnAllWorkspaces === 'function') {
+    try { (win as unknown as { setVisibleOnAllWorkspaces: (value: boolean) => void }).setVisibleOnAllWorkspaces(true); } catch { /* platform */ }
+  }
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (event) => event.preventDefault());
+  win.webContents.once('did-finish-load', () => {
+    if (cuaPipWindow !== win || win.isDestroyed()) return;
+    cuaPipReady = true;
+    const current = cuaPipTracker.current();
+    if (current.visible) renderCuaPip(win, current);
+  });
+  win.on('closed', () => { if (cuaPipWindow === win) { cuaPipWindow = null; cuaPipReady = false; } });
+  void win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(buildCuaPipHtml())}`).catch(() => undefined);
+  return win;
+}
+
+/** Update the PiP preview from an overlay payload carrying `pip`/thumbnail fields. */
+export function updateCuaPip(content?: CuaOverlayContent | null): void {
+  if (overlayDisposed) return;
+  const raw = (content ?? {}) as CuaOverlayContent & {
+    pip?: boolean; thumbnail?: string; sessionId?: string; conversationId?: string;
+  };
+  if (!raw.pip && !raw.thumbnail && !raw.sessionId && !raw.conversationId && !raw.targetWindow) return;
+  if (raw.sessionId || raw.conversationId) {
+    cuaFocusRequest = {
+      ...(raw.sessionId ? { sessionId: raw.sessionId } : {}),
+      ...(raw.conversationId ? { conversationId: raw.conversationId } : {}),
+    };
+  }
+  const next = cuaPipTracker.update(normalizeCuaPipContent(raw));
+  if (!next.visible) { hideCuaPip(); return; }
+  const win = cuaPipWindow && !cuaPipWindow.isDestroyed() ? cuaPipWindow : createCuaPipWindow();
+  if (!win || win.isDestroyed()) return;
+  cuaPipWindow = win;
+  positionCuaPip(win);
+  renderCuaPip(win, next);
+  if (!win.isVisible()) win.showInactive();
+}
+
+export function hideCuaPip(): void {
+  cuaPipTracker.end();
+  stopCuaPipCapture();
+  if (cuaPipWindow && !cuaPipWindow.isDestroyed()) cuaPipWindow.hide();
+}
+
+/** Show (or update) the single overlay with the current CUA step. Safe to call
  * on every `computer.step`; repeated calls reuse the window and never focus it.
  */
 export function showCuaOverlay(content?: CuaOverlayContent | null): void {
   if (overlayDisposed) return;
+  updateCuaPip(content);
   const state = normalizeCuaOverlayContent(content);
   overlayContent = state;
   overlayVisible = true;
+  if (state.status === 'running' || state.status === 'waiting') {
+    startCuaPipCapture(content && typeof content === 'object' ? content : null);
+  } else {
+    stopCuaPipCapture();
+  }
   const win = overlayWindow && !overlayWindow.isDestroyed()
     ? overlayWindow
     : createOverlayWindow(state);
@@ -356,7 +551,9 @@ export function showCuaOverlay(content?: CuaOverlayContent | null): void {
 export function hideCuaOverlay(): void {
   overlayVisible = false;
   overlayContent = null;
+  stopCuaPipCapture();
   if (overlayWindow && !overlayWindow.isDestroyed()) overlayWindow.hide();
+  hideCuaPip();
 }
 
 /** Tear down the singleton. Called on app quit / main-window close. */
@@ -366,7 +563,15 @@ export function disposeCuaOverlay(): void {
   overlayContent = null;
   overlayPageReady = false;
   unbindDisplayListeners();
+  stopCuaPipCapture();
   const win = overlayWindow;
   overlayWindow = null;
   if (win && !win.isDestroyed()) win.destroy();
+  const pip = cuaPipWindow;
+  cuaPipWindow = null;
+  cuaPipReady = false;
+  cuaPipTracker.end();
+  cuaFocusRouter.setFocusCallback(null);
+  cuaFocusRequest = {};
+  if (pip && !pip.isDestroyed()) pip.destroy();
 }

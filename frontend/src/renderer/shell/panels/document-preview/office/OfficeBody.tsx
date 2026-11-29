@@ -8,7 +8,9 @@ import { localizeTable, t } from '../../../../services/i18n';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ExternalLink, FileWarning, RotateCcw } from 'lucide-react';
 import { cn } from '../../../../ui/cn';
-import type { DocumentBodyProps } from '../document/contract';
+import type { CiteToChat, DocumentBodyProps, DocumentCitation } from '../document/contract';
+import { parseDocumentAnchor } from '../document/anchors';
+import { documentViewerStore, useDocumentViewerAnchor } from '../document/viewerStore';
 import { CitationButton } from '../components/CitationButton';
 import { LoadingIndicator } from '../components/LoadingIndicator';
 import { UnviewableBody } from '../components/UnviewableBody';
@@ -21,6 +23,8 @@ import {
 import { isLegacyOffice, officeFormat, type OfficeFormat } from './format';
 import { FontNotice } from './FontNotice';
 import { missingOfficeFonts } from './font';
+import { PresentationView } from './PresentationView';
+import { WordPaperView } from './WordPaperView';
 
 /** 进程内共享的 Office 预览缓存。 */
 export const officePreviewCache = new OfficePreviewCache<OfficePreview>({ maxEntries: 8, maxBytes: 32 * 1024 * 1024 },
@@ -47,8 +51,17 @@ export function OfficeBody({ path, content, onCiteToChat, onOpenExternal }: Docu
   const format = officeFormat(path);
   const [state, setState] = useState<State>();
   const [attempt, setAttempt] = useState(0);
+  const [documentView, setDocumentView] = useState<'paper' | 'text'>('paper');
   const controller = useRef<AbortController | null>(null);
   const lease = useRef<OfficeCacheLease<OfficePreview> | null>(null);
+  const root = useRef<HTMLDivElement | null>(null);
+  const viewerAnchor = useDocumentViewerAnchor(path);
+
+  const citeToChat = useMemo<CiteToChat | undefined>(() => onCiteToChat === undefined ? undefined : (citation: DocumentCitation) => {
+    const anchor = citation.anchor ?? (citation.kind === 'office-slide' && citation.page !== undefined ? `slide:${citation.page}` : undefined);
+    documentViewerStore.report(path, anchor, citation.fingerprint);
+    onCiteToChat(citation);
+  }, [onCiteToChat, path]);
 
   const legacy = isLegacyOffice(format);
 
@@ -90,6 +103,28 @@ export function OfficeBody({ path, content, onCiteToChat, onOpenExternal }: Docu
   const preview = state?.kind === 'ready' ? state.preview : undefined;
   const missingFonts = useMemo(() => preview === undefined ? [] : missingOfficeFonts(preview.fonts), [preview]);
 
+  useEffect(() => {
+    if (viewerAnchor === undefined || preview === undefined || root.current === null) return;
+    const parsed = parseDocumentAnchor(viewerAnchor);
+    if (parsed === undefined) return;
+    const node = root.current;
+    const timer = requestAnimationFrame(() => {
+      if (parsed.kind === 'pptx') {
+        const slide = [...node.querySelectorAll<HTMLElement>('[data-pptx-slide]')]
+          .find((element) => element.dataset.pptxSlide === String(parsed.slide));
+        slide?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+        return;
+      }
+      if (parsed.kind === 'docx') {
+        const target = parsed.type === 'paragraph' ? `p:${parsed.index}` : `t:${parsed.index}`;
+        const block = [...node.querySelectorAll<HTMLElement>('[data-office-anchor]')]
+          .find((element) => element.dataset.officeAnchor === target);
+        block?.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      }
+    });
+    return () => { cancelAnimationFrame(timer); };
+  }, [preview, viewerAnchor]);
+
   if (data === undefined) {
     return <UnviewableBody path={path} reason={t("Office 预览需要原始字节，而不是文本内容。")} title={t("Office 文档")} />;
   }
@@ -113,18 +148,25 @@ export function OfficeBody({ path, content, onCiteToChat, onOpenExternal }: Docu
     </div>;
   }
 
-  return <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-office-preview>
+  return <div ref={root} className="flex min-h-0 flex-1 flex-col overflow-hidden" data-office-preview>
     <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-line px-2.5 py-1.5 text-[11.5px] text-fg-3">
       <span className="min-w-0 flex-1 truncate font-mono" title={path}>{path}</span>
       <span className="shrink-0 rounded bg-sunken px-1.5 py-0.5 text-[10.5px] text-fg-2">{FORMAT_LABEL[format]}</span>
+      {preview?.kind === 'document' && preview.sections !== undefined && preview.sections.length > 0 && <span role="group" aria-label={t("Word 视图")}
+        className="flex shrink-0 overflow-hidden rounded border border-line text-[10.5px]">
+        <button type="button" onClick={() => { setDocumentView('paper'); }} aria-pressed={documentView === 'paper'}
+          className={`px-1.5 py-0.5 ${documentView === 'paper' ? 'bg-brand text-white' : 'text-fg-3 hover:bg-hover'}`}>{t("纸张版式")}</button>
+        <button type="button" onClick={() => { setDocumentView('text'); }} aria-pressed={documentView === 'text'}
+          className={`px-1.5 py-0.5 ${documentView === 'text' ? 'bg-brand text-white' : 'text-fg-3 hover:bg-hover'}`}>{t("文本流")}</button>
+      </span>}
       {missingFonts.length > 0 && <FontNotice fonts={missingFonts} />}
-      <CitationButton onClick={onCiteToChat === undefined || state?.kind !== 'ready' ? undefined : () => {
-        onCiteToChat({ kind: 'file', path, label: FORMAT_LABEL[format] });
+      <CitationButton onClick={citeToChat === undefined || state?.kind !== 'ready' ? undefined : () => {
+        citeToChat({ kind: 'file', path, label: FORMAT_LABEL[format] });
       }} title={t("引用这个文档到对话")} />
       {state?.kind === 'parsing' && <button type="button" onClick={cancel}
         className="shrink-0 rounded px-1.5 py-1 text-[11px] text-fg-3 hover:bg-hover hover:text-fg">{t("取消解析")}</button>}
     </div>
-    {state?.kind === 'parsing' && <LoadingIndicator label={t("正在解析 Office 文档…")} detail={t("解压容器并提取段落 / 表格 / 幻灯片文本")} />}
+    {state?.kind === 'parsing' && <LoadingIndicator label={t("正在解析 Office 文档…")} detail={t("解压容器并解析段落 / 表格 / 纸张版式与幻灯片元素")} />}
     {state?.kind === 'failed' && <div role="alert" className="grid min-h-0 flex-1 place-items-center p-6">
       <div className="flex max-w-md flex-col items-center gap-2 text-center text-[12.5px]">
         <p className="m-0 font-medium text-fg">{t(`无法解析 Office 文档`)}</p>
@@ -142,27 +184,37 @@ export function OfficeBody({ path, content, onCiteToChat, onOpenExternal }: Docu
     {preview?.truncated === true && <p role="note" className="m-0 shrink-0 border-b border-line bg-warn-soft px-3 py-1 text-[11px] text-fg-2">{t(`
  文档较大，预览只保留前 ${preview.charCount.toLocaleString()} 个字符；其余内容请用外部程序查看。
  `)}</p>}
-    {preview?.kind === 'document' && <div className="min-h-0 flex-1 overflow-auto px-5 py-4" data-office-document>
+    {preview?.kind === 'document' && documentView === 'paper' && preview.sections !== undefined && preview.sections.length > 0
+      && <WordPaperView path={path} document={preview} onCiteToChat={citeToChat} activeAnchor={viewerAnchor} />}
+    {preview?.kind === 'document' && (documentView === 'text' || preview.sections === undefined || preview.sections.length === 0)
+      && <div className="min-h-0 flex-1 overflow-auto px-5 py-4" data-office-document>
       {preview.blocks.length === 0 && <p className="m-0 text-[12.5px] text-fg-3">{t(`这个文档没有可提取的正文文本。`)}</p>}
-      {preview.blocks.map((block, index) => <OfficeBlockView key={index} block={block} />)}
+      {preview.blocks.map((block, index) => <OfficeBlockView key={index} block={block} onCite={citeToChat === undefined ? undefined : () => {
+        citeToChat({ kind: 'text-selection', path, anchor: block.anchor,
+          selection: block.kind === 'table' ? block.rows.map((row) => row.join('\t')).join('\n') : block.text });
+      }} />)}
     </div>}
-    {preview?.kind === 'presentation' && <div className="min-h-0 flex-1 overflow-auto p-3" data-office-presentation>
-      {preview.slides.length === 0 && <p className="m-0 p-3 text-[12.5px] text-fg-3">{t(`这个演示文稿没有可提取的文本。`)}</p>}
-      <div className="grid gap-3">{preview.slides.map((slide) => <OfficeSlideView key={slide.number} slide={slide} onCite={onCiteToChat === undefined ? undefined : (citation) => {
-        onCiteToChat({ kind: 'office-slide', path, page: slide.number, fingerprint: citation.fingerprint, slideElementId: citation.slideElementId, selection: citation.selection });
-      }} />)}</div>
-    </div>}
+    {preview?.kind === 'presentation' && (preview.slides.some((slide) => slide.layout !== undefined)
+      ? <PresentationView path={path} slides={preview.slides} onCiteToChat={citeToChat} activeAnchor={viewerAnchor} />
+      : <div className="min-h-0 flex-1 overflow-auto p-3" data-office-presentation>
+        {preview.slides.length === 0 && <p className="m-0 p-3 text-[12.5px] text-fg-3">{t(`这个演示文稿没有可提取的文本。`)}</p>}
+        <div className="grid gap-3">{preview.slides.map((slide) => <OfficeSlideView key={slide.number} slide={slide} onCite={citeToChat === undefined ? undefined : (citation) => {
+          citeToChat({ kind: 'office-slide', path, page: slide.number, fingerprint: citation.fingerprint, slideElementId: citation.slideElementId, selection: citation.selection });
+        }} />)}</div>
+      </div>)}
   </div>;
 }
 
-function OfficeBlockView({ block }: { readonly block: OfficeBlock }): ReactNode {
+function OfficeBlockView({ block, onCite }: { readonly block: OfficeBlock; readonly onCite?: () => void }): ReactNode {
   if (block.kind === 'table') {
-    return <div className="my-3 overflow-x-auto">
+    return <div className="group relative my-3 overflow-x-auto" data-office-anchor={block.anchor}>
       <table className="border-collapse text-[12px]" data-office-table>
         <tbody>{block.rows.map((row, rowIndex) => <tr key={rowIndex}>
           {row.map((cell, cellIndex) => <td key={cellIndex} className="max-w-96 border border-line px-2 py-1 align-top whitespace-pre-wrap break-words">{cell}</td>)}
         </tr>)}</tbody>
       </table>
+      {onCite !== undefined && <button type="button" onClick={onCite}
+        className="absolute right-1 top-1 hidden rounded border border-line bg-white px-1.5 py-0.5 text-[10px] text-fg-3 shadow-sm group-hover:block">{t("引用此表格")}</button>}
     </div>;
   }
   if (block.heading !== undefined) {

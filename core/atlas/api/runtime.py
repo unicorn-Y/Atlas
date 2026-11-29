@@ -112,6 +112,7 @@ class RunState:
         "status", "events", "cancel_event", "pause_event",
         "approval_futures", "approval_contexts", "task", "plan_state",
         "event_lock", "steer_queue", "input_futures", "mode", "workspace",
+        "remote_session_id", "generation", "scope_key",
         "usage", "workspace_rules", "plan_future", "plan_edits",
         "tool_allow", "tool_deny", "reasoning_effort", "reasoning_effort_applied",
         "ephemeral", "ephemeral_source", "tool_output_dir", "subtasks",
@@ -158,6 +159,9 @@ class RunState:
         self.input_futures: dict[str, asyncio.Future[str]] = {}
         self.mode = "act"
         self.workspace: str | None = None
+        self.remote_session_id: str | None = None
+        self.generation = 0
+        self.scope_key: str | None = None
         self.usage: list[dict[str, Any]] = []
         self.workspace_rules: list[dict[str, Any]] = []
         self.plan_future: asyncio.Future[dict[str, str]] | None = None
@@ -260,6 +264,9 @@ def _resume_context(run: "RunState") -> dict[str, Any]:
     """
     context = {
         "workspace": run.workspace,
+        "remote_session_id": run.remote_session_id,
+        "generation": run.generation,
+        "scope_key": run.scope_key,
         "mode": run.mode,
         "model": run.model,
         "permission_mode": run.permission_mode,
@@ -612,6 +619,9 @@ class RuntimeManager:
             )
             run.agent_id = run.resume_context.get("agent_id")
             run.background = bool(run.resume_context.get("background"))
+            run.remote_session_id = run.resume_context.get("remote_session_id")
+            run.generation = int(run.resume_context.get("generation") or 0)
+            run.scope_key = run.resume_context.get("scope_key")
             if run.status in ("running", "paused", "waiting"):
                 # A restart is an interruption, not a verdict. Runs that were
                 # mid-flight become ``failed`` so nothing in the sidebar

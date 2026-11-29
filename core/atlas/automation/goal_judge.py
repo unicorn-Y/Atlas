@@ -51,6 +51,8 @@ __all__ = [
     "GOAL_ACTION",
     "GOAL_ACTION_PREFIX",
     "GOAL_SESSION_PREFIX",
+    "MAX_PROMPT_CHARS",
+    "EvidenceProvider",
     "GoalCycleError",
     "GoalCycleRunner",
     "GoalStateApi",
@@ -59,6 +61,7 @@ __all__ = [
     "SessionSyncGoalApi",
     "TurnRunner",
     "build_model_judge",
+    "collect_goal_evidence",
     "goal_session_id",
     "goal_task_id_from_action",
     "is_goal_action",
@@ -197,7 +200,261 @@ class SessionSyncGoalApi:
         return record_goal_event(self.home, session_id, event, dict(data or {}), run_id)
 
 
-def build_model_judge(model_manager: Any) -> Judge | None:
+#: Character budgets for the goal-judge prompt.  They are deliberately explicit
+#: so a long session, a verbose tool result or a hostile transcript cannot blow
+#: up the judge request; together they also give ``MAX_PROMPT_CHARS`` a hard
+#: ceiling that tests assert against.
+MAX_GOAL_CHARS = 4_000
+MAX_CONTRACT_CHARS = 4_000
+MAX_GOAL_STATE_CHARS = 2_000
+MAX_EVIDENCE_CHARS = 24_000
+MAX_LATEST_TURN_CHARS = 10_000
+MAX_PROMPT_CHARS = 48_000
+MAX_EVIDENCE_MESSAGE_CHARS = 1_200
+MAX_EVIDENCE_TOOL_CHARS = 800
+
+#: An evidence provider gets ``(session_id, goal_state, latest_response)`` and
+#: returns a bounded, human-readable evidence block.  Keeping this injectable
+#: lets tests prove earlier-turn evidence changes the verdict without a model,
+#: and lets the production wiring choose where the session transcript lives.
+EvidenceProvider = Callable[[str, Any, str], str]
+
+_FILE_MUTATION_MARKERS = (
+    "write", "edit", "create", "delete", "remove", "move", "rename", "patch", "apply",
+)
+_FILE_ARGUMENT_KEYS = ("path", "file_path", "filepath", "filename", "file", "target")
+
+
+def _content_text(value: Any) -> str:
+    """Plain text a stored message contributes, ignoring attachment payloads."""
+    if isinstance(value, str):
+        return value
+    if not isinstance(value, list):
+        return ""
+    parts: list[str] = []
+    for block in value:
+        if isinstance(block, str):
+            parts.append(block)
+            continue
+        if not isinstance(block, dict):
+            continue
+        text = block.get("text")
+        if isinstance(text, str) and text.strip():
+            parts.append(text)
+    return "\n".join(parts)
+
+
+def _tool_calls_summary(value: Any) -> str:
+    """Compact ``name(arguments)`` list from a stored assistant tool-call array."""
+    if not isinstance(value, list):
+        return ""
+    entries: list[str] = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        function = item.get("function") if isinstance(item.get("function"), dict) else item
+        name = str(function.get("name") or item.get("name") or "").strip()
+        arguments = function.get("arguments", item.get("arguments"))
+        if isinstance(arguments, (dict, list)):
+            arguments = json.dumps(arguments, ensure_ascii=False, default=str)
+        text = str(arguments or "").strip()
+        entries.append(f"{name or '?'}({text[:400]})")
+    return ", ".join(entries)
+
+
+def _tool_call_file_targets(value: Any) -> list[str]:
+    """File paths named by mutating tool calls; this is the transcript-level
+    record of file changes available to the judge."""
+    if not isinstance(value, list):
+        return []
+    found: list[str] = []
+    for item in value:
+        if not isinstance(item, dict):
+            continue
+        function = item.get("function") if isinstance(item.get("function"), dict) else item
+        name = str(function.get("name") or item.get("name") or "").strip()
+        if not any(marker in name.lower() for marker in _FILE_MUTATION_MARKERS):
+            continue
+        arguments = function.get("arguments", item.get("arguments"))
+        if isinstance(arguments, str):
+            try:
+                arguments = json.loads(arguments)
+            except (TypeError, ValueError):
+                arguments = {}
+        if not isinstance(arguments, dict):
+            continue
+        for key in _FILE_ARGUMENT_KEYS:
+            candidate = arguments.get(key)
+            if isinstance(candidate, str) and candidate.strip():
+                found.append(candidate.strip()[:300])
+            elif isinstance(candidate, list):
+                found.extend(
+                    str(entry)[:300]
+                    for entry in candidate
+                    if isinstance(entry, str) and entry.strip()
+                )
+    return found
+
+
+def _clip_middle(text: str, limit: int) -> str:
+    """Clip *text* to *limit* characters, keeping its beginning and its end.
+
+    The beginning carries the earliest goal turns and the end carries the most
+    recent ones, so neither side of the multi-turn evidence is lost when the
+    transcript exceeds the prompt budget.
+    """
+    if limit <= 0:
+        return ""
+    if len(text) <= limit:
+        return text
+    if limit <= 96:
+        return text[:limit]
+    marker = "\n…(evidence truncated)…\n"
+    head = int(limit * 0.6)
+    tail = max(0, limit - head - len(marker))
+    return text[:head] + marker + text[-tail:] if tail else text[:limit]
+
+
+def _goal_state_summary(state: Any) -> str:
+    """Bounded snapshot of the persisted goal state, including milestone progress."""
+    lines: list[str] = []
+    status = str(getattr(state, "status", "") or "")
+    if status:
+        lines.append(f"status: {status}")
+    turns_used = getattr(state, "turns_used", None)
+    max_turns = getattr(state, "max_turns", None)
+    if isinstance(turns_used, int) and isinstance(max_turns, int):
+        lines.append(f"rounds: {turns_used}/{max_turns}")
+    subgoals = getattr(state, "subgoals", None)
+    if isinstance(subgoals, list) and subgoals:
+        completed = getattr(state, "completed_subgoals", None)
+        done = {int(item) for item in completed or [] if str(item).isdigit()}
+        for index, text in enumerate(subgoals, 1):
+            lines.append(f"- [{'x' if index in done else ' '}] {index}. {str(text)[:300]}")
+    return "\n".join(lines)
+
+
+def collect_goal_evidence(
+    home: str | Path,
+    session_id: str,
+    *,
+    response: str = "",
+    max_chars: int = MAX_EVIDENCE_CHARS,
+) -> str:
+    """Read the session transcript into a bounded multi-turn evidence block.
+
+    The block deliberately covers everything the judge may need to verify the
+    goal beyond the current answer: every prior user/assistant turn, tool calls
+    with their arguments, tool results, files named by mutating tools, and any
+    ``changed_files`` metadata recorded on a row.  Only the final assistant row
+    that merely repeats *response* is skipped because the prompt carries the
+    latest turn separately.
+    """
+    from atlas.engine.session_sync import read_session_all_messages
+
+    messages = read_session_all_messages(home, session_id)
+    if not messages:
+        return ""
+    last_assistant_index = -1
+    for index, message in enumerate(messages):
+        if isinstance(message, dict) and message.get("role") == "assistant":
+            last_assistant_index = index
+    lines: list[str] = []
+    touched_files: list[str] = []
+    turn = 0
+    for index, message in enumerate(messages):
+        if not isinstance(message, dict):
+            continue
+        role = str(message.get("role") or "")
+        metadata = message.get("metadata") if isinstance(message.get("metadata"), dict) else {}
+        text = _content_text(message.get("content"))
+        if role == "user":
+            turn += 1
+            lines.append(f"[turn {turn} user]\n{text[:MAX_EVIDENCE_MESSAGE_CHARS]}")
+            continue
+        if role == "assistant":
+            if index == last_assistant_index and response and text.strip() == response.strip():
+                continue
+            block = [f"[turn {turn or 1} assistant]\n{text[:MAX_EVIDENCE_MESSAGE_CHARS]}"]
+            tool_calls = metadata.get("tool_calls")
+            summary = _tool_calls_summary(tool_calls)
+            if summary:
+                block.append(f"tool calls: {summary[:MAX_EVIDENCE_TOOL_CHARS]}")
+            touched_files.extend(_tool_call_file_targets(tool_calls))
+            lines.append("\n".join(block))
+            continue
+        if role == "tool":
+            name = str(
+                metadata.get("tool_name") or metadata.get("name")
+                or message.get("name") or "tool"
+            )
+            call_id = str(metadata.get("tool_call_id") or message.get("tool_call_id") or "")
+            header = f"[tool result: {name}" + (f" {call_id}" if call_id else "") + "]"
+            lines.append(f"{header}\n{text[:MAX_EVIDENCE_TOOL_CHARS]}")
+            continue
+        if role == "system":
+            changed = metadata.get("changed_files")
+            if isinstance(changed, list):
+                touched_files.extend(
+                    str(item) for item in changed if isinstance(item, str) and item.strip()
+                )
+    if touched_files:
+        unique_files = list(dict.fromkeys(touched_files))
+        lines.append(
+            "files touched by tools:\n"
+            + "\n".join(f"- {item}" for item in unique_files[:80])
+        )
+    return _clip_middle("\n\n".join(lines), max_chars)
+
+
+def _default_evidence_provider(session_id: str, state: Any, response: str) -> str:
+    """Production evidence reader: the goal session's canonical transcript."""
+    try:
+        home = getattr(state, "goal_home", None)
+        if home is None:
+            from atlas.config import DATA_ROOT
+
+            home = Path(DATA_ROOT) / "engine"
+        return collect_goal_evidence(home, session_id, response=response)
+    except (ImportError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
+        log.warning("goal.judge_evidence_unavailable", session_id=session_id, exc_info=True)
+        return ""
+
+
+def _build_judge_prompt(
+    goal: str, contract: str, goal_state: str, evidence: str, response: str,
+) -> str:
+    instruction = (
+        "Determine whether the user's goal is fully complete using the complete multi-turn "
+        "evidence, the persisted goal state and the completion contract. Evidence includes "
+        "prior user and assistant turns, tool calls and their results, files touched by tools, "
+        "and task/turn outputs; do not judge from the latest reply alone. Return one JSON "
+        "object with keys verdict (done, continue, or blocked) and reason. Use done only when "
+        "the requested outcome is demonstrably achieved; use blocked only for a real blocker; "
+        "otherwise continue."
+    )
+    head = (
+        f"{instruction}\n\nGOAL:\n{goal[:MAX_GOAL_CHARS]}"
+        f"\n\nCONTRACT:\n{contract[:MAX_CONTRACT_CHARS]}"
+        f"\n\nGOAL STATE:\n{goal_state[:MAX_GOAL_STATE_CHARS]}"
+        "\n\nTURN EVIDENCE (chronological; prior turns, tool calls/results, files touched):\n"
+    )
+    tail = f"\n\nLATEST TURN:\n{response[-MAX_LATEST_TURN_CHARS:]}"
+    evidence_budget = MAX_PROMPT_CHARS - len(head) - len(tail)
+    evidence_text = _clip_middle(
+        evidence or "(no prior-turn evidence available)", max(512, evidence_budget),
+    )
+    prompt = head + evidence_text + tail
+    if len(prompt) > MAX_PROMPT_CHARS:
+        # Last-resort hard ceiling; the explicit budgets above normally prevent
+        # this branch, but a future edit must not silently exceed the contract.
+        prompt = prompt[:MAX_PROMPT_CHARS]
+    return prompt
+
+
+def build_model_judge(
+    model_manager: Any, *, evidence_provider: EvidenceProvider | None = None,
+) -> Judge | None:
     """Conservative goal judge backed by the routed Atlas model API.
 
     Returns ``None`` when no model manager/route is wired; the goal layer then
@@ -205,22 +462,30 @@ def build_model_judge(model_manager: Any) -> Judge | None:
     The returned callable blocks on the model call, so it must be invoked from a
     worker thread (``GoalCycleRunner`` runs ``evaluate`` in
     :func:`asyncio.to_thread` exactly like the old driver did).
+
+    ``evidence_provider`` supplies the multi-turn evidence block.  It defaults
+    to reading the session transcript below ``DATA_ROOT/engine``; tests inject
+    a scripted provider.  The judge only attempts a transcript read when the
+    goal state carries a ``session_id`` (``GoalManager`` attaches it), so a
+    stand-alone state object keeps the previous latest-turn behavior.
     """
     if model_manager is None or getattr(model_manager, "model_router", None) is None:
         return None
+    provider = evidence_provider or _default_evidence_provider
 
     def judge(goal: str, response: str, state: Any) -> tuple[str, str]:
         contract = state.contract.render_block() if state.has_contract() else (
             "(no completion contract)"
         )
-        prompt = (
-            "Determine whether the user's goal is fully complete based only on the assistant's "
-            "latest turn and the completion contract. Return one JSON object with keys verdict "
-            "(done, continue, or blocked) and reason. Use done only when the requested outcome "
-            "is demonstrably achieved; use blocked only for a real blocker; otherwise continue."
-            "\n\n"
-            f"GOAL:\n{goal[:4000]}\n\nCONTRACT:\n{contract[:4000]}\n\n"
-            f"LATEST TURN:\n{response[-10000:]}"
+        evidence = ""
+        session_id = str(getattr(state, "session_id", "") or "")
+        if session_id:
+            try:
+                evidence = str(provider(session_id, state, response) or "")
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError):
+                log.warning("goal.judge_evidence_read_failed", session_id=session_id, exc_info=True)
+        prompt = _build_judge_prompt(
+            goal, contract, _goal_state_summary(state), evidence, response,
         )
         result = asyncio.run(
             model_manager.model_router.complete_for(

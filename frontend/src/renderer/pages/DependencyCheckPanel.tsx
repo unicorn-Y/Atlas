@@ -1,6 +1,7 @@
 import { t } from '../services/i18n';
 import { useState } from 'react';
 import styles from '../App.module.css';
+import PreinstalledToolsPanel from '../components/settings/PreinstalledToolsPanel';
 
 interface DependencyState {
   name: string;
@@ -60,7 +61,8 @@ export default function DependencyCheckPanel({ apiBaseUrl }: { apiBaseUrl: strin
     }
   };
 
-  return <section className={styles.settingsCard} aria-label={t("依赖检查")}>
+  return <>
+  <section className={styles.settingsCard} aria-label={t("依赖检查")}>
     <div className={styles.settingsCardHeading}>
       <h2>{t(`运行环境检查`)}</h2>
       <button className={styles.settingsActionSecondary} type="button" onClick={() => void check()} disabled={loading}>
@@ -98,5 +100,7 @@ export default function DependencyCheckPanel({ apiBaseUrl }: { apiBaseUrl: strin
         {t("下一步：使用内置 Node；配置或修复对应 MCP server；按说明安装缺失依赖后重新检查。Atlas 不会自动执行这些变更。")}
       </p>}
     </div>}
-  </section>;
+  </section>
+  <PreinstalledToolsPanel apiBaseUrl={apiBaseUrl} />
+  </>;
 }

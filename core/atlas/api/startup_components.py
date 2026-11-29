@@ -34,6 +34,8 @@ class StartupComponents:
         self._states: dict[str, str] = {}
         self._events: dict[str, asyncio.Event] = {}
         self._errors: dict[str, str] = {}
+        # Monotonic start per component: feeds the startup-latency metric store.
+        self._started_at: dict[str, float] = {}
         # Server lifespan owns this separate core readiness signal. Background
         # integrations remain visible in ``snapshot`` but cannot gate chat.
         self.core_ready: bool | None = None
@@ -45,6 +47,11 @@ class StartupComponents:
     def mark(self, name: str, state: str, *, error: str | None = None) -> None:
         if state not in VALID_STATES:
             raise ValueError(f"invalid startup component state: {state!r}")
+        if state == "starting":
+            self._started_at[name] = time.perf_counter()
+        elif name in self._started_at:
+            started = self._started_at.pop(name)
+            self._record_duration(name, state, (time.perf_counter() - started) * 1000.0)
         self._states[name] = state
         if state == "failed" and error:
             self._errors[name] = error
@@ -58,6 +65,22 @@ class StartupComponents:
         (log.error if state == "failed" else log.info)(
             "startup.component", component=name, state=state,
         )
+
+    @staticmethod
+    def _record_duration(name: str, state: str, duration_ms: float) -> None:
+        """Best-effort startup sample; metrics must never fail a component."""
+        try:
+            from atlas.observability.performance import PerformanceStore
+
+            PerformanceStore().record([{
+                "kind": "startup",
+                "name": f"component:{name}",
+                "durationMs": max(0, round(duration_ms)),
+                "status": "ok" if state == "ready" else "error",
+                "source": "lifespan",
+            }])
+        except Exception:  # noqa: BLE001 - a diagnostics write cannot break boot
+            log.debug("startup.performance_record_failed", component=name, exc_info=True)
 
     def state(self, name: str) -> str | None:
         """Current state of one component, or None when never registered."""

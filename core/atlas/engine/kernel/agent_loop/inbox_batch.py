@@ -46,3 +46,50 @@ def compose_inbox_batch(
     if len(set(identities)) != len(identities):
         raise ValueError("claimed inbox batch contains duplicate event ids")
     return batch
+
+
+async def claim_inbox_boundary(
+    inbox,
+    *,
+    run_id: str,
+    target: InboxTarget,
+    target_state: str | None = None,
+) -> tuple[InboxMessage, ...]:
+    """Claim the items one turn/step boundary may actually inject.
+
+    The decision applies every gate the inbox already owns:
+
+    * a paused auto-drain gate blocks a queued next-turn claim, while a
+      next-step guide still reaches the active step;
+    * an item another run has started is never offered again;
+    * a live edit lease keeps the item out of the request until the editor
+      releases it (ZCode's ``autoDrain`` gate);
+    * the durable ``mark_started`` claim is the race boundary between two
+      concurrent drainers: only the instance that wins it injects the item.
+    """
+    if target not in {"next-turn", "next-step"}:
+        raise ValueError("target must be 'next-turn' or 'next-step'")
+    if target_state not in (None, "", "complete"):
+        return ()
+    state = await inbox.queue_state()
+    step_item = await inbox.peek("next-step")
+    turn_item = await inbox.peek("next-turn") if target == "next-turn" else None
+    if target == "next-turn" and not state.auto_drain:
+        # A paused queue holds its next-turn backlog; guides still steer.
+        turn_item = None
+    candidates = compose_inbox_batch(
+        [step_item] if step_item is not None else [],
+        [turn_item] if turn_item is not None else [],
+        target=target,
+    )
+    claimable = [
+        item for item in candidates if getattr(item, "started_run_id", None) is None
+    ]
+    locked = getattr(inbox, "is_edit_locked", None)
+    if callable(locked):
+        claimable = [item for item in claimable if not locked(item.event_id)]
+    claimed: list[InboxMessage] = []
+    for item in claimable:
+        if await inbox.mark_started(item.event_id, lane=item.lane, run_id=run_id):
+            claimed.append(item)
+    return tuple(claimed)

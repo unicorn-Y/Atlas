@@ -43,12 +43,13 @@ from fastapi import APIRouter, WebSocket
 from starlette.websockets import WebSocketDisconnect
 
 from atlas.devices.pairing import PairingStore
+from atlas.remote import relay_v2
 
 log = logging.getLogger("atlas.relay")
 
 RELAY_MAX_FRAME_BYTES = 64 * 1024
 RELAY_FRAMES_PER_SECOND = 30
-RELAY_HEARTBEAT_INTERVAL = 15.0
+RELAY_HEARTBEAT_INTERVAL = relay_v2.RELAY_V2_HEARTBEAT_INTERVAL
 RELAY_HEARTBEAT_TIMEOUT = 45.0
 RELAY_HISTORY_SIZE = 64
 RELAY_CHANNEL_IDLE_TTL = 120.0
@@ -108,6 +109,11 @@ class RelayPeer:
     last_seen: float = 0.0
     frame_times: deque[float] = field(default_factory=deque)
     dropped: int = 0
+    generation: int = 1
+    client_mode: str = "mobile-replayable"
+    message_window: relay_v2.MessageSequenceWindow = field(
+        default_factory=relay_v2.MessageSequenceWindow
+    )
 
     def touch(self, now: float) -> None:
         self.last_seen = now
@@ -194,6 +200,7 @@ class RelayHub:
                 rate_limit=self.frames_per_second,
                 joined_at=now,
                 last_seen=now,
+                generation=(replaced.generation + 1) if replaced is not None else 1,
             )
             channel.peers[role] = peer
             channel.closed_at = None
@@ -526,7 +533,9 @@ async def _heartbeat(peer: RelayPeer, hub: RelayHub) -> None:
             return
         peer.offer(json.dumps({
             "type": "relay.heartbeat",
+            "protocol": relay_v2.RELAY_V2_PROTOCOL,
             "channel": peer.channel,
+            "generation": peer.generation,
             "ts": int(time.time() * 1000),
         }, ensure_ascii=False))
 
@@ -549,6 +558,13 @@ async def relay_websocket(websocket: WebSocket, channel: str) -> None:
         channel, identity.role, identity.device_id, websocket,
     )
     if replaced is not None:
+        # Give the old peer's writer a tick to flush its welcome first, then
+        # announce the replacement before closing so the phone can distinguish
+        # "replaced" from a network drop.
+        await asyncio.sleep(0.02)
+        await _send_direct(replaced.websocket, relay_v2.kicked(
+            channel=channel, role=replaced.role,
+        ))
         with suppress(WebSocketDisconnect, OSError, RuntimeError, ConnectionError):
             await replaced.websocket.close(code=4409, reason="relay role replaced")
 
@@ -556,10 +572,13 @@ async def relay_websocket(websocket: WebSocket, channel: str) -> None:
     heartbeat = asyncio.create_task(_heartbeat(peer, hub))
     peer.offer(json.dumps({
         "type": "relay.welcome",
+        "protocol": relay_v2.RELAY_V2_PROTOCOL,
         "channel": channel,
         "role": identity.role,
         "device_id": identity.device_id,
         "via": identity.via,
+        "generation": peer.generation,
+        "client_mode": peer.client_mode,
         "latest_sequence": channel_state.sequence,
         "peers": hub.peers(channel),
         "heartbeat_interval": hub.heartbeat_interval,
@@ -602,6 +621,96 @@ async def relay_websocket(websocket: WebSocket, channel: str) -> None:
                 })
                 continue
             kind = str(frame.get("type") or "")
+            if kind == "relay.auth_init":
+                try:
+                    declaration = relay_v2.parse_auth_init(frame)
+                except relay_v2.RelayV2Error as exc:
+                    await _send_direct(websocket, relay_v2.auth_error(str(exc)))
+                    await websocket.close(code=1008, reason="relay auth_init invalid")
+                    return
+                if declaration["device_id"] != identity.device_id:
+                    await _send_direct(websocket, relay_v2.auth_error(
+                        "auth_init device_id does not match this socket",
+                        code="relay/device-mismatch",
+                    ))
+                    await websocket.close(code=1008, reason="relay device mismatch")
+                    return
+                store = get_pairing_store()
+                proof = declaration["challenge"] or declaration["credential"]
+                if proof:
+                    valid = (
+                        bool(declaration["challenge"])
+                        and store.verify_relay_challenge(
+                            declaration["device_id"], declaration["challenge"] or "",
+                        )
+                    ) or (
+                        bool(declaration["credential"])
+                        and store.verify_credential(
+                            declaration["device_id"], declaration["credential"] or "",
+                        )
+                    )
+                    if not valid:
+                        await _send_direct(websocket, relay_v2.auth_error(
+                            "relay credential or challenge is not valid",
+                            code="relay/auth-failed",
+                        ))
+                        await websocket.close(code=1008, reason="relay auth_init rejected")
+                        return
+                peer.client_mode = declaration["client_mode"]
+                await _send_direct(websocket, relay_v2.auth_ok(
+                    channel=channel,
+                    role=identity.role,
+                    device_id=identity.device_id,
+                    via=identity.via,
+                    generation=peer.generation,
+                    peer_present=bool(hub.peers(channel).keys() - {identity.role}),
+                    heartbeat_interval=hub.heartbeat_interval,
+                ))
+                continue
+            if kind == "relay.pair_status_query":
+                peers = hub.peers(channel)
+                await _send_direct(websocket, relay_v2.pair_status(
+                    device_id=identity.device_id,
+                    channel=channel,
+                    role=identity.role,
+                    paired=True,
+                    peer_connected=any(role != identity.role for role in peers),
+                    generation=peer.generation,
+                ))
+                continue
+            if kind in {"relay.heartbeat", "heartbeat"}:
+                await _send_direct(websocket, relay_v2.heartbeat_ack(
+                    channel=channel, ts=frame.get("ts"),
+                ))
+                continue
+            if kind in {"rpc-frame", "rpc.frame"}:
+                try:
+                    envelope = relay_v2.parse_rpc_frame(frame)
+                except relay_v2.RelayV2Error as exc:
+                    await _send_direct(websocket, {
+                        "type": "relay.error",
+                        "code": "relay/invalid-rpc-frame",
+                        "reason": str(exc),
+                    })
+                    continue
+                if not peer.allow_frame(now):
+                    await _send_direct(websocket, {
+                        "type": "relay.error",
+                        "code": "relay/rate-limited",
+                        "limit": hub.frames_per_second,
+                    })
+                    await websocket.close(code=4429, reason="relay rate limit")
+                    return
+                accepted = peer.message_window.accept(int(envelope["message_seq"]))
+                await _send_direct(websocket, relay_v2.rpc_ack(
+                    channel=channel,
+                    message_seq=int(envelope["message_seq"]),
+                    physical_seq=int(envelope["physical_seq"]),
+                    duplicate=not accepted,
+                ))
+                if accepted:
+                    hub.forward(peer, raw)
+                continue
             if kind in {"ping", "relay.ping"}:
                 peer.offer(json.dumps({
                     "type": "pong" if kind == "ping" else "relay.pong",

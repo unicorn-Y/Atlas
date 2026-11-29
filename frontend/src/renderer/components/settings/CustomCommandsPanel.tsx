@@ -16,6 +16,7 @@ type CommandListItem = {
   source: string;
   source_priority?: number;
   recipe_id?: string | null;
+  enabled?: boolean;
 };
 type CommandDocument = {
   id: string;
@@ -60,7 +61,7 @@ export default function CustomCommandsPanel({ apiBaseUrl }: { apiBaseUrl: string
   const load = async () => {
     setLoading(true);
     try {
-      const suffix = workspace ? `?${new URLSearchParams({ workspace })}` : '';
+      const suffix = `?${new URLSearchParams({ include_disabled: 'true', ...(workspace ? { workspace } : {}) })}`;
       const result = await api<{ commands: CommandListItem[] }>(apiBaseUrl, `/api/commands${suffix}`);
       if (!alive.current) return [];
       setCommands(result.commands ?? []);
@@ -88,6 +89,21 @@ export default function CustomCommandsPanel({ apiBaseUrl }: { apiBaseUrl: string
     return commands.filter((item) => !needle || `${item.name} ${item.description ?? ''} ${item.argument_hint ?? ''} ${item.source}`.toLowerCase().includes(needle));
   }, [commands, query]);
   const refreshChatCommands = () => { void useAtlasStore.getState().reloadCommands(workspace || undefined); };
+
+  const toggleEnabled = async (command: CommandListItem) => {
+    if (busy) return;
+    setBusy(true); setMessage(null);
+    try {
+      const suffix = workspace ? `?${new URLSearchParams({ workspace })}` : '';
+      await api(apiBaseUrl, `/api/commands/${encodeURIComponent(command.id)}/enabled${suffix}`, {
+        method: 'POST', json: { enabled: command.enabled === false },
+      });
+      await load();
+      refreshChatCommands();
+      setMessage({ ok: true, text: command.enabled === false ? t(`已启用 /${command.name}。`) : t(`已停用 /${command.name}。`) });
+    } catch (error) { fail(error); }
+    finally { setBusy(false); }
+  };
 
   const save = async (event: FormEvent) => {
     event.preventDefault();
@@ -131,13 +147,16 @@ export default function CustomCommandsPanel({ apiBaseUrl }: { apiBaseUrl: string
           {visible.map((command) => <button type="button" key={command.id} onClick={() => { setSelectedId(command.id); setIsNew(false); if (command.source === 'atlas') setScope('atlas-user'); else if (command.source === 'atlas-project' || command.source === 'claude-project') setScope(command.source); setMessage(null); }} aria-current={!isNew && selectedId === command.id}
             className={cn('rounded-lg px-2.5 py-2 text-left', !isNew && selectedId === command.id ? 'bg-selected text-fg' : 'text-fg-2 hover:bg-hover')}>
             <span className="flex items-center gap-1.5 text-[12.5px] font-medium"><FileText size={13} className="shrink-0 text-brand" /><span className="truncate">/{command.name}</span></span>
-            <span className="mt-1 block truncate text-[10.5px] text-fg-3">{sourceLabel(command.source)}{command.argument_hint ? ` · ${command.argument_hint}` : ''}</span>
+            <span className="mt-1 block truncate text-[10.5px] text-fg-3">{sourceLabel(command.source)}{command.argument_hint ? ` · ${command.argument_hint}` : ''}{command.enabled === false ? ` · ${t("已停用")}` : ''}</span>
             {command.description && <span className="mt-0.5 block truncate text-[10.5px] text-fg-3">{command.description}</span>}
           </button>)}
           {!visible.length && <p className="px-2 py-3 text-[11.5px] text-fg-3">{loading ? t("正在读取命令…") : t("没有找到命令。")}</p>}
         </div>
         <label className="grid gap-1 px-1 text-[11px] text-fg-3">{t("新命令保存范围")}<select aria-label={t("新命令保存范围")} value={scope} onChange={(event) => setScope(event.target.value as Scope)} className={field}><option value="atlas-user">{t(`Atlas 用户`)}</option><option value="atlas-project" disabled={!workspace}>{t(`Atlas 项目`)}</option><option value="claude-project" disabled={!workspace}>{t(`Claude 项目`)}</option></select></label>
         <Button variant="ghost" size="sm" className="justify-start" onClick={() => { setDraft(blank()); setSelectedId(''); setIsNew(true); setMessage(null); }}><Plus />{t("新建命令")}</Button>
+        {selected && <Button variant="ghost" size="sm" className="justify-start" disabled={busy} onClick={() => void toggleEnabled(selected)} aria-label={t(`${selected.enabled === false ? '启用' : '停用'}命令 ${selected.name}`)}>
+          {selected.enabled === false ? t("启用此命令") : t("停用此命令")}
+        </Button>}
       </nav>
 
       {draft ? <form onSubmit={(event) => void save(event)} className="grid content-start gap-3 text-[12.5px] text-fg-2">

@@ -1,8 +1,9 @@
 import { t } from '../../services/i18n';
 import { ESCAPE_PRIORITY, registerEscapeHandler } from '../../ui/escapeLayers';
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type SyntheticEvent } from 'react';
+import { createContext, useContext, useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode, type SyntheticEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { Clipboard, Download, ImagePlus, Minus, Plus, RotateCcw, X } from 'lucide-react';
+import { Clipboard, Download, ImagePlus, Minus, Pencil, Plus, RotateCcw, X } from 'lucide-react';
+import ImageAnnotator from '../image-editor/ImageAnnotator';
 
 type ImageSize = { width: number; height: number };
 
@@ -63,13 +64,30 @@ function pngDataUrl(blob: Blob): Promise<string> {
   });
 }
 
+export type AnnotatedImageAttachHandler = (pngDataUrl: string) => void | boolean;
+
+const AnnotatedImageAttachContext = createContext<AnnotatedImageAttachHandler | null>(null);
+
+/**
+ * App-level fallback for every ImagePreview, including messages rendered from
+ * the timeline extension registry where threading a prop through each node
+ * would be brittle. An explicit prop still wins.
+ */
+export function AnnotatedImageAttachProvider({ handler, children }: {
+  handler: AnnotatedImageAttachHandler;
+  children: ReactNode;
+}) {
+  return <AnnotatedImageAttachContext.Provider value={handler}>{children}</AnnotatedImageAttachContext.Provider>;
+}
+
 export default function ImagePreview({ src, alt = '', title, onAttachAnnotatedImage }: {
   src?: string;
   alt?: string;
   title?: string;
   /** Adds the exported (annotation-composited by the caller) PNG to the originating composer. */
-  onAttachAnnotatedImage?: (pngDataUrl: string) => void | boolean;
+  onAttachAnnotatedImage?: AnnotatedImageAttachHandler;
 }) {
+  const attachedImage = onAttachAnnotatedImage ?? useContext(AnnotatedImageAttachContext) ?? undefined;
   const usable = safeImageSource(src);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
@@ -83,6 +101,7 @@ export default function ImagePreview({ src, alt = '', title, onAttachAnnotatedIm
   const [downloadError, setDownloadError] = useState('');
   const [downloading, setDownloading] = useState(false);
   const [copyStatus, setCopyStatus] = useState('');
+  const [annotating, setAnnotating] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -96,7 +115,7 @@ export default function ImagePreview({ src, alt = '', title, onAttachAnnotatedIm
     };
   }, [open, titleId]);
 
-  const close = () => setOpen(false);
+  const close = () => { setAnnotating(false); setOpen(false); };
   const onDialogKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== 'Tab') return;
     const controls = dialogRef.current?.querySelectorAll<HTMLElement>('button:not([disabled])');
@@ -161,11 +180,36 @@ export default function ImagePreview({ src, alt = '', title, onAttachAnnotatedIm
   const attachPng = async () => {
     try {
       const dataUrl = await pngDataUrl(await exportPng());
-      const accepted = onAttachAnnotatedImage?.(dataUrl);
+      const accepted = attachedImage?.(dataUrl);
       if (accepted === false) setCopyStatus('输入框暂时无法接收图片，请稍后重试。');
       else setCopyStatus('PNG 图片已添加到输入框。');
     } catch (error) {
       setCopyStatus(`添加图片失败：${error instanceof Error ? error.message : '图片尚未就绪。'}`);
+    }
+  };
+  const saveAnnotated = (dataUrl: string): boolean => {
+    if (attachedImage) {
+      const accepted = attachedImage(dataUrl);
+      if (accepted === false) {
+        setCopyStatus('输入框暂时无法接收批注图片，请稍后重试。');
+        return false;
+      }
+      setCopyStatus('批注图片已添加到输入框。');
+      return true;
+    }
+    try {
+      const anchor = document.createElement('a');
+      anchor.href = dataUrl;
+      anchor.download = imageFilename(src ?? '', alt).replace(/(\.[a-z\d]{2,8})$/i, '-annotated$1');
+      anchor.rel = 'noopener';
+      document.body.append(anchor);
+      anchor.click();
+      anchor.remove();
+      setCopyStatus('批注图片已下载。');
+      return true;
+    } catch {
+      setCopyStatus('无法保存批注图片，请检查浏览器下载权限。');
+      return false;
     }
   };
 
@@ -202,7 +246,9 @@ export default function ImagePreview({ src, alt = '', title, onAttachAnnotatedIm
               className="grid size-9 place-items-center rounded-lg hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white disabled:opacity-50"><Download size={16} /></button>
             <button type="button" aria-label={t("复制 PNG 图片")} title={t("复制为 PNG")} onClick={() => void copyPng()}
               className="grid size-9 place-items-center rounded-lg hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"><Clipboard size={16} /></button>
-            {onAttachAnnotatedImage && <button type="button" aria-label={t("将图片添加到输入框")} title={t("将图片添加到输入框")} onClick={() => void attachPng()}
+            <button type="button" aria-label={t("批注图片")} title={t("批注 / 编辑图片")} onClick={() => setAnnotating(true)}
+              className="grid size-9 place-items-center rounded-lg hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"><Pencil size={16} /></button>
+            {attachedImage && <button type="button" aria-label={t("将图片添加到输入框")} title={t("将图片添加到输入框")} onClick={() => void attachPng()}
               className="grid size-9 place-items-center rounded-lg hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"><ImagePlus size={16} /></button>}
             <button ref={closeRef} type="button" aria-label={t("关闭图片预览")} title={t("关闭")} onClick={close}
               className="grid size-9 place-items-center rounded-lg hover:bg-white/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"><X size={18} /></button>
@@ -224,5 +270,6 @@ export default function ImagePreview({ src, alt = '', title, onAttachAnnotatedIm
       <img src={src} alt={alt} onError={() => setLoadFailed(true)} className="max-h-[28rem] max-w-full rounded-lg object-contain" />
     </button>
     {overlay}
+    <ImageAnnotator open={annotating && open} src={src} alt={alt} onClose={() => setAnnotating(false)} onSave={saveAnnotated} />
   </>;
 }

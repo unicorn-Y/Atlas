@@ -38,6 +38,14 @@ from atlas.models.network_transport import (
     build_model_httpx_client,
     load_model_network_settings,
 )
+from atlas.models.provider_tool_rounds import (
+    PROVIDER_TOOL_CALL_BLOCK_TYPES,
+    PROVIDER_TOOL_RESULT_BLOCK_TYPES,
+    ProviderStreamDeduper,
+    canonical_provider_tool_name,
+    provider_tool_event_from_item,
+    suppress_provider_rendered_text,
+)
 from atlas.models.retry_ledger import backoff_delay
 from atlas.models.stream_resilience import (
     StreamResiliencePolicy,
@@ -64,31 +72,62 @@ class ModelGatewayBusinessError(RuntimeError):
     """A relay reported an application error despite returning HTTP 200."""
 
     def __init__(self, message: str, *, retry_after: str | None = None,
-                 request_id: str | None = None) -> None:
+                 request_id: str | None = None,
+                 provider_code: str | None = None) -> None:
         super().__init__(message)
         self.retry_after = retry_after
         self.request_id = request_id
+        self.provider_code = provider_code
+
+
+def _business_code(value: Any) -> str | None:
+    """Return a normalized provider business code, or None for success/empty."""
+    if value is None or value is False:
+        return None
+    text = str(value).strip()
+    if not text or text.lower() in {"0", "ok", "success"}:
+        return None
+    return text
 
 
 def _business_error(data: Any, headers: Any = None) -> ModelGatewayBusinessError | None:
     if not isinstance(data, dict):
         return None
+    error = data.get("error")
+    error_record = error if isinstance(error, dict) else None
     code = data.get("code", data.get("error_code"))
-    failed = data.get("success") is False or (
-        code not in (None, "", 0, "0", False)
-        and str(code).strip().lower() not in {"ok", "success"}
-    ) or data.get("error") not in (None, False, "", {})
+    provider_code = _business_code(
+        data.get("providerCode")
+        or data.get("provider_code")
+        or (error_record or {}).get("providerCode")
+        or (error_record or {}).get("provider_code")
+    )
+    failed = (
+        data.get("success") is False
+        or bool(provider_code)
+        or (
+            code not in (None, "", 0, "0", False)
+            and str(code).strip().lower() not in {"ok", "success"}
+        )
+        or error not in (None, False, "", {})
+    )
     if not failed:
         return None
-    error = data.get("error")
-    message = error.get("message") if isinstance(error, dict) else error
-    message = message or data.get("message") or data.get("msg") or f"gateway business error ({code})"
+    message = error_record.get("message") if error_record else error
+    message = (
+        message
+        or data.get("providerMessage")
+        or data.get("message")
+        or data.get("msg")
+        or f"gateway business error ({provider_code or code})"
+    )
     get = getattr(headers, "get", lambda _key, _default=None: None)
     request_id = get("x-request-id") or get("request-id") or get("trace-id")
     if request_id:
         message = f"{message} (request id: {request_id})"
     return ModelGatewayBusinessError(
         str(message), retry_after=get("retry-after"), request_id=request_id,
+        provider_code=provider_code,
     )
 
 
@@ -367,7 +406,10 @@ class ModelRouter:
             raise ValueError(f"Unknown model route: {model_id}")
         raw_provider = str(selected.get("atlas_provider") or selected.get("provider") or "")
         provider_id = catalog.resolve_catalog_id(raw_provider) or raw_provider
-        provider_entry = catalog.get_provider(provider_id) or {}
+        provider_entry = (
+            self.model_manager.provider_entry(provider_id) if hasattr(self.model_manager, "provider_entry")
+            else catalog.get_provider(provider_id)
+        ) or {}
         configured_mode = self._canonical_mode(
             str(selected.get("api_mode") or provider_entry.get("api_mode") or "openai")
         )
@@ -760,16 +802,56 @@ class ModelRouter:
                 candidates.append(alt)
         last_error: Exception | None = None
         attempted: list[str] = []
+
+        def trace_auxiliary(
+            route: RouteSpec | None, candidate: str, started: float,
+            status: str, result: CompletionResult | None = None, error: Exception | None = None,
+        ) -> None:
+            """Feed title/compaction/planning calls into the one trajectory store.
+
+            ``complete_for`` bypasses the kernel's streaming path, so without
+            this hook the model-trajectory pane never shows the title call. The
+            recorder itself is opt-in, bounded and redacted; a diagnostics
+            failure must never break the auxiliary request.
+            """
+            try:
+                from atlas.observability import model_io
+
+                model_io.record_model_io(
+                    request_id=uuid.uuid4().hex,
+                    model_id=str(getattr(route, "model_id", "") or candidate),
+                    provider_id=str(getattr(route, "provider", "") or ""),
+                    model_role=str(purpose or ""),
+                    query_source=purpose or "sidecar",
+                    attempt=1,
+                    duration_ms=int((time.monotonic() - started) * 1000),
+                    status=status,
+                    messages=messages,
+                    response=(
+                        {"text": result.text, "usage": getattr(result, "usage", None)}
+                        if result is not None else None
+                    ),
+                    error=(
+                        {"category": type(error).__name__, "detail": str(error)[:4000]}
+                        if error is not None else None
+                    ),
+                )
+            except Exception:  # noqa: BLE001 - optional diagnostics only
+                return
+
         for candidate in candidates:
             for attempt in range(2):
                 route: RouteSpec | None = None
+                attempt_started = time.monotonic()
                 try:
                     route = await self.resolve(candidate, purpose)
                     result = await self.complete(route, messages, **kwargs)
                     _record_candidate_success(route, candidate)
+                    trace_auxiliary(route, candidate, attempt_started, "ok", result=result)
                     return result
                 except (httpx.HTTPError, OSError, ValueError, TypeError, KeyError, AttributeError, RuntimeError, ImportError, AssertionError) as exc:
                     last_error = exc
+                    trace_auxiliary(route, candidate, attempt_started, "error", error=exc)
                     if attempt == 0 and route is not None and _recover_aux_failure(route, exc):
                         continue
                     break
@@ -1090,7 +1172,7 @@ def _openai_payload(route: RouteSpec, messages: list[dict[str, Any]], kwargs: di
         ],
         "stream": bool(kwargs.get("stream", False)),
     }
-    for key in ("max_tokens", "max_completion_tokens", "temperature", "top_p", "stop", "stream_options", "tools", "tool_choice", "parallel_tool_calls", "service_tier"):
+    for key in ("max_tokens", "max_completion_tokens", "temperature", "top_p", "stop", "stream_options", "tools", "tool_choice", "parallel_tool_calls", "service_tier", "response_format"):
         if kwargs.get(key) is not None:
             payload[key] = kwargs[key]
     payload.update(_reasoning_wire(route, kwargs.get("reasoning_config")))
@@ -1426,6 +1508,17 @@ def _request_details(route: RouteSpec, messages: list[dict[str, Any]], kwargs: d
             payload.pop("reasoning", None)
     else:
         raise NotImplementedError(f"Atlas direct transport does not support API mode {route.api_mode!r}")
+    option_patch = kwargs.get("_atlas_option_map_patch")
+    if isinstance(option_patch, dict) and option_patch:
+        # Declarative model-config option maps patch the final provider body
+        # (restricted-CEL output). Protocol-shaping fields are never overridden.
+        from atlas.models.option_map import apply_patch
+
+        structural = {"model", "messages", "input", "contents", "stream"}
+        payload = apply_patch(
+            payload,
+            {key: value for key, value in option_patch.items() if key not in structural},
+        )
     extra_headers = kwargs.get("extra_headers")
     if isinstance(extra_headers, dict):
         reserved = {
@@ -1437,6 +1530,17 @@ def _request_details(route: RouteSpec, messages: list[dict[str, Any]], kwargs: d
             if not header or header.lower() in reserved or value is None:
                 continue
             headers[header] = str(value)
+    # SUP-G03: carry the run's monotonic capability tags on every provider
+    # request.  The value is produced by a closed vocabulary in
+    # ``atlas.engine.session_features`` (tags only, never raw tool output); an
+    # explicitly configured provider header always wins over this default.
+    try:
+        from atlas.engine.session_features import current_session_feature_headers
+
+        for header_name, header_value in current_session_feature_headers().items():
+            headers.setdefault(header_name, header_value)
+    except Exception:  # noqa: BLE001 - attribution must never break a model request
+        pass
     return url, headers, payload
 
 
@@ -1923,6 +2027,15 @@ def _gemini_complete(
         kwargs.get("tools") if route.capabilities.get("supports_tools") is not False else None,
         kwargs={**kwargs, "max_tokens": max_tokens, "thinking_config": thinking},
     )
+    option_patch = kwargs.get("_atlas_option_map_patch")
+    if isinstance(option_patch, dict) and option_patch:
+        from atlas.models.option_map import apply_patch
+
+        structural = {"model", "contents", "stream"}
+        payload = apply_patch(
+            payload,
+            {key: value for key, value in option_patch.items() if key not in structural},
+        )
     api_key, token_provider = _gemini_auth(route)
     timeout = _numeric_timeout(kwargs.get("timeout"))
 
@@ -1947,6 +2060,65 @@ def _gemini_complete(
         )
     completion = parse_generate_content_response(data)
     return completion.openai_response(model=model)
+
+
+def _provider_tool_events_from_anthropic_blocks(
+    blocks: list[dict[str, Any]], *, provider: str | None,
+) -> list[dict[str, Any]]:
+    """Build ordered provider-round events from complete Messages content blocks.
+
+    A GLM result block often omits ``name``; the call id pairing recovers it so
+    the card keeps the named title (``analyze_image`` / ``webReader``) instead of
+    falling back to a generic block type.
+    """
+    events: list[dict[str, Any]] = []
+    call_names: dict[str, str] = {}
+    for block in blocks:
+        if not isinstance(block, dict):
+            continue
+        block_type = str(block.get("type") or "")
+        if block_type in PROVIDER_TOOL_CALL_BLOCK_TYPES:
+            block_id = str(block.get("id") or "")
+            if block_id:
+                call_names[block_id] = canonical_provider_tool_name(
+                    block.get("name"), block_type,
+                )
+    for block in blocks:
+        if not isinstance(block, dict):
+            continue
+        block_type = str(block.get("type") or "")
+        if block_type in PROVIDER_TOOL_CALL_BLOCK_TYPES:
+            arguments = block.get("partial_json")
+            if arguments in (None, ""):
+                arguments = json.dumps(block.get("input") or {}, ensure_ascii=False)
+            events.append({
+                "event": "started",
+                "id": str(block.get("id") or ""),
+                "name": canonical_provider_tool_name(block.get("name"), block_type),
+                "arguments": arguments,
+                "provider": provider,
+                "block_type": block_type,
+            })
+        elif block_type in PROVIDER_TOOL_RESULT_BLOCK_TYPES or block.get("tool_use_id"):
+            result = block.get("content") if "content" in block else block
+            is_error = (
+                str(result.get("type") or "").endswith("_error")
+                if isinstance(result, dict) else False
+            )
+            tool_use_id = str(block.get("tool_use_id") or block.get("id") or "")
+            name = call_names.get(tool_use_id) or canonical_provider_tool_name(
+                block.get("name"), block_type,
+            )
+            events.append({
+                "event": "result",
+                "id": tool_use_id,
+                "name": name,
+                "result": result,
+                "is_error": is_error,
+                "provider": provider,
+                "block_type": block_type,
+            })
+    return events
 
 
 def _post_completion(
@@ -2018,11 +2190,12 @@ def _post_completion(
                     cache_creation = int(usage.get("cache_creation_input_tokens") or 0)
                 elif kind == "message_delta":
                     output_tokens = int((event.get("usage") or {}).get("output_tokens") or 0)
-            text = "".join(str(block.get("text") or "") for block in blocks.values()
+            visible_blocks = suppress_provider_rendered_text(list(blocks.values()))
+            text = "".join(str(block.get("text") or "") for block in visible_blocks
                            if block.get("type") == "text")
             tool_calls = []
             reasoning = []
-            for block in blocks.values():
+            for block in visible_blocks:
                 if block.get("type") == "tool_use":
                     raw_args = block.get("partial_json") or json.dumps(block.get("input") or {})
                     tool_calls.append(SimpleNamespace(
@@ -2032,10 +2205,15 @@ def _post_completion(
                     ))
                 elif block.get("type") == "thinking":
                     reasoning.append({key: block[key] for key in ("type", "thinking", "signature") if key in block})
+            provider_tool_events = _provider_tool_events_from_anthropic_blocks(
+                visible_blocks, provider=route.provider,
+            )
             data = SimpleNamespace(
-                choices=[SimpleNamespace(message=SimpleNamespace(content=text, tool_calls=tool_calls or None,
-                                                                  reasoning_details=reasoning or None),
-                                         finish_reason=None)],
+                choices=[SimpleNamespace(message=SimpleNamespace(
+                    content=text, tool_calls=tool_calls or None,
+                    reasoning_details=reasoning or None,
+                    provider_tool_events=provider_tool_events or None,
+                ), finish_reason=None)],
                 usage=SimpleNamespace(prompt_tokens=input_tokens, completion_tokens=output_tokens,
                                       total_tokens=input_tokens + output_tokens,
                                       cache_read_input_tokens=cache_read,
@@ -2050,7 +2228,9 @@ def _post_completion(
     if route.api_mode == "anthropic_messages" and isinstance(data, dict) and "content" in data:
         from types import SimpleNamespace
 
-        blocks = [block for block in data.get("content", []) if isinstance(block, dict)]
+        blocks = suppress_provider_rendered_text(
+            [block for block in data.get("content", []) if isinstance(block, dict)]
+        )
         text = "".join(str(block.get("text") or "") for block in blocks if block.get("type") == "text")
         tool_calls = [SimpleNamespace(
             id=str(block.get("id") or ""), type="function",
@@ -2062,8 +2242,12 @@ def _post_completion(
              "signature": str(block.get("signature") or "")}
             for block in blocks if block.get("type") == "thinking"
         ]
+        provider_tool_events = _provider_tool_events_from_anthropic_blocks(
+            blocks, provider=route.provider,
+        )
         message = SimpleNamespace(content=text, tool_calls=tool_calls or None,
-                                  reasoning_details=reasoning_details or None)
+                                  reasoning_details=reasoning_details or None,
+                                  provider_tool_events=provider_tool_events or None)
         usage = data.get("usage") or {}
         usage_obj = SimpleNamespace(
             prompt_tokens=usage.get("input_tokens"), completion_tokens=usage.get("output_tokens"),
@@ -2108,6 +2292,12 @@ def _synthetic_stream(data: Any):
         text = "".join(str(part.get("text") or "") for part in text if isinstance(part, dict))
     if text:
         yield {"choices": [{"delta": {"content": str(text)}, "finish_reason": None}]}
+    provider_tool_events = (
+        message.get("provider_tool_events") if isinstance(message, dict)
+        else getattr(message, "provider_tool_events", None)
+    )
+    if isinstance(provider_tool_events, list) and provider_tool_events:
+        yield {"provider_tool_events": provider_tool_events}
     tool_calls = message.get("tool_calls") if isinstance(message, dict) else getattr(message, "tool_calls", None)
     for index, call in enumerate(tool_calls or []):
         function = call.get("function") if isinstance(call, dict) else getattr(call, "function", None)
@@ -2168,6 +2358,16 @@ def _stream_completion(
                 tool_indexes: dict[int, int] = {}
                 next_tool_index = 0
                 anthropic_reasoning_blocks: dict[int, dict[str, Any]] = {}
+                # Provider-executed builtin tools (server_tool_use /
+                # web_search_tool_result) never enter the local tool index:
+                # they are surfaced as ordered provider-round events instead.
+                provider_tool_blocks: dict[int, dict[str, Any]] = {}
+                provider_tool_names: dict[str, str] = {}
+                # Stream-path dedup: text frames that may be the provider's
+                # rendered copy of a builtin tool round stay buffered until the
+                # round event confirms or clears them.
+                stream_deduper = ProviderStreamDeduper(provider=str(route.provider or ""))
+                text_block_indexes: set[int] = set()
                 input_tokens = 0
                 cache_read = cache_creation = 0
                 for raw in response.iter_lines():
@@ -2198,12 +2398,66 @@ def _stream_completion(
                     elif kind == "content_block_start":
                         block = item.get("content_block") or {}
                         block_index = int(item.get("index", 0))
-                        if block.get("type") == "thinking":
+                        block_type = str(block.get("type") or "")
+                        if block_type == "text":
+                            text_block_indexes.add(block_index)
+                        if block_type == "thinking":
                             anthropic_reasoning_blocks[block_index] = {
                                 "type": "thinking", "thinking": str(block.get("thinking") or ""),
                                 "signature": str(block.get("signature") or ""),
                             }
-                        if block.get("type") == "tool_use":
+                        if block_type in PROVIDER_TOOL_CALL_BLOCK_TYPES:
+                            tool_name = canonical_provider_tool_name(
+                                block.get("name"), block_type,
+                            )
+                            provider_tool_blocks[block_index] = {
+                                "id": str(block.get("id") or ""),
+                                "name": tool_name,
+                                "arguments": "",
+                            }
+                            provider_tool_names[str(block.get("id") or "")] = tool_name
+                            provider_event = {
+                                "event": "scheduled",
+                                "id": str(block.get("id") or ""),
+                                "name": tool_name,
+                                "provider": route.provider,
+                                "block_type": block_type,
+                            }
+                            text_pieces, _ = stream_deduper.observe_provider_event(provider_event)
+                            for piece in text_pieces:
+                                yield {"choices": [{"delta": {"content": piece}, "finish_reason": None}]}
+                            yield {"provider_tool_events": [provider_event]}
+                        elif (block_type in PROVIDER_TOOL_RESULT_BLOCK_TYPES
+                              or block.get("tool_use_id")):
+                            result = block.get("content") if "content" in block else block
+                            result_id = str(block.get("tool_use_id") or block.get("id") or "")
+                            provider_event = {
+                                "event": "result",
+                                "id": result_id,
+                                "name": provider_tool_names.get(result_id) or canonical_provider_tool_name(
+                                    block.get("name"), block_type,
+                                ),
+                                "result": result,
+                                "is_error": (
+                                    str((result or {}).get("type") if isinstance(result, dict) else "")
+                                    .endswith("_error")
+                                ),
+                                "provider": route.provider,
+                                "block_type": block_type,
+                            }
+                            text_pieces, _ = stream_deduper.observe_provider_event(provider_event)
+                            for piece in text_pieces:
+                                yield {"choices": [{"delta": {"content": piece}, "finish_reason": None}]}
+                            yield {"provider_tool_events": [provider_event]}
+                        if (block_type not in PROVIDER_TOOL_CALL_BLOCK_TYPES
+                                and block_type not in PROVIDER_TOOL_RESULT_BLOCK_TYPES
+                                and block_type != "text"
+                                and not block.get("tool_use_id")):
+                            # A regular/local block proves the held text was not
+                            # a provider-rendered tool copy.
+                            for piece in stream_deduper.release_unconfirmed():
+                                yield {"choices": [{"delta": {"content": piece}, "finish_reason": None}]}
+                        if block_type == "tool_use":
                             idx = next_tool_index
                             next_tool_index += 1
                             tool_indexes[int(item.get("index", idx))] = idx
@@ -2211,7 +2465,9 @@ def _stream_completion(
                     elif kind == "content_block_delta":
                         delta = item.get("delta") or {}
                         if delta.get("type") == "text_delta":
-                            shaped = {"content": delta.get("text", "")}
+                            for piece in stream_deduper.push_text(delta.get("text", "")):
+                                yield {"choices": [{"delta": {"content": piece}, "finish_reason": None}]}
+                            shaped = {}
                         elif delta.get("type") == "thinking_delta":
                             block = anthropic_reasoning_blocks.setdefault(
                                 int(item.get("index", 0)), {"type": "thinking", "thinking": "", "signature": ""},
@@ -2226,12 +2482,44 @@ def _stream_completion(
                             block["signature"] += str(delta.get("signature") or "")
                             shaped = {}
                         elif delta.get("type") == "input_json_delta":
-                            idx = tool_indexes.get(int(item.get("index", -1)))
-                            shaped = {"tool_calls": [{"index": idx, "function": {"arguments": delta.get("partial_json", "")}}]} if idx is not None else {}
+                            provider_block = provider_tool_blocks.get(int(item.get("index", -1)))
+                            if provider_block is not None:
+                                piece = str(delta.get("partial_json") or "")
+                                provider_block["arguments"] += piece
+                                yield {"provider_tool_events": [{
+                                    "event": "delta",
+                                    "id": provider_block["id"],
+                                    "name": provider_block["name"],
+                                    "arguments": piece,
+                                    "provider": route.provider,
+                                }]}
+                                shaped = {}
+                            else:
+                                idx = tool_indexes.get(int(item.get("index", -1)))
+                                shaped = {"tool_calls": [{"index": idx, "function": {"arguments": delta.get("partial_json", "")}}]} if idx is not None else {}
                         else:
                             shaped = {}
                         if shaped:
                             yield {"choices": [{"delta": shaped, "finish_reason": None}]}
+                    elif kind == "content_block_stop":
+                        stop_index = int(item.get("index", 0))
+                        if stop_index in text_block_indexes:
+                            text_block_indexes.discard(stop_index)
+                            for piece in stream_deduper.text_boundary():
+                                yield {"choices": [{"delta": {"content": piece}, "finish_reason": None}]}
+                        provider_block = provider_tool_blocks.pop(stop_index, None)
+                        if provider_block is not None:
+                            provider_event = {
+                                "event": "started",
+                                "id": provider_block["id"],
+                                "name": provider_block["name"],
+                                "arguments": provider_block.get("arguments") or "{}",
+                                "provider": route.provider,
+                            }
+                            text_pieces, _ = stream_deduper.observe_provider_event(provider_event)
+                            for piece in text_pieces:
+                                yield {"choices": [{"delta": {"content": piece}, "finish_reason": None}]}
+                            yield {"provider_tool_events": [provider_event]}
                     elif kind == "message_delta":
                         usage = item.get("usage") or {}
                         shaped_usage = {
@@ -2246,6 +2534,8 @@ def _stream_completion(
                             }, "finish_reason": item.get("delta", {}).get("stop_reason")}],
                             "usage": shaped_usage,
                         }
+                for piece in stream_deduper.finish():
+                    yield {"choices": [{"delta": {"content": piece}, "finish_reason": None}]}
             elif route.api_mode == "codex_responses":
                 from atlas.models.codex_responses import (
                     codex_issuer,
@@ -2268,6 +2558,12 @@ def _stream_completion(
                     event = parse_codex_stream_event(item)
                     if event.kind == "text_delta" and event.text:
                         yield {"choices": [{"delta": {"content": event.text}, "finish_reason": None}]}
+                    elif event.kind == "item_started":
+                        provider_event = provider_tool_event_from_item(
+                            event.item, provider=route.provider,
+                        )
+                        if provider_event is not None:
+                            yield {"provider_tool_events": [provider_event]}
                     elif event.kind == "item_done":
                         item_type = str(event.item.get("type") or "")
                         if item_type in {"function_call", "custom_tool_call"}:
@@ -2287,7 +2583,30 @@ def _stream_completion(
                                 memory.remember(issuer, {
                                     "type": item_type, "encrypted_content": encrypted,
                                 })
+                        else:
+                            provider_event = provider_tool_event_from_item(
+                                event.item, provider=route.provider,
+                            )
+                            if provider_event is not None:
+                                yield {"provider_tool_events": [provider_event]}
                     elif event.kind in {"completed", "incomplete"}:
+                        # A completed Responses payload can list provider tools
+                        # that never produced a separate output_item.done frame.
+                        output = event.response.get("output") if isinstance(
+                            event.response, dict) else None
+                        if isinstance(output, list):
+                            provider_events = [
+                                provider_event
+                                for provider_event in (
+                                    provider_tool_event_from_item(
+                                        output_item, provider=route.provider,
+                                    )
+                                    for output_item in output
+                                )
+                                if provider_event is not None
+                            ]
+                            if provider_events:
+                                yield {"provider_tool_events": provider_events}
                         yield {
                             "choices": [{
                                 "delta": {},

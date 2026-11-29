@@ -31,6 +31,7 @@ from atlas.context_assembly.sections import (
     DEFAULT_SEPARATOR,
     AssemblyBudget,
     AssemblyResult,
+    CacheHint,
     SectionContent,
     SectionKind,
     assemble_sections,
@@ -82,6 +83,7 @@ class ContextAssembler:
         session_reference_limits: SessionReferenceLimits | None = None,
         env: Mapping[str, str] | None = None,
         separator: str = DEFAULT_SEPARATOR,
+        dedupe: bool = True,
     ) -> None:
         self.workspace_root: Path = normalize_root(workspace_root)
         self.estimator = coerce_estimator(estimator)
@@ -95,6 +97,28 @@ class ContextAssembler:
         self.session_reference_limits = session_reference_limits or SessionReferenceLimits()
         self.env = env
         self.separator = separator
+        self.dedupe = bool(dedupe)
+
+    def assemble_sections(
+        self,
+        sections: Sequence[SectionContent],
+        *,
+        dedupe: bool | None = None,
+    ) -> AssemblyResult:
+        """Budget pre-built sections with this assembler's estimator/budget.
+
+        Production prompt builders own their section *content* (identity,
+        policy, rules, environment, goal, skills) but should not re-implement
+        token accounting, so they hand the sections here. ``dedupe=None`` uses
+        the assembler's configured paragraph dedupe.
+        """
+        return assemble_sections(
+            tuple(sections),
+            estimator=self.estimator,
+            budget=self.budget,
+            separator=self.separator,
+            dedupe=self.dedupe if dedupe is None else bool(dedupe),
+        )
 
     def assemble(
         self,
@@ -131,10 +155,19 @@ class ContextAssembler:
                 text=render_instructions(instruction_set),
                 label="workspace-instructions",
                 dropped=_drop_labels(instruction_set.drops),
+                cache_hint=CacheHint.STABLE,
             ))
 
-        sections.append(SectionContent(kind=SectionKind.SYSTEM, text=system))
-        sections.append(SectionContent(kind=SectionKind.WORKSPACE, text=workspace))
+        sections.append(SectionContent(
+            kind=SectionKind.SYSTEM,
+            text=system,
+            cache_hint=CacheHint.STABLE,
+        ))
+        sections.append(SectionContent(
+            kind=SectionKind.WORKSPACE,
+            text=workspace,
+            cache_hint=CacheHint.DYNAMIC,
+        ))
 
         file_reference_set = resolve_file_references(
             self.workspace_root,
@@ -146,6 +179,7 @@ class ContextAssembler:
             text=file_reference_set.text,
             label="file-references",
             dropped=_drop_labels(file_reference_set.drops),
+            cache_hint=CacheHint.DYNAMIC,
         ))
 
         session_reference_block: SessionReferenceBlock = render_session_references(
@@ -157,6 +191,7 @@ class ContextAssembler:
             text=session_reference_block.text,
             label="session-references",
             dropped=_drop_labels(session_reference_block.drops),
+            cache_hint=CacheHint.DYNAMIC,
         ))
 
         if include_time_context:
@@ -173,6 +208,7 @@ class ContextAssembler:
                 kind=SectionKind.TIME_CONTEXT,
                 text=time_block.render(),
                 label="time-context",
+                cache_hint=CacheHint.DYNAMIC,
             ))
 
         developer_text = "\n\n".join(
@@ -181,6 +217,7 @@ class ContextAssembler:
         sections.append(SectionContent(
             kind=SectionKind.DEVELOPER_MESSAGES,
             text=developer_text,
+            cache_hint=CacheHint.DYNAMIC,
         ))
 
         return assemble_sections(
@@ -188,4 +225,5 @@ class ContextAssembler:
             estimator=self.estimator,
             budget=self.budget,
             separator=self.separator,
+            dedupe=self.dedupe,
         )

@@ -118,6 +118,15 @@ class ModelCapabilities:
     context_window: int = 200000
     max_output_tokens: Optional[int] = None
     model_family: str = ""
+    # Extended modality / structured-output fields (additive; ``None`` means
+    # "not declared") so the model config layer and media gating can rely on
+    # one canonical capability object instead of re-reading models.dev rows.
+    supports_pdf: Optional[bool] = None
+    supports_audio: Optional[bool] = None
+    supports_video: Optional[bool] = None
+    supports_json_schema_output: Optional[bool] = None
+    input_modalities: Tuple[str, ...] = ()
+    output_modalities: Tuple[str, ...] = ()
 
 
 # Atlas provider names → models.dev provider IDs
@@ -930,6 +939,15 @@ def get_model_capabilities(
     raw = _apply_overrides(provider, model, entry, config=config)
     if raw is None:
         return None
+    modalities = raw.get("modalities") if isinstance(raw.get("modalities"), dict) else {}
+    input_modalities = tuple(
+        str(item).strip().lower() for item in modalities.get("input", [])
+        if isinstance(item, str) and str(item).strip()
+    ) if isinstance(modalities.get("input"), list) else ()
+    output_modalities = tuple(
+        str(item).strip().lower() for item in modalities.get("output", [])
+        if isinstance(item, str) and str(item).strip()
+    ) if isinstance(modalities.get("output"), list) else ()
     return ModelCapabilities(
         supports_tools=bool(raw.get("tool_call", False)),
         supports_vision=(
@@ -941,6 +959,14 @@ def get_model_capabilities(
         context_window=_extract_limit(raw, "context") or 200000,
         max_output_tokens=_extract_limit(raw, "output"),
         model_family=raw.get("family", "") or "",
+        supports_pdf=("pdf" in input_modalities) if input_modalities else None,
+        supports_audio=("audio" in input_modalities) if input_modalities else None,
+        supports_video=("video" in input_modalities) if input_modalities else None,
+        supports_json_schema_output=(
+            bool(raw.get("structured_output")) if "structured_output" in raw else None
+        ),
+        input_modalities=input_modalities,
+        output_modalities=output_modalities,
     )
 
 

@@ -72,6 +72,7 @@ from .resources import (
     resource_tools,
     shared_resource_tools,
 )
+from .tool_result_meta import normalize_meta as _normalize_result_meta
 
 log = structlog.get_logger()
 
@@ -274,6 +275,15 @@ class McpServerSpec:
     max_tools: int | None = None
     on_collision: str = "refuse"
     expose_resources: bool = True
+    #: Keep this server's tools resident in every model-facing catalog instead
+    #: of letting them age out of the pruned tool set. This is ZCode's
+    #: ``alwaysLoad`` semantics: the operator asserts the toolset is core.
+    always_load: bool = False
+    #: Optional MCP protocol version pin (``"2025-06-18"``, ``"2026-07-28"``,
+    #: ...). ``None`` keeps the client default; a configured value is sent in
+    #: ``initialize`` and is the only generation negotiation Atlas performs
+    #: without a probe.
+    protocol_version: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.name, str) or not _NAME_PATTERN.fullmatch(self.name):
@@ -357,7 +367,9 @@ class McpServerSpec:
             raise McpSpecError("enabled must be a boolean", field="enabled")
         if not isinstance(self.expose_resources, bool):
             raise McpSpecError("expose_resources must be a boolean", field="expose_resources")
-        for name in ("owner", "profile", "workspace", "account"):
+        if not isinstance(self.always_load, bool):
+            raise McpSpecError("always_load must be a boolean", field="always_load")
+        for name in ("owner", "profile", "workspace", "account", "protocol_version"):
             value = getattr(self, name)
             if value is not None and (
                 not isinstance(value, str) or not value.strip() or _CONTROL_PATTERN.search(value)
@@ -365,6 +377,12 @@ class McpServerSpec:
                 raise McpSpecError(
                     f"{name} must be a non-empty control-free string or None",
                     field=name,
+                )
+        if self.protocol_version is not None:
+            self.protocol_version = self.protocol_version.strip()
+            if len(self.protocol_version) > 64:
+                raise McpSpecError(
+                    "protocol_version must be at most 64 characters", field="protocol_version",
                 )
         if (
             isinstance(self.startup_timeout, bool)
@@ -440,6 +458,8 @@ class McpServerSpec:
             "max_tools": self.max_tools,
             "on_collision": self.on_collision,
             "expose_resources": self.expose_resources,
+            "always_load": self.always_load,
+            "protocol_version": self.protocol_version,
         }
 
 
@@ -451,6 +471,11 @@ class McpToolDescriptor:
     description: str = ""
     input_schema: dict[str, Any] = field(default_factory=_default_input_schema)
     read_only: bool = False
+    #: Raw ``tools/list`` ``_meta``. MCP Apps tools declare their static page
+    #: in ``_meta.ui.resourceUri``; registration projects this into the
+    #: output contract so ``tool.completed`` carries
+    #: ``output_contract.presentation_meta``.
+    meta: dict[str, Any] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -458,6 +483,7 @@ class McpToolDescriptor:
             "description": self.description,
             "read_only": self.read_only,
             "parameters": self.input_schema,
+            **({"_meta": dict(self.meta)} if self.meta else {}),
         }
 
 
@@ -660,6 +686,7 @@ def _descriptor_from(item: Any) -> McpToolDescriptor | None:
         description = item.get("description", "")
         schema = item.get("inputSchema", item.get("input_schema", item.get("parameters")))
         annotations = item.get("annotations")
+        meta = item.get("_meta", item.get("meta"))
     else:
         description = getattr(item, "description", "")
         schema = getattr(item, "input_schema", None)
@@ -668,6 +695,9 @@ def _descriptor_from(item: Any) -> McpToolDescriptor | None:
         if schema is None:
             schema = getattr(item, "parameters", None)
         annotations = getattr(item, "annotations", None)
+        meta = getattr(item, "meta", None)
+        if meta is None:
+            meta = getattr(item, "_meta", None)
     if not isinstance(schema, Mapping):
         schema = _default_input_schema()
     else:
@@ -686,6 +716,7 @@ def _descriptor_from(item: Any) -> McpToolDescriptor | None:
         description=str(description or ""),
         input_schema=schema,
         read_only=read_only,
+        meta=_normalize_result_meta(meta) or {},
     )
 
 
@@ -1138,6 +1169,7 @@ class McpManager:
             record.client = client
             await self._connect_client(client)
             await self._bind_resource_handler(record, client)
+            await self._bind_tool_change_handler(record, client)
             tools, invalid = await self._discover_tools(spec.name, client)
             record.tools = tools
             record.invalid_tools = invalid
@@ -1453,6 +1485,49 @@ class McpManager:
         except (AttributeError, TypeError, RuntimeError, ValueError, OSError, ImportError):  # optional notification hook
             record.resource_handler_bound = False
 
+    async def _bind_tool_change_handler(self, record: _ServerRecord, client: Any) -> None:
+        """Refresh this server's catalog after ``tools/list_changed``.
+
+        The callback returns immediately: the actual re-discovery runs as a
+        background task so a chatty server cannot stall its notification
+        channel. Re-entrancy is serialised by the per-server lock in
+        :meth:`refresh_tools`.
+        """
+        setters = [client]
+        inner = getattr(client, "client", None)
+        if inner is not None:
+            setters.append(inner)
+        setter = None
+        for candidate in setters:
+            setter = getattr(candidate, "set_tool_change_handler", None)
+            if callable(setter):
+                break
+        if not callable(setter):
+            return
+        server = record.spec.name
+
+        def changed() -> None:
+            async def refresh() -> None:
+                try:
+                    await self.refresh_tools(server)
+                except (McpError, OSError, ValueError, RuntimeError) as exc:
+                    log.warning(
+                        "mcp.tool_list_changed_refresh_failed",
+                        server=server,
+                        error_type=type(exc).__name__,
+                    )
+
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                return
+            asyncio.ensure_future(refresh())
+
+        try:
+            await _await(setter(changed))
+        except (AttributeError, TypeError, RuntimeError, ValueError, OSError, ImportError):  # optional hook
+            pass
+
     # ---- filtering and registration ---------------------------------------
 
     @staticmethod
@@ -1620,6 +1695,7 @@ class McpManager:
                     is_async=True,
                     description=descriptor.description,
                     scope=scope,
+                    presentation_meta=dict(descriptor.meta) or None,
                 )
                 entry = self._entry_snapshot(registry, chosen, scope)
                 if entry is None or getattr(entry, "handler", None) is not handler:
@@ -2240,6 +2316,37 @@ class McpManager:
     def status_for(self, name: str) -> dict[str, Any]:
         return self._status_for(self._require(name))
 
+    @staticmethod
+    def _cached_tool_names(record: _ServerRecord) -> list[str]:
+        """Names from the client's persisted catalog, live during an outage.
+
+        The manager never invents tools: this only surfaces what the client
+        already read from its schema cache, so a reconnecting server keeps its
+        tool list visible instead of flapping to zero.
+        """
+
+        client = record.client
+        if client is None:
+            return []
+        getter = getattr(client, "cached_tools", None)
+        if not callable(getter):
+            inner = getattr(client, "client", None)
+            getter = getattr(inner, "cached_tools", None)
+        if not callable(getter):
+            return []
+        try:
+            rows = getter()
+        except (OSError, ValueError, TypeError, RuntimeError, AttributeError):
+            return []
+        names: list[str] = []
+        if isinstance(rows, Mapping):
+            rows = rows.get("tools", [])
+        for item in rows if isinstance(rows, (list, tuple)) else []:
+            name = item.get("name") if isinstance(item, Mapping) else getattr(item, "name", None)
+            if isinstance(name, str) and name.strip():
+                names.append(name)
+        return sorted(dict.fromkeys(names))
+
     def _status_for(self, record: _ServerRecord) -> dict[str, Any]:
         spec = record.spec
         account: dict[str, Any] | None = None
@@ -2256,6 +2363,7 @@ class McpManager:
                 }
         stats = record.stats.as_dict()
         client_state = None
+        negotiated_protocol = None
         if record.client is not None:
             reported = getattr(record.client, "state", None)
             if not isinstance(reported, str):
@@ -2263,6 +2371,11 @@ class McpManager:
                 reported = getattr(inner, "state", None)
             if isinstance(reported, str):
                 client_state = reported
+            inner_client = getattr(record.client, "client", record.client)
+            client_status = getattr(inner_client, "status", None)
+            negotiated = getattr(client_status, "negotiated_protocol_version", None)
+            if isinstance(negotiated, str) and negotiated:
+                negotiated_protocol = negotiated
         stats["registered"] = len(record.registered)
         stats["registered_count"] = stats["registered"]
         stats["resource_registered"] = len(record.resource_registered)
@@ -2280,6 +2393,20 @@ class McpManager:
             "visible_tools": sorted(record.visible),
             "registered_tools": sorted(record.registered_raw),
             "resource_tools": sorted(record.resource_registered),
+            "always_load": spec.always_load,
+            "protocol_version": spec.protocol_version,
+            "negotiated_protocol_version": negotiated_protocol,
+            "tool_details": [
+                {
+                    "name": tool,
+                    "qualified_name": f"mcp__{spec.name}__{tool}",
+                    "always_load": spec.always_load,
+                    "read_only": bool(getattr(record.tools.get(tool), "read_only", False)),
+                    "description": str(getattr(record.tools.get(tool), "description", "") or "")[:500],
+                }
+                for tool in sorted(record.tools)
+            ],
+            "cached_tools": self._cached_tool_names(record),
             "tool_count": len(record.tools),
             "visible_count": len(record.visible),
             "registered_count": len(record.registered),

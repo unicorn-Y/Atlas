@@ -1,7 +1,8 @@
 import { t } from '../../services/i18n';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { RefreshCw } from 'lucide-react';
+import { Activity, Files, RefreshCw } from 'lucide-react';
 import { backend } from '../../store/useAtlasStore';
+import ActivityTreemapPanel from '../../components/treemap/ActivityTreemapPanel';
 
 interface FileRow { path: string; size: number }
 interface TreeNode { path: string; name: string; kind: 'directory' | 'file'; bytes: number; files: number; children: TreeNode[] }
@@ -119,6 +120,7 @@ export default function RepoTreemapPanel({ workspace, onChooseWorkspace, onOpenF
   const [refresh, setRefresh] = useState(0);
   const [zoomPath, setZoomPath] = useState('');
   const [mode, setMode] = useState<AreaMode>('size');
+  const [semantic, setSemantic] = useState<'size' | 'activity'>('size');
 
   const reload = useCallback(async () => {
     if (!workspace) return;
@@ -135,10 +137,27 @@ export default function RepoTreemapPanel({ workspace, onChooseWorkspace, onOpenF
   const current = useMemo(() => zoomPath ? zoomPath.split('/').reduce<TreeNode | undefined>((node, part) => node?.children.find((item) => item.name === part && item.kind === 'directory'), tree) : tree, [tree, zoomPath]);
   const tiles = useMemo(() => squarify(current?.children ?? [], { x: 0, y: 0, width: 1000, height: 560 }, mode), [current, mode]);
   const crumbs = zoomPath ? zoomPath.split('/') : [];
+  const semanticSwitch = <div className="flex rounded-lg bg-sunken p-[2px] shadow-[inset_0_0_0_1px_var(--line)]" role="group" aria-label={t("树图语义")}>
+    <button type="button" aria-pressed={semantic === 'size'} onClick={() => setSemantic('size')}
+      className={semantic === 'size' ? 'flex items-center gap-1 rounded-md bg-surface px-2 py-1 text-[10.5px] text-fg shadow-sm' : 'flex items-center gap-1 rounded-md px-2 py-1 text-[10.5px] text-fg-3 hover:text-fg'}><Files size={11} />{t("文件大小")}</button>
+    <button type="button" aria-pressed={semantic === 'activity'} onClick={() => setSemantic('activity')}
+      className={semantic === 'activity' ? 'flex items-center gap-1 rounded-md bg-surface px-2 py-1 text-[10.5px] text-fg shadow-sm' : 'flex items-center gap-1 rounded-md px-2 py-1 text-[10.5px] text-fg-3 hover:text-fg'}><Activity size={11} />{t("工具活动")}</button>
+  </div>;
+
+  if (semantic === 'activity') {
+    return <section className="grid gap-3" aria-label={t("活动树图")} data-repo-treemap="true">
+      <header className="flex flex-wrap items-center gap-2">
+        <div className="min-w-0 flex-1"><h2 className="m-0 truncate text-[13px] font-semibold text-fg">{t("工具活动树图")}</h2><p className="m-0 mt-0.5 truncate text-[10.5px] text-fg-3" title={workspace ?? undefined}>{workspace || t("当前会话")}</p></div>
+        {semanticSwitch}
+      </header>
+      <ActivityTreemapPanel workspace={workspace} onOpenFile={onOpenFile} />
+    </section>;
+  }
 
   return <section className="grid gap-3" aria-label={t("仓库文件树图")} data-repo-treemap="true">
     <header className="flex flex-wrap items-center gap-2">
       <div className="min-w-0 flex-1"><h2 className="m-0 truncate text-[13px] font-semibold text-fg">{t(`仓库文件树图`)}</h2><p className="m-0 mt-0.5 truncate text-[10.5px] text-fg-3" title={workspace ?? undefined}>{workspace || t("请选择本地工作区")}</p></div>
+      {semanticSwitch}
       <button type="button" aria-label={mode === 'size' ? '面积按文件数量排列' : '面积按文件大小排列'} onClick={() => setMode((currentMode) => currentMode === 'size' ? 'count' : 'size')} className="rounded-lg border border-line px-2 py-1 text-[11px] text-fg-2 hover:bg-hover">{t(`面积按${mode === 'size' ? '大小' : '数量'}`)}</button>
       <button type="button" aria-label={t("刷新文件树图")} disabled={!workspace || loading} onClick={() => setRefresh((value) => value + 1)} className="grid size-7 place-items-center rounded-lg text-fg-3 hover:bg-hover disabled:opacity-50"><RefreshCw size={14} className={loading ? 'animate-spin' : ''} /></button>
     </header>

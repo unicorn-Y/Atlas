@@ -16,7 +16,7 @@ import type {
   TakeoverSnapshot,
 } from '../services/persistentApi';
 import {
-  agentSkillsApi, agentsApi, automationsApi, channelsApi, devicesApi,
+  agentSkillsApi, agentsApi, AUTOMATION_RUN_HISTORY_LIMIT, automationsApi, channelsApi, devicesApi,
   groupsApi, localModelsApi,
 } from '../services/persistentApi';
 
@@ -420,7 +420,8 @@ export function createPersistentSlice(
     },
     loadAutomationRuns: async (id) => {
       try {
-        const runs = (await automationsApi.runs(base(), id)).runs;
+        // 后端单次上限 200 条且无 offset；一次装载完整快照供详情页客户端分页。
+        const runs = (await automationsApi.runs(base(), id, AUTOMATION_RUN_HISTORY_LIMIT)).runs;
         set((state) => ({ automationRuns: { ...state.automationRuns, [id]: runs } }));
       } catch (error) { set({ automationsError: errorText(error) }); }
     },

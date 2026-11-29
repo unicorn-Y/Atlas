@@ -7,6 +7,7 @@ import { readFile } from 'node:fs/promises';
 import { setImmediate } from 'node:timers';
 import path from 'node:path';
 import { injectBackendPort } from './backendPort.js';
+import { createDesktopLogger, desktopLogPath, type DesktopLogger } from './logger.js';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { ensureBackendRunning, readRunningBackendPidAsync, shouldRetryBackendStartup, stopManagedBackend, terminateBackendPid } from './backendProcess.js';
 import { checkSourceUpdate, launchSourceUpdater, sourceRoot } from './sourceUpdate.js';
@@ -44,13 +45,18 @@ import {
   isTrustedSenderEvent,
   type IpcSenderPolicy,
 } from './securityBridge/index.js';
-import { BROWSER_SITE_PERMISSIONS, browserPermissionOrigin, normalizeBrowserSitePermissions } from './securityBridge/webviewPolicy.js';
-import { createElectronBrowserHost, registerBrowserHostIpc } from './browserHostElectron.js';
+import {
+  EmbeddedBrowserPermissionPolicy,
+  isEmbeddedBrowserPermission,
+  normalizeSitePermissionOrigin,
+} from './embeddedBrowserPermissionPolicy.js';
+import { createElectronBrowserHost, registerBrowserCdpIpc, registerBrowserHostIpc } from './browserHostElectron.js';
+import { browserTabResidencyRegistry } from './browserTabResidency.js';
 import type { BrowserHost } from './browserHost.js';
 import { checkReleaseUpdate, createUpdateLifecycleStore, downloadVerifiedInstaller, launchVerifiedInstaller, setReleasePreference } from './releaseUpdate.js';
 import { DesktopUpdateCoordinator } from './updateCoordinator.js';
 import { clipboardImageLimits, readClipboardImage, readWslWindowsClipboardImage, wslPathToWindowsPath } from './clipboardImage.js';
-import { disposeCuaOverlay, hideCuaOverlay, showCuaOverlay } from './cuaOverlay.js';
+import { disposeCuaOverlay, hideCuaOverlay, setCuaFocusHandler, showCuaOverlay } from './cuaOverlay.js';
 import { disposeResourceManagerWindow, openResourceManagerWindow } from './resourceManagerWindow.js';
 import { projectAppMetrics } from './appMetrics.js';
 import { readHostDeviceInfo } from './deviceInfo.js';
@@ -66,6 +72,7 @@ import {
   BROWSER_HOST_EVENT_CHANNEL,
   CUA_OVERLAY_HIDE_CHANNEL,
   CUA_OVERLAY_SHOW_CHANNEL,
+  CUA_FOCUS_SESSION_CHANNEL,
   RESOURCE_MANAGER_OPEN_CHANNEL,
   UPDATE_CHANNEL_CHANGED,
   type AtlasDeepLink,
@@ -360,19 +367,34 @@ export const BROWSER_PARTITION = 'persist:atlas-browser';
 /** Main-window WebContentsView host; recreated with the window, disposed when it closes. */
 let browserHost: BrowserHost | null = null;
 
-type BrowserSitePermission = typeof BROWSER_SITE_PERMISSIONS[number];
-let browserSitePermissionState: Record<string, Partial<Record<BrowserSitePermission, boolean>>> = {};
+let browserPermissionPolicyInstance: EmbeddedBrowserPermissionPolicy | null = null;
 function browserSitePermissionsPath(): string { return path.join(app.getPath('userData'), 'browser-site-permissions.json'); }
-function loadBrowserSitePermissions(): void {
-  try { browserSitePermissionState = normalizeBrowserSitePermissions(JSON.parse(readFileSync(browserSitePermissionsPath(), 'utf8'))); }
-  catch { browserSitePermissionState = {}; }
-}
-function saveBrowserSitePermissions(): void {
-  try {
-    const target = browserSitePermissionsPath();
-    mkdirSync(path.dirname(target), { recursive: true });
-    writeFileSync(target, `${JSON.stringify(browserSitePermissionState, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
-  } catch (error) { console.warn('Could not save browser site permissions', error); }
+function getBrowserPermissionPolicy(): EmbeddedBrowserPermissionPolicy {
+  if (browserPermissionPolicyInstance) return browserPermissionPolicyInstance;
+  const policy = new EmbeddedBrowserPermissionPolicy({
+    load: () => {
+      try { return JSON.parse(readFileSync(browserSitePermissionsPath(), 'utf8')) as Record<string, unknown>; }
+      catch { return {}; }
+    },
+    save: (state) => {
+      try {
+        const target = browserSitePermissionsPath();
+        mkdirSync(path.dirname(target), { recursive: true });
+        writeFileSync(target, `${JSON.stringify(state, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+      } catch (error) { console.warn('Could not save browser site permissions', error); }
+    },
+    onPrompt: (prompt) => {
+      if (windowRef && !windowRef.isDestroyed()) {
+        windowRef.webContents.send('browser:site-permission-request', prompt);
+      } else {
+        // No prompt surface: deny immediately instead of leaving the request
+        // pending until its timeout.
+        policy.resolve(prompt.id, { choice: 'deny' });
+      }
+    },
+  });
+  browserPermissionPolicyInstance = policy;
+  return policy;
 }
 
 const IDE_COMMANDS: Record<PlatformEditorId, string> = {
@@ -764,6 +786,14 @@ function backendLogPath(): string {
 
 type BackendAvailability = 'unknown' | 'ok' | 'degraded';
 
+let desktopLoggerInstance: DesktopLogger | null = null;
+
+/** Durable main-process log next to backend-stdio.log; picked up by the bundle. */
+function desktopLogger(): DesktopLogger {
+  desktopLoggerInstance ??= createDesktopLogger(desktopLogPath(backendLogPath()));
+  return desktopLoggerInstance;
+}
+
 /** Diagnostic trail for probe/restart decisions: "why was it killed" must be answerable. */
 function recordDesktopLifecycle(event: string, fields: Record<string, unknown>): void {
   try {
@@ -771,6 +801,7 @@ function recordDesktopLifecycle(event: string, fields: Record<string, unknown>):
   } catch {
     // A diagnostic sink must never break the tray.
   }
+  desktopLogger().info(event, fields);
 }
 
 async function refreshTrayBackendStatus(): Promise<void> {
@@ -889,6 +920,31 @@ function focusAtlasWindow(): void {
   windowRef.show();
   windowRef.focus();
 }
+
+// PiP / indicator activation returns to the owning Atlas window. The router
+// lives in cuaOverlay.ts; this callback owns the window lookup so a
+// conversation-specific window wins over the shared main window.
+setCuaFocusHandler((request) => {
+  if (!app.isReady()) return false;
+  const conversationId = typeof request.conversationId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(request.conversationId)
+    ? request.conversationId : '';
+  const existing = conversationId ? windows.get(conversationWindowKey(conversationId)) : undefined;
+  const target = existing && !existing.isDestroyed() ? existing : windowRef;
+  if (!target || target.isDestroyed()) {
+    focusAtlasWindow();
+  } else {
+    if (target.isMinimized()) target.restore();
+    target.show();
+    target.focus();
+  }
+  if (windowRef && !windowRef.isDestroyed()) {
+    windowRef.webContents.send(CUA_FOCUS_SESSION_CHANNEL, {
+      ...(request.sessionId ? { sessionId: request.sessionId } : {}),
+      ...(conversationId ? { conversationId } : {}),
+    });
+  }
+  return true;
+});
 
 function showChatWindowWhenReady(win: BrowserWindow): void {
   if (GUI_HIDDEN || explicitQuit || win.isDestroyed()) return;
@@ -1372,8 +1428,71 @@ function openWorkspaceInEditor(editor: PlatformEditorId, workspacePath: string):
   });
 }
 
-function openFileInEditor(editor: PlatformEditorId, workspacePath: string, filePath: string): Promise<void> {
+const REMOTE_EDITOR_PROTOCOLS: Partial<Record<PlatformEditorId, string>> = {
+  vscode: 'vscode-remote:',
+  cursor: 'cursor:',
+};
+
+/**
+ * Validate a renderer-supplied VS Code Remote URI before handing it to the OS.
+ * `ssh://` only, protocol must match the editor, host must equal the workspace
+ * alias, and the decoded path must equal workspace base + relative file path.
+ */
+function assertRemoteEditorUri(editor: PlatformEditorId, workspacePath: string, filePath: string, remoteUri: string): void {
+  const protocol = REMOTE_EDITOR_PROTOCOLS[editor];
+  if (!protocol) throw new Error('该编辑器不支持通过 SSH Remote 打开远程文件。');
+  if (typeof filePath !== 'string') throw new Error('请选择一个有效的远程工作区文件。');
+  const match = /^ssh:\/\/([^/?#@:]+)(\/[^?#]*)$/.exec(workspacePath.trim());
+  if (!match) throw new Error('远程工作区地址无效。');
+  const host = match[1];
+  const rawBase = match[2];
+  if (typeof remoteUri !== 'string' || remoteUri.length > 8192 || /[\u0000-\u001f\u007f\\]/.test(remoteUri)) {
+    throw new Error('远程编辑器链接无效。');
+  }
+  let parsed: URL;
+  try { parsed = new URL(remoteUri); } catch { throw new Error('远程编辑器链接无效。'); }
+  if (parsed.protocol !== protocol) throw new Error('远程编辑器链接协议不匹配。');
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) throw new Error('远程编辑器链接包含不允许的组件。');
+  let uriPath: string;
+  if (editor === 'vscode') {
+    if (parsed.hostname.toLowerCase() !== `ssh-remote+${host}`.toLowerCase()) throw new Error('远程编辑器链接与工作区主机不匹配。');
+    uriPath = parsed.pathname;
+  } else {
+    if (parsed.hostname.toLowerCase() !== 'vscode-remote') throw new Error('远程编辑器链接与工作区主机不匹配。');
+    const prefix = `/ssh-remote+${host}`;
+    if (parsed.pathname.slice(0, prefix.length).toLowerCase() !== prefix.toLowerCase() || parsed.pathname[prefix.length] !== '/') {
+      throw new Error('远程编辑器链接与工作区主机不匹配。');
+    }
+    uriPath = parsed.pathname.slice(prefix.length);
+  }
+  let decoded: string;
+  try { decoded = decodeURIComponent(uriPath); } catch { throw new Error('远程编辑器链接无效。'); }
+  if (/[\u0000\r\n]/.test(decoded)) throw new Error('远程编辑器链接无效。');
+  const relative = filePath.replace(/\\/g, '/');
+  const parts = relative.split('/').filter((part) => part && part !== '.');
+  if (relative.startsWith('/') || parts.includes('..')) throw new Error('目标文件必须位于当前工作区内。');
+  let decodedBase = rawBase;
+  try { decodedBase = decodeURIComponent(rawBase); } catch { /* keep the raw spelling */ }
+  const basePath = path.posix.normalize(decodedBase.replace(/\\/g, '/'));
+  const expectedPath = path.posix.normalize(path.posix.join(basePath, ...parts));
+  if (decoded !== expectedPath) throw new Error('远程编辑器链接与目标文件不匹配。');
+}
+
+function openFileInEditor(editor: PlatformEditorId, workspacePath: string, filePath: string, remoteUri?: string): Promise<void> {
   if (!Object.hasOwn(IDE_COMMANDS, editor)) throw new Error('不支持的编辑器。');
+  if (typeof workspacePath === 'string' && workspacePath.trim().startsWith('ssh://')) {
+    if (typeof filePath !== 'string') throw new Error('请选择一个有效的远程工作区文件。');
+    if (!remoteUri) throw new Error('远程工作区需要提供远程编辑器链接。');
+    assertRemoteEditorUri(editor, workspacePath, filePath, remoteUri);
+    // VS Code / Cursor register their product scheme with the OS; the CLI-style
+    // `vscode-remote://` URI must be rewritten to the documented open-url form
+    // `vscode://vscode-remote/ssh-remote+<alias>/<path>` before handing it over.
+    const externalUri = editor === 'vscode'
+      ? remoteUri.replace(/^vscode-remote:\/\//, 'vscode://vscode-remote/')
+      : remoteUri;
+    return shell.openExternal(externalUri);
+  }
+  if (remoteUri !== undefined) throw new Error('本地工作区不能使用远程编辑器链接。');
   if (typeof workspacePath !== 'string' || !path.isAbsolute(workspacePath) || typeof filePath !== 'string' || !path.isAbsolute(filePath)) {
     throw new Error('请选择一个有效的本地工作区文件。');
   }
@@ -1455,31 +1574,169 @@ function lockDownWebviews() {
 }
 
 function installBrowserSitePermissionPolicy(): void {
-  loadBrowserSitePermissions();
+  const policy = getBrowserPermissionPolicy();
   const browserSession = session.fromPartition(BROWSER_PARTITION);
-  const permissionName = (permission: string, mediaTypes?: string[]): BrowserSitePermission | null => {
-    if (permission === 'notifications') return 'notifications';
-    if (permission === 'geolocation') return 'geolocation';
-    if (permission === 'clipboard-read') return 'clipboard-read';
-    if (permission === 'clipboard-sanitized-write' || permission === 'clipboard-write') return 'clipboard-write';
-    if (permission === 'media' && mediaTypes?.length) return 'media';
-    return null;
+  const permissionName = (permission: string): string | null => {
+    switch (permission.toLowerCase()) {
+      case 'notifications': return 'notifications';
+      case 'geolocation': return 'geolocation';
+      case 'clipboard-read': return 'clipboard-read';
+      case 'clipboard-sanitized-write':
+      case 'clipboard-write': return 'clipboard-write';
+      case 'media': return 'media';
+      case 'display-capture': return 'display-capture';
+      case 'midi': return 'midi';
+      case 'midisysex': return 'midi-sysex';
+      case 'idle-detection': return 'idle-detection';
+      case 'speaker-selection': return 'speaker-selection';
+      case 'window-management': return 'window-management';
+      case 'keyboardlock': return 'keyboard-lock';
+      case 'storage-access': return 'storage-access';
+      case 'filesystem': return 'file-system';
+      case 'fullscreen': return 'fullscreen';
+      case 'pointerlock': return 'pointer-lock';
+      case 'hid': return 'hid';
+      case 'usb': return 'usb';
+      case 'serial': return 'serial';
+      case 'bluetooth': return 'bluetooth';
+      default: return null;
+    }
   };
-  const isAllowed = (origin: string, permission: string, mediaTypes?: string[]) => {
-    const canonical = browserPermissionOrigin(origin);
-    const mapped = permissionName(permission, mediaTypes);
-    return Boolean(canonical && mapped && browserSitePermissionState[canonical]?.[mapped] === true);
+  const requestDecision = async (
+    origin: string,
+    permission: string,
+    options: { mediaTypes?: string[]; devices?: Array<{ id: string; name: string }> } = {},
+  ): Promise<boolean> => {
+    const mapped = permissionName(permission);
+    if (!mapped || !isEmbeddedBrowserPermission(mapped)) return false;
+    const response = await policy.request(origin, mapped, options);
+    return Boolean(response && response.choice !== 'deny');
   };
+  const originFromUrl = (value: unknown): string => {
+    if (typeof value !== 'string') return '';
+    try { return new URL(value).origin; } catch { return ''; }
+  };
+
   browserSession.setPermissionRequestHandler?.((contents, permission, callback, details) => {
-    const info = details as { requestingUrl?: unknown; securityOrigin?: unknown; mediaTypes?: unknown };
+    const info = details as {
+      requestingUrl?: unknown; securityOrigin?: unknown; mediaTypes?: unknown;
+    };
     const origin = typeof info.securityOrigin === 'string' ? info.securityOrigin
       : typeof info.requestingUrl === 'string' ? info.requestingUrl : contents.getURL();
-    const mediaTypes = Array.isArray(info.mediaTypes) ? info.mediaTypes.filter((item): item is string => typeof item === 'string') : undefined;
-    callback(isAllowed(origin, permission, mediaTypes));
+    const mediaTypes = Array.isArray(info.mediaTypes)
+      ? info.mediaTypes.filter((item): item is string => typeof item === 'string')
+      : [];
+    void requestDecision(origin, permission, { mediaTypes }).then(callback).catch(() => callback(false));
   });
-  browserSession.setPermissionCheckHandler?.((_contents, permission, origin, details) => {
-    const info = details as { mediaType?: unknown } | undefined;
-    return isAllowed(origin, permission, info?.mediaType ? [String(info.mediaType)] : undefined);
+  browserSession.setPermissionCheckHandler?.((_contents, permission, origin) => {
+    const mapped = permissionName(permission);
+    return Boolean(mapped && policy.isAllowed(origin, mapped));
+  });
+
+  // Screen-share source picker: the prompt carries the real desktopCapturer
+  // sources and the chosen id comes back to this callback.
+  const displayMediaHandler = (browserSession as unknown as {
+    setDisplayMediaRequestHandler?: (
+      handler: (request: { securityOrigin?: string; frame?: { url?: string }; audioRequested?: boolean },
+                callback: (streams: unknown) => void) => void,
+      options?: { useSystemPicker?: boolean },
+    ) => void;
+  }).setDisplayMediaRequestHandler;
+  if (typeof displayMediaHandler === 'function') {
+    displayMediaHandler.call(browserSession, async (request, callback) => {
+      const origin = request.securityOrigin
+        || (() => { try { return request.frame?.url ? new URL(request.frame.url).origin : ''; } catch { return ''; } })();
+      try {
+        const { desktopCapturer } = await import('electron');
+        const sources = await desktopCapturer.getSources({
+          types: ['screen', 'window'], thumbnailSize: { width: 0, height: 0 }, fetchWindowIcons: false,
+        });
+        const devices = sources.map((source) => ({ id: source.id, name: source.name }));
+        if (!devices.length) { callback({}); return; }
+        let chosen: string | undefined;
+        if (policy.isAllowed(origin, 'display-capture')) {
+          chosen = devices[0].id;
+        } else {
+          const response = await policy.request(origin, 'display-capture', { sources: devices });
+          if (!response || response.choice === 'deny') { callback({}); return; }
+          chosen = response.deviceId || devices[0].id;
+        }
+        const source = sources.find((item) => item.id === chosen) ?? sources[0];
+        callback({
+          video: source,
+          ...(request.audioRequested ? { audio: 'loopback' } : {}),
+        });
+      } catch {
+        callback({});
+      }
+    }, { useSystemPicker: false });
+  }
+
+  // Device selection handlers.  Each prompt lists the devices Chromium
+  // discovered; an offline/cancelled prompt selects nothing (fail closed).
+  const bindDeviceSelector = (
+    eventName: string,
+    permission: string,
+    select: (event: any, details: any, callback: (id: string) => void) => boolean,
+  ): void => {
+    const sessionEvents = browserSession as unknown as {
+      on?: (name: string, listener: (...args: any[]) => void) => void;
+    };
+    if (typeof sessionEvents.on !== 'function') return;
+    sessionEvents.on(eventName, (event: any, details: any, callback: (id: string) => void) => {
+      try {
+        if (select(event, details, callback)) return;
+      } catch { /* fall through to the fail-closed callback */ }
+      callback('');
+    });
+  };
+  const decideDevice = (
+    origin: string,
+    permission: string,
+    deviceList: Array<{ id: string; name: string }>,
+    callback: (id: string) => void,
+  ): void => {
+    void policy.request(origin, permission, { devices: deviceList }).then((response) => {
+      if (!response || response.choice === 'deny') { callback(''); return; }
+      callback(response.deviceId || deviceList[0]?.id || '');
+    }).catch(() => callback(''));
+  };
+  bindDeviceSelector('select-hid-device', 'hid', (event, details, callback) => {
+    const devices = (Array.isArray(details?.deviceList) ? details.deviceList : []).map(
+      (device: any, index: number) => ({
+        id: String(device?.deviceId ?? index),
+        name: String(device?.name || `HID device ${index + 1}`),
+      }),
+    );
+    decideDevice(originFromUrl(details?.frame?.url), 'hid', devices, callback);
+    return true;
+  });
+  bindDeviceSelector('select-usb-device', 'usb', (event, details, callback) => {
+    const devices = (Array.isArray(details?.deviceList) ? details.deviceList : []).map(
+      (device: any, index: number) => ({
+        id: String(device?.deviceId ?? index),
+        name: String(device?.name || `USB device ${index + 1}`),
+      }),
+    );
+    decideDevice(originFromUrl(details?.frame?.url), 'usb', devices, callback);
+    return true;
+  });
+  bindDeviceSelector('select-serial-port', 'serial', (event, portList, callback) => {
+    const devices = (Array.isArray(portList) ? portList : []).map((port: any, index: number) => ({
+      id: String(port?.portId ?? index),
+      name: String(port?.displayName || port?.portName || `Serial port ${index + 1}`),
+    }));
+    decideDevice(originFromUrl(event?.sender?.getURL?.()), 'serial', devices, callback);
+    return true;
+  });
+  bindDeviceSelector('select-bluetooth-device', 'bluetooth', (event, deviceList, callback) => {
+    event?.preventDefault?.();
+    const devices = (Array.isArray(deviceList) ? deviceList : []).map((device: any, index: number) => ({
+      id: String(device?.deviceId ?? index),
+      name: String(device?.deviceName || `Bluetooth device ${index + 1}`),
+    }));
+    decideDevice(originFromUrl(event?.sender?.getURL?.()), 'bluetooth', devices, callback);
+    return true;
   });
 }
 
@@ -1558,6 +1815,7 @@ export function createWindow() {
   browserHost = createElectronBrowserHost({
     getWindow: () => (hostWindow.isDestroyed() ? null : hostWindow),
     partition: BROWSER_PARTITION,
+    residency: browserTabResidencyRegistry.attach(`window-${hostWindow.id}`),
     onEvent: (event) => {
       if (!hostWindow.isDestroyed()) hostWindow.webContents.send(BROWSER_HOST_EVENT_CHANNEL, event);
     },
@@ -1605,7 +1863,13 @@ export function createWindow() {
   };
   loadApp();
   // Recover a dead renderer with a reload or a plugin-disabled restart.
-  win.webContents.on('render-process-gone', (_event, details) => { void recoverRendererCrash(win, details); });
+  win.webContents.on('render-process-gone', (_event, details) => {
+    desktopLogger().error('desktop.renderer-process-gone', {
+      reason: String(details?.reason ?? ''),
+      exitCode: Number(details?.exitCode ?? 0),
+    });
+    void recoverRendererCrash(win, details);
+  });
   let loadRetries = 0;
   win.webContents.on('did-fail-load', (_event, code, description, url, isMainFrame) => {
     if (!isMainFrame || code === -3) return; // -3: aborted by a newer navigation
@@ -1707,6 +1971,11 @@ if (hasSingleInstanceLock && process.versions.electron) {
     fatalExit: (code) => app.exit(code),
   });
   app.on('child-process-gone', (_event, details) => {
+    desktopLogger().warn('desktop.child-process-gone', {
+      type: String(details?.type ?? ''),
+      reason: String(details?.reason ?? ''),
+      exitCode: Number(details?.exitCode ?? 0),
+    });
     if (explicitQuit || shutdownStarted || !shouldRetryWithSoftwareRendering({
       platform: process.platform, processType: details.type, exitCode: details.exitCode, alreadyRetried: softwareRenderingRetry,
     })) return;
@@ -1889,23 +2158,36 @@ async function readClipboardNativeImage(): Promise<Electron.NativeImage | null> 
 
 ipcMain.handle('browser:site-permissions:get', (event, rawOrigin: unknown) => {
   assertTrustedAppSender(event);
-  const origin = typeof rawOrigin === 'string' ? browserPermissionOrigin(rawOrigin) : null;
+  const policy = getBrowserPermissionPolicy();
+  const origin = typeof rawOrigin === 'string' ? normalizeSitePermissionOrigin(rawOrigin) : null;
   if (!origin) return { origin: null, permissions: {} };
-  return { origin, permissions: { ...(browserSitePermissionState[origin] ?? {}) } };
+  return { origin, permissions: policy.get(origin) };
 });
 ipcMain.handle('browser:site-permissions:set', (event, rawOrigin: unknown, rawPermission: unknown, enabled: unknown) => {
   assertTrustedAppSender(event);
-  const origin = typeof rawOrigin === 'string' ? browserPermissionOrigin(rawOrigin) : null;
-  const permission = typeof rawPermission === 'string' && (BROWSER_SITE_PERMISSIONS as readonly string[]).includes(rawPermission)
-    ? rawPermission as BrowserSitePermission : null;
+  const policy = getBrowserPermissionPolicy();
+  const origin = typeof rawOrigin === 'string' ? normalizeSitePermissionOrigin(rawOrigin) : null;
+  const permission = typeof rawPermission === 'string' && isEmbeddedBrowserPermission(rawPermission)
+    ? rawPermission : null;
   if (!origin || !permission || typeof enabled !== 'boolean') return { ok: false };
-  const permissions = { ...(browserSitePermissionState[origin] ?? {}) };
-  if (enabled) permissions[permission] = true;
-  else delete permissions[permission];
-  if (Object.keys(permissions).length) browserSitePermissionState[origin] = permissions;
-  else delete browserSitePermissionState[origin];
-  saveBrowserSitePermissions();
+  const permissions = policy.set(origin, permission, enabled);
   return { ok: true, origin, permissions };
+});
+ipcMain.handle('browser:site-permissions:respond', (event, rawReply: unknown) => {
+  assertTrustedAppSender(event);
+  if (!rawReply || typeof rawReply !== 'object' || Array.isArray(rawReply)) return { ok: false };
+  const reply = rawReply as Record<string, unknown>;
+  const requestId = Number(reply.requestId);
+  const choice = reply.choice;
+  if (!Number.isInteger(requestId) || requestId <= 0
+    || (choice !== 'allow-once' && choice !== 'allow-site' && choice !== 'deny')) {
+    return { ok: false };
+  }
+  const resolved = getBrowserPermissionPolicy().resolve(requestId, {
+    choice,
+    ...(typeof reply.deviceId === 'string' && reply.deviceId ? { deviceId: reply.deviceId } : {}),
+  });
+  return { ok: resolved };
 });
 
 // The WebContentsView host is main-window-only; conversation windows keep the
@@ -1915,6 +2197,14 @@ registerBrowserHostIpc({
   assertTrustedSender: (event) => {
     assertTrustedAppSender(event);
     if (!windowRef || senderWindow(event) !== windowRef) throw new Error('浏览器宿主只在主窗口可用。');
+  },
+});
+// Bounded CDP control for exactly those embedded tab WebContents (never any other webContents).
+registerBrowserCdpIpc({
+  getHost: () => browserHost,
+  assertTrustedSender: (event) => {
+    assertTrustedAppSender(event);
+    if (!windowRef || senderWindow(event) !== windowRef) throw new Error('浏览器 CDP 只在主窗口可用。');
   },
 });
 
@@ -2230,11 +2520,12 @@ ipcMain.on('floating-composer:return-draft', (event, payload: unknown) => {
   floatingComposerWindow?.hide();
 });
 
-ipcMain.handle('platform:open-file-in-editor', async (event, editor: unknown, workspacePath: unknown, filePath: unknown) => {
+ipcMain.handle('platform:open-file-in-editor', async (event, editor: unknown, workspacePath: unknown, filePath: unknown, remoteUri?: unknown) => {
   assertTrustedAppSender(event);
   if (typeof editor !== 'string' || !Object.prototype.hasOwnProperty.call(IDE_COMMANDS, editor)) throw new Error('不支持的编辑器。');
   if (typeof workspacePath !== 'string' || typeof filePath !== 'string') throw new Error('请选择一个有效的本地工作区文件。');
-  await openFileInEditor(editor as PlatformEditorId, workspacePath, filePath);
+  if (remoteUri !== undefined && typeof remoteUri !== 'string') throw new Error('远程编辑器链接无效。');
+  await openFileInEditor(editor as PlatformEditorId, workspacePath, filePath, remoteUri as string | undefined);
 });
 
 ipcMain.on('window:minimize', (event) => senderWindow(event)?.minimize());
@@ -2688,6 +2979,13 @@ app.whenReady().then(async () => {
   }
   await injectBackendPort();
   applySavedDataRoot();
+  desktopLogger().info('desktop.ready', {
+    version: app.getVersion(),
+    packaged: app.isPackaged,
+    platform: process.platform,
+    electron: process.versions.electron ?? '',
+    chromium: process.versions.chrome ?? '',
+  });
   if (process.versions.electron) {
     const reason = createExpectedExitStore(app.getPath('userData')).consume();
     if (reason) recordDesktopLifecycle('desktop.expected-exit', { reason });

@@ -316,15 +316,25 @@ class HelperInstallRequest(BaseModel):
 
 
 @router.get("/helper/status")
-async def helper_status(request: Request) -> dict[str, Any]:
+async def helper_status(request: Request, auto_start: bool = False) -> dict[str, Any]:
     """Installed/current/healthy/failure_kind/version for the sidecar helper.
 
     Returns 200 with ``installed: false`` and ``failure_kind: not_installed``
     when no helper exists -- this endpoint never pretends the helper is usable.
+    ``auto_start=true`` performs the first-use lifecycle: start an installed
+    verified helper, or install a bundled archive from ``<helper>/bundles``.
     """
     lifecycle = _helper_lifecycle(request)
     try:
-        return await asyncio.to_thread(lifecycle.status)
+        status = (
+            await asyncio.to_thread(lifecycle.auto_ensure) if auto_start
+            else await asyncio.to_thread(lifecycle.status)
+        )
+        status["official_helper"] = bool(
+            status.get("verified")
+            and str(status.get("signature_key_source") or "").startswith("pinned:")
+        )
+        return status
     except Exception as exc:  # noqa: BLE001 - status must render as degraded
         return {
             "ok": False,
@@ -332,6 +342,7 @@ async def helper_status(request: Request) -> dict[str, Any]:
             "current": None,
             "version": None,
             "healthy": False,
+            "official_helper": False,
             "failure_kind": "status_failed",
             "detail": f"Failed to read the CUA helper status: {exc}",
         }
@@ -370,9 +381,14 @@ async def helper_install(req: HelperInstallRequest, request: Request) -> dict[st
 
 @router.post("/helper/ensure", dependencies=[Depends(_require_trusted_origin)])
 async def helper_ensure(request: Request) -> dict[str, Any]:
-    """Start the verified current helper and run its health probe."""
+    """Start the verified current helper, or install a bundled one on first use."""
     lifecycle = _helper_lifecycle(request)
-    result = await asyncio.to_thread(lifecycle.ensure)
+    status = await asyncio.to_thread(lifecycle.status)
+    result = (
+        await asyncio.to_thread(lifecycle.ensure)
+        if status.get("installed")
+        else await asyncio.to_thread(lifecycle.auto_ensure)
+    )
     if not result.get("healthy"):
         raise HTTPException(status_code=409, detail=result)
     return result
@@ -393,6 +409,62 @@ async def helper_stop(request: Request) -> dict[str, Any]:
             },
         )
     return await asyncio.to_thread(lifecycle.stop)
+
+
+@router.get("/helper/transport")
+async def helper_transport_status() -> dict[str, Any]:
+    """Advertise the helper transport's real peer-validation capabilities.
+
+    The signed helper installer is not shipped yet, so this endpoint reports
+    ``launcher_signature_verification: false`` rather than pretending the
+    broker is production-ready.  Hosts must not route actions when
+    ``peer_validation`` is false.
+    """
+    from atlas.cua.peer_transport import peer_transport_capabilities
+
+    return {"ok": True, **peer_transport_capabilities()}
+
+
+def _helper_broker_host(request: Request) -> Any:
+    """One lifecycle-gated broker socket host per app."""
+    host = getattr(request.app.state, "cua_helper_broker_host", None)
+    if host is None:
+        from atlas.cua.helper_host import HelperBrokerHost
+
+        host = HelperBrokerHost(_helper_lifecycle(request))
+        request.app.state.cua_helper_broker_host = host
+    return host
+
+
+@router.get("/helper/broker/status")
+async def helper_broker_status(request: Request) -> dict[str, Any]:
+    """Broker socket gate/status; never starts a server."""
+    return await asyncio.to_thread(_helper_broker_host(request).status)
+
+
+@router.post("/helper/broker/start", dependencies=[Depends(_require_trusted_origin)])
+async def helper_broker_start(request: Request) -> dict[str, Any]:
+    """Start the local broker socket only for a verified, healthy helper.
+
+    Without an installed signed helper this fails with 409 and the lifecycle
+    gate in the body -- the broker never degrades to an unauthenticated
+    loopback socket.
+    """
+    host = _helper_broker_host(request)
+    try:
+        return await asyncio.to_thread(host.start)
+    except Exception as exc:  # noqa: BLE001 - surfaced as a structured refusal
+        status = await asyncio.to_thread(host.status)
+        raise HTTPException(status_code=409, detail={
+            "code": getattr(exc, "code", "CUA_BROKER_UNAVAILABLE"),
+            "error": getattr(exc, "message", str(exc)),
+            **status,
+        }) from exc
+
+
+@router.post("/helper/broker/stop", dependencies=[Depends(_require_trusted_origin)])
+async def helper_broker_stop(request: Request) -> dict[str, Any]:
+    return await asyncio.to_thread(_helper_broker_host(request).stop)
 
 
 __all__ = ["router"]

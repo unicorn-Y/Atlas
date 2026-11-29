@@ -5,6 +5,7 @@ import { Check, Clock3, ShieldAlert, X } from 'lucide-react';
 import { Button } from '../../ui/Button';
 import { cn } from '../../ui/cn';
 import { ApprovalWarning } from './ApprovalWarning';
+import WorkflowConfirmation, { type WorkflowPreview } from '../workflow/WorkflowConfirmation';
 import type {
   ApprovalSubject, ApprovalWarningContent, PendingApprovalStatus,
 } from './pendingApproval';
@@ -69,6 +70,12 @@ export interface ApprovalCardProps {
   readonly onRejectFeedback?: (feedback: string) => void;
   /** 始终允许；只有调用方能保存持久授权时才传入。 */
   readonly onAlways?: () => void;
+  /** Workflow confirmation: phase timeline, settings and collapsed script. */
+  readonly workflow?: WorkflowPreview;
+  /** Refine: deny with feedback the model reads (workflow asks only). */
+  readonly onRefine?: (feedback: string) => void;
+  readonly refineLabel?: string;
+  readonly refinePlaceholder?: string;
 }
 
 /**
@@ -79,9 +86,11 @@ export interface ApprovalCardProps {
 export function ApprovalCard({
   requestKey, title, description, warning, subject, detail, status = 'pending',
   allowLabel, rejectLabel, allowAlwaysLabel, onAllow, onReject, onRejectFeedback, onAlways,
+  workflow, onRefine, refineLabel, refinePlaceholder,
 }: ApprovalCardProps) {
   const [feedback, setFeedback] = useState('');
   const answerable = status === 'pending';
+  const workflowMode = workflow !== undefined && onRefine !== undefined;
   const risky = warning !== undefined && (status === 'pending' || status === 'idle');
   const answer = (send: () => void) => {
     if (!answerable) return;
@@ -114,20 +123,30 @@ export function ApprovalCard({
       </div>}
       <p className="m-0 [overflow-wrap:anywhere] text-[15px] font-medium leading-6 text-heading">{title}</p>
       {warning !== undefined && <ApprovalWarning warning={warning} />}
+      {workflow !== undefined && <WorkflowConfirmation preview={workflow} amend={workflow.predecessor != null} />}
       {description !== undefined && <p className="m-0 [overflow-wrap:anywhere] text-[13px] leading-5 text-fg-2">{description}</p>}
       {detail !== undefined && <div className="scroll-contain overflow-x-auto rounded-lg bg-code px-3 py-2.5 font-mono text-[12.5px] leading-[1.6] text-fg-2 ring-1 ring-line ring-inset">{detail}</div>}
+      {workflowMode && <label className="grid gap-1 text-[11.5px] text-fg-3">
+        <span>{refinePlaceholder ?? t('描述这个工作流应该怎么改…')}</span>
+        <textarea aria-label={t('工作流改进建议')} rows={2} value={feedback} disabled={!answerable}
+          onChange={(event) => setFeedback(event.currentTarget.value)}
+          placeholder={refinePlaceholder ?? t('描述这个工作流应该怎么改…')}
+          className="w-full resize-y rounded-md border border-line bg-card px-2.5 py-1.5 text-[12px] text-fg outline-none focus-visible:ring-2 focus-visible:ring-brand" />
+      </label>}
     </div>
     <div role="group" aria-label={t("审批操作")} className="flex flex-wrap justify-end gap-2 border-t border-line bg-sunken/40 px-4 py-2.5">
-      {onRejectFeedback !== undefined && <label className="mr-auto flex min-w-[12rem] flex-1 items-center gap-2 text-[12px] text-fg-3">
+      {!workflowMode && onRejectFeedback !== undefined && <label className="mr-auto flex min-w-[12rem] flex-1 items-center gap-2 text-[12px] text-fg-3">
         <span className="sr-only">{t(`拒绝反馈（可选）`)}</span>
         <input aria-label={t("拒绝反馈（可选）")} value={feedback} disabled={!answerable}
           onChange={(event) => setFeedback(event.currentTarget.value)} placeholder={t("补充拒绝原因（可选）")}
           className="w-full rounded-md border border-line bg-card px-2.5 py-1.5 text-[12px] text-fg outline-none focus-visible:ring-2 focus-visible:ring-brand" />
       </label>}
       <Button variant="danger" disabled={!answerable} onClick={() => {
-        if (onRejectFeedback !== undefined) answer(() => onRejectFeedback(feedback.trim()));
+        if (!workflowMode && onRejectFeedback !== undefined) answer(() => onRejectFeedback(feedback.trim()));
         else answer(onReject);
       }}>{rejectLabel ?? t("拒绝")}</Button>
+      {workflowMode && <Button variant="secondary" disabled={!answerable || !feedback.trim()}
+        onClick={() => answer(() => onRefine?.(feedback.trim()))}>{refineLabel ?? t('改进…')}</Button>}
       <Button variant={risky || onAlways === undefined ? 'primary' : 'secondary'} disabled={!answerable}
         onClick={() => { answer(onAllow); }}>{allowLabel ?? t("允许一次")}</Button>
       {onAlways !== undefined && <Button variant={risky ? 'secondary' : 'primary'} disabled={!answerable}

@@ -106,6 +106,32 @@ def _http_error(exc: MarketError) -> HTTPException:
     })
 
 
+def _sync_availability(services: Any, name: str, enabled: bool) -> None:
+    """Mirror a market toggle into the SkillManager availability switch.
+
+    The market registry owns install/lifecycle state; the availability store
+    owns whether the skill is served today. Keeping them in sync means
+    disabling a market skill actually removes it from ``/api/skills`` and model
+    catalogs instead of only flipping a registry row.
+    """
+    manager = getattr(services, "skill_mgr", None) if services is not None else None
+    if manager is None:
+        try:
+            from atlas import server as _server
+
+            manager = getattr(_server, "skill_mgr", None)
+        except (ImportError, AttributeError):
+            manager = None
+    if manager is None:
+        return
+    try:
+        manager.set_enabled(name, enabled)
+    except (KeyError, ValueError):
+        # Not every installed bundle is on the discovery path today; the
+        # registry record is still authoritative for reinstall/update.
+        return
+
+
 # ---------------------------------------------------------------------------
 # Local-origin persistence (X2 recordings / X5 evolved skills)
 # ---------------------------------------------------------------------------
@@ -339,9 +365,11 @@ async def market_update_all(services: AppServices | None = Depends(get_optional_
 )
 async def enable_skill(name: str, services: AppServices | None = Depends(get_optional_app_services)) -> dict[str, Any]:
     try:
-        return market_from_services(services).enable(name)
+        result = market_from_services(services).enable(name)
     except MarketError as exc:
         raise _http_error(exc) from None
+    _sync_availability(services, name, True)
+    return result
 
 
 @router.post(
@@ -350,9 +378,11 @@ async def enable_skill(name: str, services: AppServices | None = Depends(get_opt
 )
 async def disable_skill(name: str, services: AppServices | None = Depends(get_optional_app_services)) -> dict[str, Any]:
     try:
-        return market_from_services(services).disable(name)
+        result = market_from_services(services).disable(name)
     except MarketError as exc:
         raise _http_error(exc) from None
+    _sync_availability(services, name, False)
+    return result
 
 
 @router.delete("/api/skills/{name}", dependencies=[Depends(_require_trusted_origin)])  # noqa: E501
@@ -381,9 +411,11 @@ async def set_skill_enabled(name: str, payload: dict[str, Any] | None = None, se
     enabled = bool((payload or {}).get("enabled", True))
     try:
         market = market_from_services(services)
-        return market.enable(name) if enabled else market.disable(name)
+        result = market.enable(name) if enabled else market.disable(name)
     except MarketError as exc:
         raise _http_error(exc) from None
+    _sync_availability(services, name, enabled)
+    return result
 
 
 __all__ = ["router", "set_market_supplier", "get_market", "market_from_services",

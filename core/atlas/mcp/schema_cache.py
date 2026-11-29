@@ -123,6 +123,36 @@ class SchemaCache:
             "fingerprint": tools_fingerprint,
         }
 
+    def latest(self, server: str) -> dict[str, Any] | None:
+        """Return the newest live entry for a server without a fingerprint.
+
+        Used while a connection is (re)establishing: the persisted catalog can
+        be projected immediately, and a successful ``tools/list`` replaces it.
+        """
+
+        path = self._path(server)
+        if not path.is_file():
+            return None
+        entry = self._read(path)
+        if (
+            entry is None
+            or entry.get("version") != CACHE_VERSION
+            or entry.get("server") != server
+            or not isinstance(entry.get("tools"), list)
+            or not _is_number(entry.get("cached_at"))
+        ):
+            self._discard(path)
+            return None
+        cached_at = float(entry["cached_at"])
+        if self.clock() - cached_at >= self.ttl:
+            self._discard(path)
+            return None
+        return {
+            "tools": list(entry["tools"]),
+            "cached_at": cached_at,
+            "fingerprint": str(entry.get("fingerprint") or ""),
+        }
+
     def _read(self, path: Path) -> dict[str, Any] | None:
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
