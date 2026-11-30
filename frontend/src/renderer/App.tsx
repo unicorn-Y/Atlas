@@ -3,7 +3,7 @@ import { lazy, startTransition, Suspense, useCallback, useEffect, useMemo, useRe
 import { useShallow } from 'zustand/react/shallow';
 import {
   AudioLines, Bell, BookMarked, Brain, CalendarClock, Copy, Cpu, Keyboard, Monitor, Radio, Smartphone, Wrench, Sparkles, Laptop, Webhook, Server, ShieldCheck, ShieldAlert as ShieldAsk, Lock, Download, FolderOpen, GitBranch, GitBranchPlus, MessagesSquare, UserCog, Image as ImageIcon, ListChecks, MessageCircle, MessageSquare, MessageSquareX, Maximize2, Undo2, Minus, Moon, Columns3, PanelLeft, PanelRight, PanelsTopLeft, PanelTop, Pause, Pencil, Play, Plus, Puzzle, RotateCcw, Settings,
-  SlidersHorizontal, Square, Sun, Zap, FileCog, Volume2, X, Gauge, Search, Pin, HardDrive, File as FileIcon, ScanSearch, Code2,
+  SlidersHorizontal, Square, Sun, Zap, FileCog, Volume2, X, Gauge, Search, Pin, HardDrive, File as FileIcon, ScanSearch, Code2, ListTree,
 } from 'lucide-react';
 import { backend, useAtlasStore } from './store/useAtlasStore';
 import type { ConversationMessage as HistoryMessage, ReasoningEffort, RunFile } from '@atlas/backend-adapter';
@@ -117,6 +117,7 @@ const ConfigTransferPanel = lazy(() => import('./components/settings/ConfigTrans
 const DiagnosticsPanel = lazy(() => import('./components/settings/DiagnosticsPanel'));
 const DeveloperToolsPanel = lazy(() => import('./components/settings/DeveloperToolsPanel'));
 const IntrospectionPanel = lazy(() => import('./components/settings/IntrospectionPanel'));
+const AtlasIndexPanel = lazy(() => import('./components/settings/AtlasIndexPanel'));
 const RecipeManagerPanel = lazy(() => import('./components/settings/RecipeManagerPanel'));
 const ExtensionPackagesPanel = lazy(() => import('./components/settings/ExtensionPackagesPanel'));
 const ExtensionCatalogPanel = lazy(() => import('./components/settings/ExtensionCatalogPanel'));
@@ -189,10 +190,11 @@ import BlockLoading from './components/BlockLoading';
 import Toaster, { useToastQueue, type ToastLevel } from './components/Toaster';
 const ScreenRecorderDialog = lazy(() => import('./components/ScreenRecorderDialog'));
 
-type SheetPane = 'models' | 'advanced' | 'usage' | 'limits' | 'profiles' | 'hooks' | 'tools' | 'telegram' | 'mobile' | 'channels' | 'devices' | 'localModels' | 'shortcuts' | 'appearance' | 'u4' | 'plugins' | 'pluginUi' | 'mcp' | 'skills' | 'recipes' | 'extensions' | 'transfer' | 'diagnostics' | 'resources' | 'feedback' | 'developer' | 'introspection' | 'security' | 'commands' | 'platform' | 'integrations' | 'network' | 'webSearch' | 'expert' | 'mainConfig' | 'storage' | 'memories' | 'teach' | 'secrets' | 'pets';
+type SheetPane = 'atlasIndex' | 'models' | 'advanced' | 'usage' | 'limits' | 'profiles' | 'hooks' | 'tools' | 'telegram' | 'mobile' | 'channels' | 'devices' | 'localModels' | 'shortcuts' | 'appearance' | 'u4' | 'plugins' | 'pluginUi' | 'mcp' | 'skills' | 'recipes' | 'extensions' | 'transfer' | 'diagnostics' | 'resources' | 'feedback' | 'developer' | 'introspection' | 'security' | 'commands' | 'platform' | 'integrations' | 'network' | 'webSearch' | 'expert' | 'mainConfig' | 'storage' | 'memories' | 'teach' | 'secrets' | 'pets';
 type MemoryMarkerDraft = { text: string; path: string; session?: string; ref?: string };
 
 const SETTINGS_NAV: Array<[SheetPane, string, typeof Bell, string]> = localizeTable([
+  ['atlasIndex', 'Atlas 索引', ListTree, 'atlas index catalog map inventory 索引 总览 目录 清单 全部 功能 设置 页面 路由 服务 工具 事件 技能 配置 模型 能力'],
   ['models', '模型与服务', SlidersHorizontal, 'provider 模型 model 默认模型 主模型备用链 fallback API key 密钥 reasoning 推理 连接 base URL endpoint 服务商提供商 API 地址 用户名 顾问子代理模型 subagent status bar 状态栏'],
   ['secrets', '密钥库', Lock, 'secrets 密钥 keyring credential handle token'],
   ['teach', '桌面教学', Monitor, 'teach 录制 桌面 操作 教学 技能 skill'],
@@ -234,9 +236,10 @@ const SETTINGS_NAV: Array<[SheetPane, string, typeof Bell, string]> = localizeTa
   ['integrations', '任务与集成', GitBranchPlus, 'github pull request Slack Linear cloud tasks automation'],
 ]);
 
-/* Four scannable groups for the settings rail. Every pane keeps its single home here;
+/* Five scannable groups for the settings rail. Every pane keeps its single home here;
    a search query bypasses the grouping and lists matches flat so nothing is hidden. */
 const SETTINGS_GROUPS: Array<[string, SheetPane[]]> = localizeTable([
+  ['总览', ['atlasIndex']],
   ['模型与能力', ['models', 'localModels', 'secrets', 'network', 'advanced', 'u4', 'memories', 'usage', 'limits', 'profiles']],
   ['外观与交互', ['appearance', 'shortcuts', 'pets', 'teach']],
   ['工具与扩展', ['mcp', 'skills', 'plugins', 'pluginUi', 'hooks', 'tools', 'commands', 'recipes', 'extensions', 'expert', 'integrations', 'channels', 'telegram', 'devices']],
@@ -4810,6 +4813,7 @@ function AppContent() {
       <div className="relative flex min-h-0 min-w-0 flex-col">
         <button type="button" aria-label={t("关闭设置")} onClick={() => { setSheet(null); setSettingsQuery(''); setFallbackOpen(false); }} className="absolute top-3.5 right-4 z-20 grid size-8 place-items-center rounded-lg bg-overlay text-fg-2 hover:bg-hover hover:text-fg"><X size={17} aria-hidden="true" /></button>
       <div ref={attachSettingsContent} className="atlas-settings-content min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain px-[clamp(16px,3vw,34px)] pt-7 pb-8">
+        {sheet === 'atlasIndex' && <section><header className="settings-pane-heading"><h1>{t(`Atlas 索引`)}</h1><p>{t(`全部东西的一张表：主界面页面、设置面板、快捷键，以及后端路由、服务、工具、事件、技能、配置、模型、渠道和能力。`)}</p></header><ErrorBoundary label={t("Atlas 索引")} compact><Suspense fallback={<div className="text-[11px] text-fg-3">{t(`正在加载 Atlas 索引…`)}</div>}><AtlasIndexPanel apiBaseUrl={store.apiBaseUrl} settingsNav={SETTINGS_NAV} settingsGroups={SETTINGS_GROUPS} views={[...NAV, ...MORE_NAV]} onOpenSettingsPane={(pane) => setSheet(pane as SheetPane)} onOpenView={(view) => { setSheet(null); go(view as View); }} onToast={notify} /></Suspense></ErrorBoundary></section>}
         {sheet === 'models' && <SettingsPage onOpenFallback={() => setFallbackOpen(true)} username={username} onSaveUsername={saveUsername} apiBaseUrl={store.apiBaseUrl} providerBaseUrl={store.providerBaseUrl} connected={store.connected} apiKeyConfigured={store.apiKeyConfigured} busy={store.settingsBusy} connectionTest={store.connectionTest} error={store.error} errorDetail={store.errorDetail} models={store.models} selectedModel={store.model} subagentsEnabled={store.subagentsEnabled} subagentDefaultModel={store.subagentDefaultModel} subagentMaxConcurrent={store.subagentMaxConcurrent} onSaveSubagentSettings={(enabled, model, maxConcurrent) => store.saveSubagentSettings(enabled, model, maxConcurrent)} providers={store.providers} reasoningStages={store.reasoningStages} onBack={() => setSheet(null)} onSelectModel={(model) => void store.selectModel(model)} onSaveProvider={(baseUrl, apiKey) => store.saveProviderSettings(baseUrl, apiKey)} onAddModel={(model) => store.addCustomModel(model)} onTestConnection={(model) => void store.testModelConnection(model)} statusBar={statusBar} onStatusBarChange={updateStatusBar} statusBarVisible={statusBarVisible} onStatusBarVisibleChange={(visible) => { setStatusBarVisible(visible); setPref('statusbar-visible', String(visible)); }} onLoadProviders={store.loadProviders} onSaveProviderConfig={store.saveProviderConfig} onAddProviderKey={(providerId, secret, label) => store.addProviderKey(providerId, secret, label)} onRemoveProviderKey={(providerId, keyId) => void store.removeProviderKey(providerId, keyId)} onUpdateModel={(modelId, patch) => store.updateCustomModel(modelId, patch)} onDeleteModel={(modelId) => store.deleteCustomModel(modelId)} onSaveReasoningStages={(config) => store.saveReasoningStages(config)} />}
         {sheet === 'advanced' && <section>
           <header className="settings-pane-heading"><h1>{t(`高级设置`)}</h1><p>{t(`配置会话压缩使用的辅助模型。`)}</p></header>

@@ -20,7 +20,7 @@ import type { AtlasDeepLink, AtlasSettingsSection } from '../../shared/ipc.js';
 
 /** 与 electron.ts 既有解析保持一致的设置分区白名单。 */
 export const SETTINGS_SECTIONS: ReadonlySet<AtlasSettingsSection> = new Set<AtlasSettingsSection>([
-  'models', 'advanced', 'usage', 'limits', 'profiles', 'hooks', 'tools', 'telegram', 'channels',
+  'atlasIndex', 'models', 'advanced', 'usage', 'limits', 'profiles', 'hooks', 'tools', 'telegram', 'channels',
   'devices', 'localModels', 'shortcuts', 'appearance', 'plugins', 'notifications', 'mcp',
   'skills', 'recipes', 'extensions', 'transfer', 'diagnostics', 'security', 'commands', 'platform',
   'integrations', 'network',

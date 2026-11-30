@@ -19,6 +19,7 @@ the module available for a future provider that wants to expose helpers.
 from __future__ import annotations
 
 from atlas.introspect.providers import (
+    catalog,
     config,
     context,
     events,
@@ -34,6 +35,7 @@ from atlas.introspect.providers import (
 )
 
 PROVIDERS = (
+    catalog.PROVIDER,
     services.PROVIDER,
     handlers.PROVIDER,
     tools.PROVIDER,

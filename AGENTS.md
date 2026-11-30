@@ -94,14 +94,15 @@ await registry.query("services", "unbound")   # 哪些字段还是 None
 
 ## 4. 自查入口（introspection）
 
-后端自带一套只读自省面，共 7 个 provider / 28 个方法：
+后端自带一套只读自省面（provider 数量以 `registry.list_providers()` 为准）：
 
 ```python
 from atlas.introspect import registry
 
+await registry.query("catalog", "inventory")     # 全量索引：页面/设置/路由/服务/工具/事件/技能/配置/能力
 await registry.query("services", "unbound")      # 没接线的服务
 await registry.query("tools", "hidden")          # 建了但没暴露的工具
-await registry.query("handlers", "shadowed")     # 被覆盖的事件处理器
+await registry.query("routes", "shadowed")       # 被覆盖的路由
 await registry.query("health", "ports")          # 端口占用情况
 await registry.query("governance", "check", {"action": "你打算做的事"})  # 撞上哪条台账
 await registry.query("config", "keys")           # 配置键（已过 scrub，不含明文密钥）
