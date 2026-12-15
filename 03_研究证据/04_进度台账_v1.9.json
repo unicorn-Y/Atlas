@@ -1,0 +1,46 @@
+{
+  "batch": 117,
+  "baseline": "第116批 v1.8",
+  "candidate_repo_count": 1356,
+  "new_candidate_repos": 0,
+  "source_evidence_rows": 492,
+  "source_kind_counts": {
+    "code": 439,
+    "doc": 7,
+    "generated_code": 1,
+    "atlas_code": 32,
+    "test_code": 13
+  },
+  "historical_production_lines": 188789,
+  "asset_rows": 387,
+  "asset_unique_ids": 387,
+  "feature_groups": 37,
+  "priority_counts": {
+    "P0": 18,
+    "P1": 17,
+    "P2": 2
+  },
+  "domain_counts": {
+    "W": 12,
+    "C": 8,
+    "S": 8,
+    "Q": 4,
+    "X": 5
+  },
+  "primary_repo_count": 35,
+  "primary_evidence_count": 192,
+  "matched_asset_paths": 386,
+  "unmatched_asset_ids": [
+    "B107-01"
+  ],
+  "baseline_archive_sha256": "f59d97536d7aaa4adc39c30a85c0f2ff4a5b5625ced287ee3c74f08b2998912c",
+  "new_atlas_code_changes": 0,
+  "windows_runtime_tests": 0,
+  "limitations": [
+    "第1—96批原始完整台账未恢复",
+    "第97—98批独立交接包未并入该387条口径",
+    "已有源码证据台账与路径匹配不是重新读取源码",
+    "首选项目与优先级为本轮工程选型建议，非产品最终验收",
+    "Atlas 现有模块映射为旧批次部分静态证据，未确认最新工作树"
+  ]
+}

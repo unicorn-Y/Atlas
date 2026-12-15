@@ -1,1 +1,0 @@
-"""External Agent backend adapters."""

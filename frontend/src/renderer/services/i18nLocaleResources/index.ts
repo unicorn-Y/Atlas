@@ -1,1 +1,0 @@
-export { useLocaleText } from './useLocaleText';

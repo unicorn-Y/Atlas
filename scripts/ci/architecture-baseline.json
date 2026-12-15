@@ -1,8 +1,0 @@
-{
-  "version": 1,
-  "description": "Accepted architecture violations. Regenerate with python scripts/ci/architecture_check.py --update-baseline",
-  "violations": [
-    "agent-independent-of-server|atlas/agent/tool_node.py|atlas.server",
-    "engine-independent-of-server|atlas/engine/goals.py|atlas.server"
-  ]
-}
