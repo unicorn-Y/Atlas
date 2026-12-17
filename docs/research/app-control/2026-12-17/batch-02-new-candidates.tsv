@@ -1,0 +1,12 @@
+id	repo	priority	evidence	capabilities	limitation	source_url
+AC-083	vercel-labs/agent-browser	P1	DOC	浏览器自动化、实验性 WebMCP 与技能发现	核验当前版本接口；不等价于桌面控制	https://github.com/vercel-labs/agent-browser
+AC-084	nathan-gage/webmcp-bridge	P2	DOC	把网页注册工具桥接给 MCP	旧 navigator.modelContext 兼容性待核	https://github.com/nathan-gage/webmcp-bridge
+AC-085	MicrosoftEdge/webmcp-labs	P1	DOC	浏览器端 WebMCP 实验与示例	实验功能及浏览器版本受限	https://github.com/MicrosoftEdge/webmcp-labs
+AC-086	pithpusher/backdesk	P0	DOC	Windows 目标窗口后台控制；不依赖 SendInput；拒绝前台目标	不能保证任意软件；已是 UCCE 历史方向，未做本轮源码/实机复核	https://github.com/pithpusher/backdesk
+AC-087	keshrath/agent-discover	P1	DOC	动态能力注册、发现与调用	待核协议、接入成本及实际代码	https://github.com/keshrath/agent-discover
+AC-088	WaterTian/wechat-devtools-mcp	P2	DOC	微信开发者工具 IDE 自动化	不是个人微信客户端聊天控制	https://github.com/WaterTian/wechat-devtools-mcp
+AC-089	anomalyco/browse	P0	DOC	浏览器扩展连接真实浏览器，提供代码及普通工具模式	待核无焦点边界和会话租约	https://github.com/anomalyco/browse
+AC-090	FilipNowakowicz/agent-desktop	P2	DOC	Linux 独立桌面会话	非 Windows 后台操控实现	https://github.com/FilipNowakowicz/agent-desktop
+AC-091	agent-sh/computer-use-linux	P2	DOC	Linux compositor backend、AT-SPI	主要为 Linux，可借鉴抽象	https://github.com/agent-sh/computer-use-linux
+AC-092	ripulio/web-mcp	P2	DOC	WebMCP 相关桥接项目	旧接口兼容性、维护状态待核	https://github.com/ripulio/web-mcp
+AC-093	arclat-ai/webmcp-bridge	P2	DOC	WebMCP 相关桥接	旧接口兼容性待核	https://github.com/arclat-ai/webmcp-bridge
