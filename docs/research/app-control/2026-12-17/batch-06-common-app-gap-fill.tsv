@@ -1,0 +1,65 @@
+app_id	app	category	route	evidence	source	scope	source_blob_sha
+APP-0006	TIM	即时通信与群组	TIM 桌面客户端候选	TARGET_LEAD	https://www.ithome.com/0/272/410.htm	旧报道确认产品；尚未查到个人TIM专用可用接口，后续通用 Windows 路线实测。	
+APP-0007	腾讯会议	即时通信与群组	腾讯会议创建会议 API	OFFICIAL_DOC	https://meeting.tencent.com/open/atom-abilities/	官方：开发者申请应用，可创建会议、返回链接，非完整客户端控制。	
+APP-0036	知乎	社交、图文社区与论坛	知乎官方数据开放平台	OFFICIAL_DOC	https://developer.zhihu.com/	官方目录含搜索/热榜/问题发现及回答等；接口权限与计价需细查。	
+APP-0140	Motrix	网盘、文件、下载与相册	下载器架构文档	DOC_INTERVAL	https://github.com/agalwood/Motrix/blob/main/README.zh-CN.md#L1-L220	项目文档声明；后续具体接口/API 与操作核证。	a367344a579db85cd3c06a5966779a9a95798a03
+APP-0144	WinSCP	网盘、文件、下载与相册	WinSCP 原生 CLI 脚本	OFFICIAL_DOC	https://winscp.net/eng/docs/scripting	官方命令行脚本和标准输入模式；不需要 GUI 鼠标。	
+APP-0149	QQ邮箱	邮箱	通用 IMAP 收信	SOURCE_INTERVAL	https://github.com/python/cpython/blob/main/Lib/imaplib.py#L1-L220	Python 标准协议库；通用 IMAP/SMTP，不代表所有邮箱都开启了该协议。	d9ec48cbc21959d3508d12320bad910c96cc101f
+APP-0149	QQ邮箱	邮箱	通用 SMTP 发信	SOURCE_INTERVAL	https://github.com/python/cpython/blob/main/Lib/smtplib.py#L1-L220	Python 标准协议库；通用 IMAP/SMTP，不代表所有邮箱都开启了该协议。	4cfc2338d99c67e4a47c9b3e94163963be97c31b
+APP-0149	QQ邮箱	邮箱	授权 IMAP/SMTP	VENDOR_DOC	https://consumer.huawei.com/cn/support/content/zh-cn16108643/	华为第三方邮箱接入文档明确 QQ 邮箱开放协议；不是腾讯官方 API 文档。	
+APP-0150	163网易邮箱	邮箱	授权 IMAP/SMTP	VENDOR_DOC	https://consumer.huawei.com/cn/support/content/zh-cn15872099/	华为客户端支持文档明确163邮箱授权协议；非网易官方。	
+APP-0151	126邮箱	邮箱	IMAP/SMTP 候选	THIRD_PARTY_DOC	https://www.feiyanchat.com/docs/zh-CN/init-setting/access/social-media/getEmailAuthorizationCode.html	第三方文档提到126；待网易官方确认。	
+APP-0157	Microsoft Outlook	邮箱	Outlook VBA 对象模型	OFFICIAL_DOC	https://learn.microsoft.com/en-us/office/vba/api/overview/Outlook/object-model	本地对象接口；具体客户端版本（经典/新版）另核。	
+APP-0169	Microsoft Word	办公、文件编辑与文档协作	Office COM 调用示例	SOURCE_INTERVAL	https://github.com/mhammond/pywin32/blob/main/com/win32com/test/testMSOffice.py#L1-L184	COM 示例实际声明 Word/Excel 已安装前提；不是离线文件编辑。	311d8888ad7a4204cce6bbc170bab20c1f7de3e5
+APP-0170	Microsoft Excel	办公、文件编辑与文档协作	Office COM 调用示例	SOURCE_INTERVAL	https://github.com/mhammond/pywin32/blob/main/com/win32com/test/testMSOffice.py#L1-L184	同一文件也涉及 Excel 对象自动化，不重复计源码文件。	311d8888ad7a4204cce6bbc170bab20c1f7de3e5
+APP-0170	Microsoft Excel	办公、文件编辑与文档协作	Excel VBA 对象模型	OFFICIAL_DOC	https://learn.microsoft.com/nl-nl/office/VBA/api/overview/excel/object-model	官方对象属性、方法、事件；本地 Office 版本需考虑。	
+APP-0176	WPS Office	办公、文件编辑与文档协作	桌面 WPS 客户端 JS API / COM 加载项	OFFICIAL_DOC	https://open.wps.cn/documents/app-integration-dev/wps365/client/wpsoffice/jsapi/wps/Application/member/COMAddIns	官方客户端 Application 对象、COMAddIns 集合；具体文档、表格、演示对象待细查。	
+APP-0177	腾讯文档	办公、文件编辑与文档协作	企业文档集成 API	OFFICIAL_PRODUCT_LEAD	https://www.tencent.com/zh-cn/products/tencent-docs/	腾讯官方产品页声称账号、网盘、管理、API 集成；尚未取得具体端点文档。	
+APP-0184	LibreOffice Writer	办公、文件编辑与文档协作	LibreOffice UNO SDK	OFFICIAL_DOC	https://api.libreoffice.org/	官方 UNO 组件模型；独立于每个 GUI 操作插件。	
+APP-0185	LibreOffice Calc	办公、文件编辑与文档协作	LibreOffice UNO SDK	OFFICIAL_DOC	https://api.libreoffice.org/	官方 UNO 组件模型；独立于每个 GUI 操作插件。	
+APP-0186	LibreOffice Impress	办公、文件编辑与文档协作	LibreOffice UNO SDK	OFFICIAL_DOC	https://api.libreoffice.org/	官方 UNO 组件模型；独立于每个 GUI 操作插件。	
+APP-0204	Obsidian	笔记、知识管理、阅读与研究	Obsidian Vault API	OFFICIAL_DOC	https://docs.obsidian.md/plugins/vault	官方 Vault 文件/目录抽象；外部 Markdown 读写另行核对。	
+APP-0207	Joplin	笔记、知识管理、阅读与研究	Joplin 本地数据 HTTP API	OFFICIAL_DOC	https://joplinapp.org/help/api/	官方数据访问：笔记、本子、标签、附件等。	
+APP-0300	OpenAI Codex	AI 对话、模型、Agent 与本地推理	Codex exec CLI	SOURCE_INTERVAL	https://github.com/openai/codex/blob/main/codex-rs/exec/src/main.rs#L1-L61	CLI 或 app-server 原生协议入口；不是云端 ChatGPT 消费者会话。	07fe5175a1a5f3c034a8b4be79080f1a3a2afc8a
+APP-0300	OpenAI Codex	AI 对话、模型、Agent 与本地推理	Codex app-server 协议	DOC_INTERVAL	https://github.com/openai/codex/blob/main/codex-rs/app-server/README.md#L1-L220	CLI 或 app-server 原生协议入口；不是云端 ChatGPT 消费者会话。	eb7efa052688c73d76d25f3ffb551155771ad11a
+APP-0301	Claude Code	AI 对话、模型、Agent 与本地推理	Claude Code CLI 文档	DOC_INTERVAL	https://github.com/anthropics/claude-code/blob/main/README.md#L1-L72	项目文档声明；后续具体接口/API 与操作核证。	70754c523454ad5fd94e5ef910cc347cf69e6f6b
+APP-0305	Hermes Agent	AI 对话、模型、Agent 与本地推理	Hermes Agent 文档	DOC_INTERVAL	https://github.com/NousResearch/hermes-agent/blob/main/README.md#L1-L220	项目文档声明；后续具体接口/API 与操作核证。	0bb5282dcf5b0daa162a5d843782eb39e5da0499
+APP-0306	OpenClaw	AI 对话、模型、Agent 与本地推理	OpenClaw 文档	DOC_INTERVAL	https://github.com/openclaw/openclaw/blob/main/README.md#L1-L220	项目文档声明；后续具体接口/API 与操作核证。	75f5456e7ed3d0e615e7e5655bd5f2d5a949f239
+APP-0307	OpenCode	AI 对话、模型、Agent 与本地推理	OpenCode 文档	DOC_INTERVAL	https://github.com/anomalyco/opencode/blob/dev/README.md#L1-L116	项目文档声明；后续具体接口/API 与操作核证。	0184babab2f1daa14beeb0f15af1ca3c8534933e
+APP-0336	VS Code	开发工具、代码、终端与基础设施	VS Code 上游文档	DOC_INTERVAL	https://github.com/microsoft/vscode/blob/main/README.md#L1-L76	项目文档声明；后续具体接口/API 与操作核证。	b7770cecdd10433d6e7f072a3e2adf2f41bbedc2
+APP-0349	Notepad++	开发工具、代码、终端与基础设施	应用消息/扩展接口	SOURCE_INTERVAL	https://github.com/notepad-plus-plus/notepad-plus-plus/blob/master/PowerEditor/src/MISC/PluginsManager/Notepad_plus_msgs.h#L1-L220	已读源文件区间，具体端到端动作仍需验收。	87fa582507147d8bc39488b1f9d0d782586634bb
+APP-0383	Everything	开发工具、代码、终端与基础设施	Everything CLI 文档	DOC_INTERVAL	https://github.com/voidtools/ES/blob/main/README.md#L1-L220	Everything 官方 CLI，源码注释标明 IPC，文档列出查询及输出参数。	5327d5ae5f53124971b8a45927dfc98ae1d6cd06
+APP-0383	Everything	开发工具、代码、终端与基础设施	Everything CLI / IPC	SOURCE_INTERVAL	https://github.com/voidtools/ES/blob/main/src/es.c#L1-L220	Everything 官方 CLI，源码注释标明 IPC，文档列出查询及输出参数。	678767bece06c67f71f3ba0cbeec7e0f1eb4a01f
+APP-0388	Google Chrome	浏览器及网页环境	CDP Go 库文档	DOC_INTERVAL	https://github.com/chromedp/chromedp/blob/main/README.md#L1-L220	项目文档声明；后续具体接口/API 与操作核证。	9976cae43ef11ada9f0c62c61a45ce22525709ae
+APP-0388	Google Chrome	浏览器及网页环境	浏览器 Agent CLI 入口	SOURCE_INTERVAL	https://github.com/browser-use/browser-use/blob/main/browser_use/cli.py#L1-L220	已读源文件区间，具体端到端动作仍需验收。	54cb99084c1cf1f59734a9e8cbdb07416d94f266
+APP-0388	Google Chrome	浏览器及网页环境	Chrome DevTools Target	OFFICIAL_DOC	https://chromedevtools.github.io/devtools-protocol/tot/Target/	目标发现与会话协议，按浏览器版本核验。	
+APP-0388	Google Chrome	浏览器及网页环境	Chrome debugger 扩展 transport	OFFICIAL_DOC	https://developer.chrome.com/docs/extensions/reference/api/debugger	官方调试扩展 transport 与声明权限。	
+APP-0390	Firefox	浏览器及网页环境	Gecko WebDriver 项目文档	DOC_INTERVAL	https://github.com/mozilla/geckodriver/blob/master/README.md#L1-L85	WebDriver HTTP 对接说明；非 Firefox CDP。	7d117e78bbe152d2a23e23e90c410cb56e598d26
+APP-0390	Firefox	浏览器及网页环境	Firefox WebDriver BiDi	OFFICIAL_DOC	https://source.firefox.dev/docs/remote/Prefs.html	当前官方文档指出 Firefox 已结束 CDP 支持，141移除旧配置；BiDi 主线。	
+APP-0396	Chromium	浏览器及网页环境	Chrome DevTools Target	OFFICIAL_DOC	https://chromedevtools.github.io/devtools-protocol/tot/Target/	目标发现与会话协议，按浏览器版本核验。	
+APP-0408	Adobe Photoshop	设计、图像、视频、音频创作	官方 UXP 文档	DOC_INTERVAL	https://github.com/AdobeDocs/uxp-photoshop/blob/main/src/pages/ps-reference/classes/document.md#L1-L220	官方应用内对象模型文档，依赖目标软件支持的 UXP 环境。	813a2192e8b3ab0c1e8199847e797c1fbcf7a36a
+APP-0408	Adobe Photoshop	设计、图像、视频、音频创作	Photoshop UXP/DOM	OFFICIAL_DOC	https://developer.adobe.com/photoshop/uxp/ps_reference	官方应用扩展文档，DOM 对象与受支持命令。	
+APP-0411	Adobe Premiere Pro	设计、图像、视频、音频创作	官方 UXP 文档	DOC_INTERVAL	https://github.com/AdobeDocs/uxp-premiere-pro/blob/main/src/pages/ppro-reference/classes/sequence.md#L1-L220	官方应用内对象模型文档，依赖目标软件支持的 UXP 环境。	0d9ac0d4223bcacb950f77b366db91aa060efa67
+APP-0415	DaVinci Resolve	设计、图像、视频、音频创作	DaVinci Resolve 原厂支持入口	OFFICIAL_PRODUCT_LEAD	https://www.blackmagicdesign.com/support	仅官方支持/手册入口，未定位 scripting 端点。	
+APP-0417	剪映 (CapCut)	设计、图像、视频、音频创作	本地草稿文件生成编辑	SOURCE_INTERVAL	https://github.com/GuanYixuan/pyJianYingDraft/blob/main/pyJianYingDraft/script_file.py#L1-L150	ScriptFile 类有轨道/片段/模板组合与 JSON 序列化入口。	7770981d77ec98a977961f2bb9b443784de45634
+APP-0417	剪映 (CapCut)	设计、图像、视频、音频创作	Windows 客户端导出操作	SOURCE_INTERVAL	https://github.com/GuanYixuan/pyJianYingDraft/blob/main/pyJianYingDraft/jianying_controller.py#L1-L220	UI 自动化导出控制器；已读开头及控件定位，未证无焦点。	8c03f72cc049a6a52db0701adebb7b68aee42835
+APP-0417	剪映 (CapCut)	设计、图像、视频、音频创作	国际版 CapCut 草稿文件	SOURCE_INTERVAL	https://github.com/GuanYixuan/pyCapCut/blob/main/pycapcut/script_file.py#L1-L220	素材与草稿文件结构；国际版与剪映版本兼容性待实测。	2e7e7a9f9c49ea1f087e2dc4091464609890d57b
+APP-0417	剪映 (CapCut)	设计、图像、视频、音频创作	CapCut 草稿生成项目文档	PROJECT_DOC	https://pypi.org/project/pycapcut/	草稿编辑工具，生成后由客户端打开导出；不等于通用编辑器 API。	
+APP-0440	OBS Studio	设计、图像、视频、音频创作	OBS WebSocket 场景接口	SOURCE_INTERVAL	https://github.com/obsproject/obs-websocket/blob/master/src/requesthandler/RequestHandler_Scenes.cpp#L1-L220	WebSocket 请求处理器文件与源码区间；需要目标 OBS、许可与本地会话。	a0ed78b0f5877faf08d5c0b6824d8cabc9a1ce26
+APP-0440	OBS Studio	设计、图像、视频、音频创作	OBS WebSocket 录制接口	SOURCE_INTERVAL	https://github.com/obsproject/obs-websocket/blob/master/src/requesthandler/RequestHandler_Record.cpp#L1-L220	WebSocket 请求处理器文件与源码区间；需要目标 OBS、许可与本地会话。	e2ad3e2c4fb1e201a6163640f1fcc6dde3b0b156
+APP-0462	网易云音乐	音乐、播客与播放器	网易云音乐第三方项目历史风险	HISTORICAL_LEAD	https://www.ithome.com/0/746/942.htm	报道旧 NeteaseCloudMusicApi 停维护，避免选已删除代码当成熟方案；非当前所有 fork 状态证明。	
+APP-0463	QQ音乐	音乐、播客与播放器	QQ音乐开发者文档线索	THIRD_PARTY_DOC	https://context7.com/websites/developer_y_qq_doc	第三方目录指向 QQ音乐开发者文档，尚未直接核验官方内容。	
+APP-0469	Spotify	音乐、播客与播放器	Spotify REST SDK	SOURCE_INTERVAL	https://github.com/spotipy-dev/spotipy/blob/master/spotipy/client.py#L1-L220	已读源文件区间，具体端到端动作仍需验收。	e7bd2b2b9daef6d80c309480c64b0533e61b796b
+APP-0469	Spotify	音乐、播客与播放器	Spotify REST	OFFICIAL_DOC	https://developer.spotify.com/personal/documentation/web-api	官方目录：搜索、歌单、播放控制；授权与账户要求。	
+APP-0470	Apple Music	音乐、播客与播放器	Apple Music provider	SOURCE_INTERVAL	https://github.com/music-assistant/server/blob/dev/music_assistant/providers/apple_music/__init__.py#L1-L36	仅服务 provider 入口/初始化；实际 API、用户资格与授权播放需继续确认；不采用 DRM 绕过。	08021dac80b772d78fc6b44e49ce079c241f3c87
+APP-0471	YouTube Music	音乐、播客与播放器	YouTube Music provider	SOURCE_INTERVAL	https://github.com/music-assistant/server/blob/dev/music_assistant/providers/ytmusic/__init__.py#L1-L220	仅服务 provider 入口/初始化；实际 API、用户资格与授权播放需继续确认；不采用 DRM 绕过。	8943b4070c6a942afb14b62a2fa9d2d86784a595
+APP-0473	Deezer	音乐、播客与播放器	Deezer provider	SOURCE_INTERVAL	https://github.com/music-assistant/server/blob/dev/music_assistant/providers/deezer/__init__.py#L1-L23	仅服务 provider 入口/初始化；实际 API、用户资格与授权播放需继续确认；不采用 DRM 绕过。	bcb786cde49d389847170289cde787a09ec93f14
+APP-0474	Tidal	音乐、播客与播放器	Tidal provider	SOURCE_INTERVAL	https://github.com/music-assistant/server/blob/dev/music_assistant/providers/tidal/__init__.py#L1-L21	仅服务 provider 入口/初始化；实际 API、用户资格与授权播放需继续确认；不采用 DRM 绕过。	4e622ec8a0e343e7b51547c76af96ad07aa08bb9
+APP-0482	VLC	音乐、播客与播放器	VLC 原生播放 CLI	SOURCE_INTERVAL	https://github.com/videolan/vlc/blob/master/modules/control/cli/player.c#L1-L220	CLI 播放/列表模块含状态回调或列表操作逻辑；播放器版本实测。	ceb7f4d9393a9ac6bdb0899cd446ba1a436354b3
+APP-0482	VLC	音乐、播客与播放器	VLC 播放列表 CLI	SOURCE_INTERVAL	https://github.com/videolan/vlc/blob/master/modules/control/cli/playlist.c#L1-L220	CLI 播放/列表模块含状态回调或列表操作逻辑；播放器版本实测。	b305bbcbfdf8c3050abd8689a27a033620ef1715
+APP-0482	VLC	音乐、播客与播放器	VLC CLI	VENDOR_DOC	https://manpages.debian.org/trixie/vlc-bin/vlc.1.en.html	Debian 软件包手册，非原厂文档；CLI 可播放指定文件/流。	
+APP-0568	Windows 文件资源管理器	系统、文件管理、远程控制与设备	文件操作 Shell COM 示例	SOURCE_INTERVAL	https://github.com/mhammond/pywin32/blob/main/com/win32comext/shell/demos/IFileOperationProgressSink.py#L1-L179	Shell 文件操作事件/接口示例。	e7665d0419fa82b7ca921d72e46439590c168f2a
+APP-0583	7-Zip	系统、文件管理、远程控制与设备	7-Zip 原生 CLI	SOURCE_INTERVAL	https://github.com/ip7z/7zip/blob/main/CPP/7zip/UI/Console/Main.cpp#L1-L220	已读源文件区间，具体端到端动作仍需验收。	34636cf8680db425fda4593fd5944874fc50ccfb
+APP-0583	7-Zip	系统、文件管理、远程控制与设备	7-Zip CLI 文档镜像	THIRD_PARTY_DOC	https://7zip.bugaco.com/7zip/MANUAL/cmdline/index.htm	镜像手册列出命令行版本，结合源码验证；非原厂域名。	
+APP-0584	WinRAR	系统、文件管理、远程控制与设备	RAR 命令行模式	OFFICIAL_DOC	https://www.win-rar.com/cmd-shell-mode.html?L=15	官方 rar.exe CLI；与 GUI 格式能力不完全相同。	
+APP-0614	Steam	游戏平台、游戏库与非游戏内管理	Steamworks REST	OFFICIAL_DOC	https://partner.steamgames.com/doc/webapi_overview	官方公开/授权 Web API，聚焦库与信息，不做游戏内操作。	
