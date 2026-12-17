@@ -1,0 +1,39 @@
+route_id	mechanism	control_layer	parallel_background_hypothesis	boundary	source_leads
+R01	正式 API / OpenAPI / REST	原生业务请求	浏览器/桌面均不必参与（接口支持时）	OAuth、账号/组织授权；API 不等于全部客户端功能	https://open.douyin.com/platform/resource/docs/ability/content-management/douyin-publish-solution ; https://docs.github.com/en/rest
+R02	官方 SDK / 本地库	原生进程调用	通常不占用户光标	平台许可、SDK支持及权限	https://github.com/tencent-connect/dsh-qqbot ; https://github.com/OpenAPITools/openapi-generator
+R03	正式命令行 CLI	原生进程/worker	通常独立执行	已安装可用工具；目标 CLI 功能范围	https://github.com/jackwener/opencli ; https://github.com/HKUDS/CLI-Anything
+R04	文件格式读写/文档 SDK	本地文件操作	不占用 UI	文档格式和文件锁；保留原始格式	https://github.com/jgm/pandoc ; https://github.com/FFmpeg/FFmpeg
+R05	本地对象模型 COM/OLE/Automation	桌面应用语义接口	按具体对象模型，通常不需要鼠标	Office 和暴露 automation 的软件；可能要求进程/UI 生命周期	https://learn.microsoft.com/en-us/office/vba/language/concepts/getting-started/understanding-automation ; https://github.com/mhammond/pywin32
+R06	应用内扩展/官方脚本 API	Atlas 自身桥接到受支持应用接口	取决于应用	仅正式扩展点；不要求用户独立安装来源项目；需要目标应用	https://github.com/ChromeDevTools/chrome-devtools-mcp
+R07	MCP/A2A/工具 schema 转原生函数	能力注册/发现/调用	传输独立于 UI	MCP 是协议不是后台控制实现；参考后内置服务	https://github.com/modelcontextprotocol/servers ; https://github.com/cnoe-io/openapi-mcp-codegen
+R08	CDP targeting	浏览器结构化控制	可针对 tab/target；具体页面和动作限制	Chromium profile/target/授权；不保证最小化页面原生输入	https://github.com/ChromeDevTools/chrome-devtools-mcp ; https://github.com/chromedp/chromedp ; https://github.com/Tencent/BrowserSkill
+R09	浏览器扩展 transport	Chrome debugger、DOM/AX	可通过真实已授权浏览器 session；并行需所有权	扩展权限和站点限制	https://developer.chrome.com/docs/extensions/reference/api/debugger ; https://github.com/anomalyco/browse
+R10	WebDriver/Playwright/Puppeteer	浏览器 DOM/AX/输入/事件	独立 tab/context 可能并行	浏览器实现差异；native input 可见性按实际	https://github.com/microsoft/playwright ; https://github.com/puppeteer/puppeteer ; https://github.com/SeleniumHQ/selenium
+R11	WebMCP / 网页主动暴露工具	正式结构化网页能力	无需坐标操作	依赖支持标准的网站，版本演进	https://developer.chrome.com/docs/modern-web-guidance/guides/webmcp/webmcp ; https://github.com/opentiny/webmcp-sdk
+R12	已授权的网页操作记录/重放	浏览器内稳定动作序列	取决于页面与 transport	优先正式接口，记录授权流程；不采秘密或规避平台限制	https://github.com/browser-use/workflow-use ; https://github.com/anyforge/recordforge
+R13	DOM/AX 语义和可复用选择器	浏览器元素树	不依赖纯截图；交互是否后台需实测	动态 DOM、跨 frame、过期节点	https://github.com/browserbase/stagehand ; https://github.com/Alqemist-labs/agent_ferrum
+R14	Windows UI Automation UIA2/UIA3	操作系统语义树/Invoke/Value 等	部分控件不需要真实鼠标	Provider 暴露范围、控件模式及前景副作用	https://learn.microsoft.com/en-us/windows/desktop/winauto/entry-uiauto-win32 ; https://github.com/FlaUI/FlaUI ; https://github.com/pywinauto/pywinauto
+R15	MSAA / IAccessible / UIA raw	传统控件语义树	按控件可支持	老 Win32 或非标准控件；部分能力不完整	https://learn.microsoft.com/en-us/power-automate/desktop-flows/ui-elements
+R16	Java Access Bridge 等框架语义	Java 应用 UI	可能绕开纯鼠标坐标	具体框架、Java 配置、目标应用许可	https://github.com/gaozhao1989/pyjab
+R17	Win32 HWND 定向窗口消息	目标窗口输入	部分软件可后台接收	自绘、应用自身状态、用户正在操作的相同目标；不可万能	https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-postmessagew ; https://github.com/pithpusher/backdesk ; https://github.com/nothing-to-say-oh/dsh-winbg
+R18	现有真实键鼠/SendInput	前景输入兜底	占用用户输入，严格后台模式禁用	仅用户显式接管/隔离环境；不算后台	https://github.com/pywinauto/pywinauto ; https://github.com/tropeai/trope-cua
+R19	窗口捕获 PrintWindow/BitBlt	按 HWND 截图	部分窗口可遮挡捕获	最小化、黑帧、GPU、自绘窗口失败需明确	https://github.com/pithpusher/backdesk ; https://github.com/hecomi/uWindowCapture
+R20	Windows Graphics Capture	窗口或屏幕图像	有机会处理遮挡窗口；不是输入	最小化、DPI、OS 版本、受保护内容须核	https://learn.microsoft.com/windows/win32/api/windows.graphics.capture.interop/nf-windows-graphics-capture-interop-igraphicscaptureiteminterop-createforwindow ; https://github.com/robmikh/Win32CaptureSample ; https://github.com/NiiightmareXD/windows-capture
+R21	DXGI Desktop Duplication	显示器帧与脏区域	适合独立显示器画面；非独立 HWND Input	只保证桌面边界可见内容等适用范围	https://learn.microsoft.com/en-us/windows-hardware/drivers/display/desktop-duplication-api ; https://github.com/Tinsau/DXGIDesktopDuplication
+R22	OCR/视觉/GUI grounding	视觉补充+定位	需配合后台捕获与定向输入；视觉本身不能执行	不能将识别率等同于实机成功，不覆盖受保护画面	https://github.com/microsoft/OmniParser ; https://github.com/showlab/computer_use_ootb
+R23	Win32 CreateDesktop / hidden desktop	隔离 Win32 desktop object	有潜力不碰主桌面；适用性逐软件	不等于 Windows Task View virtual desktop，不切用户登录会话	https://github.com/pithpusher/backdesk ; https://github.com/xyjk0511/hidden-desktop
+R24	Windows 虚拟桌面/屏外窗口	窗口组织及宿主预览	仅隔离展示不保证独立输入	普通虚拟桌面未必独立焦点/显示；需单独实机	https://github.com/awa1231/NoActivateOperate
+R25	虚拟显示 IddCx	独立 monitor/frame	独立显示不等于独立鼠标键盘	驱动许可/签名/系统支持；先验证安装影响	https://learn.microsoft.com/en-us/windows-hardware/drivers/display/indirect-display-debugging ; https://github.com/microsoft/Windows-driver-samples ; https://github.com/LumaLinkDevTeam/LumaIddDriver
+R26	Child Session / RDP 独立会话	隔离登录会话	条件性并行	UU 远程在线不得切换；仅本地明确选择	https://learn.microsoft.com/en-us/windows/win32/termserv/child-sessions ; https://github.com/tropeai/trope-cua
+R27	VM / 容器 / VNC / RDP	完整隔离环境远程操控	隔离环境内输入可独立	额外资源、账号、授权、服务/网络；不要求普通任务用 VM	https://github.com/volkan-m/vnc-mcp-server ; https://github.com/wieslawsoltes/ParallelsSkill
+R28	安卓 AccessibilityService	Android 语义操作	依设备、窗口与权限；不等于虚拟屏	用户授予无障碍权限，应用暴露元素	https://github.com/youichi-uda/droidpilot ; https://github.com/4ier/a11y-bridge
+R29	ADB/UI Automator/Appium	Android UI 自动化	可按独立设备并行	调试授权，真实设备/模拟器能力差异	https://github.com/openatx/uiautomator2 ; https://github.com/appium/appium-uiautomator2-server
+R30	scrcpy / Android VirtualDisplay	手机 screen streaming/control	独立虚拟显示候选；需确认目标 App 能否在独立 Display	设备版本、权限、Android APIs；不套到 Windows	https://github.com/Genymobile/scrcpy ; https://github.com/android-notes/ShadowAuto ; https://github.com/ybblab/Droidance ; https://developer.android.com/reference/android/media/projection/MediaProjection
+R31	安卓模拟器/Waydroid	独立设备运行境	独立实例候选	资源、兼容性、宿主 OS 和授权	https://github.com/waydroid/waydroid ; https://github.com/appium/appium
+R32	跨平台 accessibility AX/AT-SPI	macOS/Linux 原生语义	参考跨平台抽象	不是 Windows 直接替代，系统权限与 compositor 差异	https://github.com/munimtechnologies/munim-computer-use ; https://github.com/MONTBRAIN/vadgr-computer-use
+R33	IM 官方 Bot/事件订阅/webhook	后台消息和主动触发	账号隔离可并行	需要平台授权，bot 与个人账号/群聊区别	https://core.telegram.org/bots/api ; https://github.com/tencent-connect/bot-docs ; https://github.com/xmanrui/dsh-im
+R34	标准数据协议/文件挂载	IMAP/SMTP、CalDAV/WebDAV、S3、网盘等	结构化资源访问，不依赖 GUI	权限、厂商支持、读取写入能力、协议适配	https://github.com/OpenListTeam/OpenList ; https://docs.dropboxapi.com/dropbox-api/docs/get-started/welcome
+R35	内容理解专用管线	字幕、ASR、真实画面、OCR、媒体 metadata	可对授权内容离线处理	访问授权/媒体格式，不能假冒实际观看	https://github.com/kdcadmin/dsh_douyin_tools ; https://github.com/JimmyLv/bibigpt-skill
+R36	主动 Agent 事件/定时与 durable workflow	长期任务、消息、计划、反馈	按资源并行；本身不是控制 transport	统一已有 Atlas 调度/事件层，用户配置预算	https://github.com/aureth-labs/dsh-aurabot ; https://github.com/usersx/dsh-automation-center
+R37	RPA/动作宏/录制重放	业务流程封装	取决于动作 transport	不能把录制成功当通用无焦点；复用动作路由	https://github.com/robotframework/robotframework ; https://github.com/robocorp/rpaframework
+R38	多端组合路由	API → browser → OS semantic → isolated GUI → visible takeover	按资源所有权选择路线	能力与证据表；避免自动越权及不安全回退	https://github.com/WindustH/atp ; https://github.com/cv-cat/catbus ; https://github.com/jackwener/opencli
