@@ -1,0 +1,7 @@
+app_id	app	method	url	boundary
+APP-0338	IntelliJ IDEA	CLI	 https://www.jetbrains.com/help/idea/working-with-the-ide-features-from-command-line.html	Open files/projects, diff, merge, format, inspect; not arbitrary GUI
+APP-0342	Rider	CLI	https://www.jetbrains.com/help/rider/Working_with_the_IDE_Features_from_Command_Line.html	IDE CLI; not arbitrary GUI
+APP-0369	DataGrip	Launcher	https://support.jetbrains.com/hc/en-us/articles/40502120460946-How-to-start-IDE-from-the-command-line	Launch only; further research
+APP-0351	Neovim	RPC	https://neovim.io/doc/user/remote/	Remote instance control; source and license review pending
+APP-0368	DBeaver	CLI	https://dbeaver.com/docs/dbeaver/Command-Line/	Connection, file, tabs, tasks; some PRO only
+APP-0368	DBeaver	Client scripting	https://dbeaver.com/docs/dbeaver/Client-Side-Scripting/	SQL editor commands; not arbitrary GUI
