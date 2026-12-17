@@ -62,3 +62,10 @@
 - [186 个新仓元数据](batch-04-priority-repositories.tsv)：仅证明上游记录和描述，非源码或实机验证。
 - [89 次搜索日志](batch-04-search-log.tsv)、[目录来源](batch-04-directory-sources.tsv)：原始检索和目录发现分卷保留；合并 4,457 条名称/线索，含重复谱系、非相关或未验证候选。
 - [第三批源码研究](batch-03-findings.md)、[源码账本](batch-03-source-evidence.tsv)、[32 项原生吸收候选](batch-03-native-absorption-matrix.tsv)：保留历史取证，Atlas 本机最新版可能已变化，不用于直接裁定缺口。
+
+## 第五批：常用软件优先，边查边归档
+
+- [第五批总览](batch-05-overview.md)：169 项软件、272 条来源路线记录，77 份源码/文档区间（10,002 返回文本行）。
+- [常用软件接入路线表](batch-05-common-app-routes.tsv)：按软件 ID 连接实际源文件、上游项目、官方文档，52 条源码区间关联、2 条项目文档、30 条官方文档、188 条文件树线索。
+- [816 项优先队列](batch-05-priority-queue.tsv)：258 个常用优先目标，其中 125 个已有本批路线记录；其余继续查。
+- [源码证据](batch-05-source-evidence.tsv)、[仓库清单](batch-05-repository-inventory.tsv)。候选来源与真实运行支持严格区分；后续使用 Atlas 最新代码判断原生吸收方式。
