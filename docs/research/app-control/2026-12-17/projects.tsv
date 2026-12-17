@@ -1,0 +1,83 @@
+id	category	project	priority	evidence	capabilities	limitation	url
+AC-001	DSH	aureth-labs/dsh-aurabot	P1	DOC	AI角色、QQ/B站消息、声音、人格与插件框架	DSH耦合；拆平台桥与主动事件逻辑	https://github.com/aureth-labs/dsh-aurabot
+AC-002	DSH	yupotian/dsh-aurabot-qq-fork	P1	DOC	QQ空间、B站字幕/评论、抖音独立浏览器/互动、记忆	与主仓有谱系关系；只吸收差异	https://github.com/yupotian/dsh-aurabot-qq-fork
+AC-003	DSH	AgelessGlitch/feiyu	P2	DOC	NapCat/OneBot与DSH桥接、微信通道、B站日程/日记	部分动态是草稿；不是完整运营	https://github.com/AgelessGlitch/feiyu
+AC-004	DSH	Britneycode/dsh-fish-soul	P2	INDEX	人格、按人记忆、QQ/B站/抖音、自主日程	插件目录线索，待源码复核	https://github.com/Britneycode/dsh-fish-soul
+AC-005	DSH	yuna78/dsh-plugin-yushe	P2	DOC	养鱼可视化配置、B站学习和互动	关注配置/生命周期	https://github.com/yuna78/dsh-plugin-yushe
+AC-006	DSH	YKY0521/dsh-yangyu	P2	INDEX	多角色独立记忆、QQ/微信机器人	镜像目录线索，待主仓复核	https://github.com/YKY0521/dsh-yangyu
+AC-007	DSH	Userluckytian/dsh-bili-workbench	P1	DOC	B站内容采集、素材库、AI成片、审核发布、互动	依赖bili-cli；避免重复搬运	https://github.com/Userluckytian/dsh-bili-workbench
+AC-008	DSH	kdcadmin/dsh_douyin_tools	P1	INDEX	抖音浏览、评论、点赞、发布ComfyUI成片	来自第三方插件目录的说明	https://github.com/kdcadmin/dsh_douyin_tools
+AC-009	DSH	luckui/dsh-livestream	P2	DOC	B站开播/OBS、弹幕、语音和礼物事件	直播相关侧线，不纳入UCCE主路由	https://github.com/luckui/dsh-livestream
+AC-010	DSH	XiaoZheBrother/dsh-live-studio	P2	DOC	B站直播弹幕、Live2D、TTS、直播账本	不自动开播；素材自备	https://github.com/XiaoZheBrother/dsh-live-studio
+AC-011	DSH	seiuna/dsh-bilibili-plugin	P1	DOC	搜索、视频摘要、评论/弹幕、历史/收藏、通知轮询	与bili-cli重叠，选缺口	https://github.com/seiuna/dsh-bilibili-plugin
+AC-012	DSH	XiaoyeCodes/dsh-bili-fish	P2	DOC	B站定时浏览、日报、评论和私信	偏角色运营；依赖登录	https://github.com/XiaoyeCodes/dsh-bili-fish
+AC-013	DSH	xmanrui/dsh-im	P1	LINK	微信/QQ/飞书/企微/钉钉等消息通道	由旧dsh-weixin迁移说明指向；需核主仓	https://github.com/xmanrui/dsh-im
+AC-014	DSH	liushutan/dsh-im-connect	P1	DOC	多即时通信桥接及授权	社区插件	https://github.com/liushutan/dsh-im-connect
+AC-015	DSH	dshworks/awesome-dsh-plugins	P2	DOC	DSH插件注册目录/发现	目录不是执行器	https://github.com/dshworks/awesome-dsh-plugins
+AC-016	统一平台	WindustH/atp	P0	SOURCE	Rust统一CLI/MCP/库；视频/社交/购物/网盘/音乐/出行	低星；crate声明≠全部可用；已读夸克模块	https://github.com/WindustH/atp
+AC-017	统一平台	cv-cat/catbus	P0	SOURCE	统一资源×动作、16平台注册、Web/App/PC声明、执行器	抖音/闲鱼App和PC明确planned；Web部分操作none	https://github.com/cv-cat/catbus
+AC-018	统一平台	jackwener/opencli	P0	DOC	170+站点适配器、浏览器原语、适配器开发	站点数为仓库声明；需逐能力核实	https://github.com/jackwener/opencli
+AC-019	统一平台	Panniantong/Agent-Reach	P1	DOC	社交/内容平台搜索和读取	只读，不能当发布工具	https://github.com/Panniantong/Agent-Reach
+AC-020	统一平台	epiral/bb-browser	P1	DOC	36平台103命令，复用浏览器登录态	与OpenCLI重叠；较老版本文档	https://github.com/epiral/bb-browser
+AC-021	统一平台	whiteguo233/OpenBiliClaw	P1	DOC	14个平台内容发现、兴趣与反馈	以内容发现为主；非全读写	https://github.com/whiteguo233/OpenBiliClaw
+AC-022	统一平台	fumingyang2004/Tulpa	P0	DOC	统一MCP接入QQ/微信资料/B站，读取字幕、抽帧、评论	微信明确不提供发送；B站测试中	https://github.com/fumingyang2004/Tulpa
+AC-023	统一平台	dreammis/social-auto-upload	P1	DOC	多平台图文/视频发布、CLI/Skill	作者平台授权与确认限制	https://github.com/dreammis/social-auto-upload
+AC-024	统一平台	dengyie/social-hub	P1	DOC	13个国内内容适配器、API与CDP通道/队列	测试数量是作者声明，非实机结果	https://github.com/dengyie/social-hub
+AC-025	统一平台	OmniGoAI/omnipost-skill	P2	DOC	40+平台发布入口	依赖单独OmniPost应用；不是完整开源后端	https://github.com/OmniGoAI/omnipost-skill
+AC-026	平台工具	kukemc/bili-cli	P0	DOC	80+命令、17个MCP工具；看视频、抽帧、评论、动态、投稿	项目明确不提供刷量/批量私信等；需账号授权	https://github.com/kukemc/bili-cli
+AC-027	平台工具	DavidBlon/douyin-agent	P0	DOC	Playwright独立Chrome、推荐、私信回复、评论、发布和看板	默认自动发布关闭；需要人工授权/验证	https://github.com/DavidBlon/douyin-agent
+AC-028	平台工具	xpzouying/xiaohongshu-mcp	P1	DOC	小红书登录、搜索、图文/视频发布、互动	非官方平台适配，需核实版本	https://github.com/xpzouying/xiaohongshu-mcp
+AC-029	平台工具	WrBug/douyin-agent-skill	P2	DOC	基于OpenCLI的抖音技能	依赖OpenCLI；旧官方CLI停更说法需独立核验	https://github.com/WrBug/douyin-agent-skill
+AC-030	平台工具	Subwoofer91/xianyu-mcp	P2	DOC	闲鱼/淘宝/京东/拼多多登录态商品搜索、详情	只读	https://github.com/Subwoofer91/xianyu-mcp
+AC-031	平台工具	EastMG/dsh-shopping-mcp	P2	DOC	淘宝/京东/拼多多官方联盟API聚合	账户凭证要求；mock不算可用	https://github.com/EastMG/dsh-shopping-mcp
+AC-032	平台工具	TonyWang-hub/mcp-cn-commerce	P2	DOC	多家电商商家只读经营数据	需要商家/API权限；PDD协议未齐	https://github.com/TonyWang-hub/mcp-cn-commerce
+AC-033	平台工具	OpenListTeam/OpenList	P1	DOC	网盘和存储统一接口、WebDAV	仅经过授权的驱动；各驱动读写不同	https://github.com/OpenListTeam/OpenList
+AC-034	平台工具	OpenListTeam/OpenList-Worker	P2	DOC	边缘运行的多存储聚合	不等于桌面服务；权衡部署	https://github.com/OpenListTeam/OpenList-Worker
+AC-035	平台工具	gitroomhq/postiz-app	P2	DOC	多平台内容运营、队列、API/CLI	AGPL；官方平台应用资质限制	https://github.com/gitroomhq/postiz-app
+AC-036	通信	NapNeko/NapCatQQ	P0	DOC	QQ协议/OneBot接入	非官方；效果依版本与平台规则	https://github.com/NapNeko/NapCatQQ
+AC-037	通信	SnowLuma/SnowLuma	P0	DOC	QQ/OneBot v11与管理界面	依赖QQ客户端及账号许可	https://github.com/SnowLuma/SnowLuma
+AC-038	通信	AstrBotDevs/AstrBot	P0	DOC	多IM/模型/插件/事件框架	AGPL；对照Atlas已有channels	https://github.com/AstrBotDevs/AstrBot
+AC-039	通信	Mai-with-u/MaiBot	P2	DOC	拟人化群聊、记忆和社交策略	GPL；非应用通用控制	https://github.com/Mai-with-u/MaiBot
+AC-040	通信	cluic/wxauto	P1	DOC	Windows原生微信收发消息	UI版本依赖；不宣称无焦点	https://github.com/cluic/wxauto
+AC-041	通信	RungePei/wechat-mcp	P1	DOC	微信4.1+聊天/通讯录/朋友圈；pywinauto/UIA	作者特定实测版本；不是协议直连	https://github.com/RungePei/wechat-mcp
+AC-042	通信	thisnick/agent-wechat	P2	DOC	第三方微信客户端/CLI/API	协议/账号范围待核验	https://github.com/thisnick/agent-wechat
+AC-043	通信	koishijs/koishi	P1	DOC	跨平台机器人与适配器、Satori	协议整合；非任意个人账号操控	https://github.com/koishijs/koishi
+AC-044	通信	nonebot/nonebot2	P1	DOC	事件/协议/机器人适配器	需对照已支持的适配与协议	https://github.com/nonebot/nonebot2
+AC-045	通信	satori.chat	P1	STANDARD	统一消息/会话/事件协议与SDK	协议标准，不直接承诺平台能力	https://satori.chat/en-US/sdk/
+AC-046	通信	onebots	P2	INDEX	多平台多协议机器人桥（OneBot/Satori/Milky等）	项目官网声明20+适配；GitHub主仓待定位	https://onebots.pages.dev/en/
+AC-047	接口生成	kalil0321/reverse-api-engineer	P0	DOC	HAR观测生成类型化API客户端	只适合授权、已观察到且验证过的接口	https://github.com/kalil0321/reverse-api-engineer
+AC-048	接口生成	unbrowse-ai/unbrowse	P0	DOC	网站操作学习/复用接口；本地节点	README/版本演进较快，核本地/托管边界	https://github.com/unbrowse-ai/unbrowse
+AC-049	接口生成	n1byn1kt/apitap	P0	SOURCE	能力skill文件、schema drift、HTTP replay、响应限制	未知站点不能保证有效；授权接口优先	https://github.com/n1byn1kt/apitap
+AC-050	接口生成	lonexreb/site2cli	P1	DOC	网站到CLI/OpenAPI/MCP的转换	需确认生成质量	https://github.com/lonexreb/site2cli
+AC-051	接口生成	4ier/neo	P1	DOC	浏览器扩展观测、结构化API目录/执行	早期候选	https://github.com/4ier/neo
+AC-052	接口生成	alexknowshtml/peek-api	P1	DOC	网页接口观测与目录	需核凭证隔离	https://github.com/alexknowshtml/peek-api
+AC-053	接口生成	browserbase/skills	P0	SOURCE	browser-trace / browser-to-api；OpenAPI3.1、客户端、覆盖报告	仅采样推断；不是官方合同	https://github.com/browserbase/skills
+AC-054	接口生成	HKUDS/CLI-Anything	P0	DOC	从软件源码构建CLI harness及CLI-Hub	需要源码/原生接口，不是任意闭源软件万能	https://github.com/HKUDS/CLI-Anything
+AC-055	流程学习	HKUDS/CLI-Anything#macrocli	P0	SOURCE	MacroRuntime多后端路由/前后置条件/复用宏	子模块非独立仓；避免重写现有路由	https://github.com/HKUDS/CLI-Anything/tree/main/macrocli
+AC-056	流程学习	vitalops/opendesk	P0	DOC	桌面操作录制、编译、回放、失效修补	关注无模型回放；无焦点需实测	https://github.com/vitalops/opendesk
+AC-057	流程学习	browser-use/workflow-use	P1	INDEX	参数化浏览器操作录制及失败兜底	第三方目录转述待主仓源文件复核	https://github.com/browser-use/workflow-use
+AC-058	流程学习	OthmaneBlial/FreeComputerUse	P1	DOC	本地Playwright操作学习、回放、变更修复	报告的性能是作者实验	https://github.com/OthmaneBlial/FreeComputerUse
+AC-059	流程学习	builtbystef/step-by-step	P1	DOC	语义录制、隔离worker、版本、人工接管	早期开发未稳定	https://github.com/builtbystef/step-by-step
+AC-060	流程学习	V-rider/openskills-recorder	P1	DOC	操作转skill.json、参数化Playwright回放	低星早期项目	https://github.com/V-rider/openskills-recorder
+AC-061	桌面	vercel-labs/agent-desktop	P0	SOURCE	跨平台无障碍树+ref/JSON；Windows UIA3实验	传统机制完善，不是新万能协议；所读实验特定环境	https://github.com/vercel-labs/agent-desktop
+AC-062	桌面	tropeai/trope-cua	P0	DOC	定向后台桌面操作、MCP/CLI	已有UCCE研究候选，需差异审查	https://github.com/tropeai/trope-cua
+AC-063	桌面	0xpolarzero/electron-agent-tools	P1	DOC	Electron CDP接入和Playwright CLI	目标需可调试	https://github.com/0xpolarzero/electron-agent-tools
+AC-064	桌面	BeatAPI/BeatBrowser	P1	DOC	本地Chrome桥、扩展、远端Agent接入	云端FAST另有依赖，先本地	https://github.com/BeatAPI/BeatBrowser
+AC-065	桌面	vectora-foundry/native-devtools-mcp	P1	DOC	桌面/Android/CDP/ADB/OCR统一接口	常规能力集成，未证明无焦点	https://github.com/vectora-foundry/native-devtools-mcp
+AC-066	桌面	deploymenttheory/windows-mcp-server	P2	DOC	UIA/Windows输入/应用/PowerShell聚合	前台快照，不等于通用后台	https://github.com/deploymenttheory/windows-mcp-server
+AC-067	桌面	Shult/winctl-mcp	P2	DOC	Windows窗口/应用/桌面控制	未证明无焦点	https://github.com/Shult/winctl-mcp
+AC-068	手机	kilolonion/agent-vscreen	P0	DOC	Android虚拟显示器、无障碍/OCR、CLI/MCP/HTTP	Android11+，需Shizuku或Root	https://github.com/kilolonion/agent-vscreen
+AC-069	手机	pcedison/mika	P1	DOC	独立后台屏幕、浏览器、本地沙箱	公开beta；按设备测试	https://github.com/pcedison/mika
+AC-070	手机	jbaehova/pua-android	P0	DOC	ADB helper创建隐藏屏、语义UI与截图、交还控制	早期仅特定手机实测；无需安装APK/Root为作者声明	https://github.com/jbaehova/pua-android
+AC-071	手机	droidrun/mobilerun	P1	DOC	Android/iOS本地及云端设备、MCP/CLI/Python	并非所有app后台	https://github.com/droidrun/mobilerun
+AC-072	手机	alesav/tapium	P1	DOC	uiautomator2结构化JSON CLI	默认设备屏控制，不必然独立后台	https://github.com/alesav/tapium
+AC-073	手机	tanbro/uiautomator2-mcp-server	P1	DOC	Android UI树与操控MCP	需设备/模拟器	https://github.com/tanbro/uiautomator2-mcp-server
+AC-074	手机	freespirits/android-control-skill	P2	DOC	ADB结构化命令、应用生命周期、手势/屏幕	通用常规ADB	https://github.com/freespirits/android-control-skill
+AC-075	工具治理	NangoHQ/nango	P1	DOC	OAuth、API连接、同步与统一schema	平台/自托管边界按许可核查	https://github.com/NangoHQ/nango
+AC-076	工具治理	ComposioHQ/composio	P1	DOC	工具检索、授权、触发与SDK	开放SDK并非全后端开源；云能力不能当本地源码	https://github.com/ComposioHQ/composio
+AC-077	工具治理	GooeyAI/goosio	P1	DOC	开源SaaS连接器/OAuth/执行	覆盖范围须逐连接器验证	https://github.com/GooeyAI/goosio
+AC-078	工具治理	agentic-community/mcp-gateway-registry	P0	DOC	统一注册与检索/MCP网关/OpenAPI转工具	企业重型方案；只吸收必要机制	https://github.com/agentic-community/mcp-gateway-registry
+AC-079	工具治理	apify/mcpc	P1	DOC	MCP客户端、渐进式工具发现、持久连接	避免与Atlas MCP runtime重复	https://github.com/apify/mcpc
+AC-080	目录	zackchewa/awesome-china-mcp	P1	DOC	国内应用/官方MCP目录	索引不是平台实测	https://github.com/zackchewa/awesome-china-mcp
+AC-081	目录	UnderleveledBuilder/awesome-social-media-skills	P1	DOC	社交媒体工具/技能索引	注意fork、同源项目去重	https://github.com/UnderleveledBuilder/awesome-social-media-skills
+AC-082	标准	Chrome WebMCP	P0	STANDARD	网页作者主动提供结构化工具	拟议标准，API仍变化；不是对所有网页自动生效	https://developer.chrome.com/docs/ai/webmcp
