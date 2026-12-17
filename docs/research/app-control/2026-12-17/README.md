@@ -51,3 +51,14 @@
 - [batch-02-new-candidates.tsv](batch-02-new-candidates.tsv)：新增 11 条候选（AC-083—AC-093）。
 
 截至第二批累计 93 条研究记录。初始归档的 82 条统计保持不变，第二批另附，避免混淆文档级线索与源码证据。
+
+## 第三、四批：转向原生吸收与广泛收集
+
+**最新方向：先把外部技术路线、项目和软件目标收集齐，再研究源码；Atlas 当前代码差集由接手 Agent 基于本机最新 HEAD 做。**
+
+- [第四批总览](batch-04-overview.md)：最新研究范围和文件索引。
+- [816 项软件/服务候选目录](batch-04-software-catalog.tsv)：23 类，按证据等级区分候选与已有接口线索。
+- [38 种技术机制族](batch-04-control-methods.tsv)：原生 API、浏览器协议、Windows 语义/输入/捕获、隔离会话、移动端等。
+- [186 个新仓元数据](batch-04-priority-repositories.tsv)：仅证明上游记录和描述，非源码或实机验证。
+- [89 次搜索日志](batch-04-search-log.tsv)、[目录来源](batch-04-directory-sources.tsv)：原始检索和目录发现分卷保留；合并 4,457 条名称/线索，含重复谱系、非相关或未验证候选。
+- [第三批源码研究](batch-03-findings.md)、[源码账本](batch-03-source-evidence.tsv)、[32 项原生吸收候选](batch-03-native-absorption-matrix.tsv)：保留历史取证，Atlas 本机最新版可能已变化，不用于直接裁定缺口。
