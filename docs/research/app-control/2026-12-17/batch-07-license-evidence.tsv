@@ -1,0 +1,23 @@
+repo	license	license_path	license_blob_sha	read_interval	status	observation
+yuque/yuque-open-cli	MIT	https://github.com/yuque/yuque-open-cli/blob/main/LICENSE	2d501fcb84956411ed615e32b27f6618a12085a3	1-21	LICENSE_HEADER_READ	仅核验许可头/附加条件；不是最终法律意见
+jgraph/drawio-desktop	GPL-3.0	https://github.com/jgraph/drawio-desktop/blob/dev/LICENSE	f288702d2fa16d3cdf0035b15a9fcbc552cd88e7	1-35	LICENSE_HEADER_READ	仅核验许可头/附加条件；不是最终法律意见
+zai-org/ZCode	Apache-2.0	https://github.com/zai-org/ZCode/blob/main/LICENSE	550d8df4cfc74878663a511caa97852f15fd9592	1-35	LICENSE_HEADER_READ	仅核验许可头/附加条件；不是最终法律意见
+deepseek-ai/deepseek-harness	MIT	https://github.com/deepseek-ai/deepseek-harness/blob/master/LICENSE	c1f7a78e89e4e4dc7b86664c3b3c76eb5eee1785	1-21	LICENSE_HEADER_READ	仅核验许可头/附加条件；不是最终法律意见
+staronelabs/windsurf-cli	未核实	LICENSE			FETCH_FAILED	未确认许可证，不允许直接复制
+cline/cline	Apache-2.0	https://github.com/cline/cline/blob/main/LICENSE	05ae14a377caf4df24e26edde0c4f7b22ef3ef30	1-35	LICENSE_HEADER_READ	仅核验许可头/附加条件；不是最终法律意见
+Aider-AI/aider	未核实	LICENSE			FETCH_FAILED	未确认许可证，不允许直接复制
+open-webui/open-webui	Open WebUI License（有品牌等附加条件）	https://github.com/open-webui/open-webui/blob/main/LICENSE	99f39e7feff29c93342877adad2d5c15e707444c	1-35	LICENSE_HEADER_READ	仅核验许可头/附加条件；不是最终法律意见
+langgenius/dify	modified Apache-2.0（附加条件）	https://github.com/langgenius/dify/blob/main/LICENSE	329ee302875f292fdd11e12e830562d0be9ade1c	1-22	LICENSE_HEADER_READ	仅核验许可头/附加条件；不是最终法律意见
+coze-dev/coze-js	MIT	https://github.com/coze-dev/coze-js/blob/main/LICENSE	6a84ba97d6312b74bb993ba35da82023ff23f1bf	1-21	LICENSE_HEADER_READ	仅核验许可头/附加条件；不是最终法律意见
+n8n-io/n8n	未核实	LICENSE			FETCH_FAILED	未确认许可证，不允许直接复制
+CherryHQ/cherry-studio-website	未核实	LICENSE			FETCH_FAILED	未确认许可证，不允许直接复制
+legendary-gl/legendary	GPL-3.0	https://github.com/legendary-gl/legendary/blob/master/LICENSE	f288702d2fa16d3cdf0035b15a9fcbc552cd88e7	1-35	LICENSE_HEADER_READ	仅核验许可头/附加条件；不是最终法律意见
+CollapseLauncher/Collapse	MIT	https://github.com/CollapseLauncher/Collapse/blob/main/LICENSE	6c2992e38b1d86b04f962a7e5096c8833d6408c0	1-21	LICENSE_HEADER_READ	仅核验许可头/附加条件；不是最终法律意见
+FooSoft/anki-connect	GPL-3.0-or-later	https://github.com/FooSoft/anki-connect/blob/master/LICENSE	6ca3647bf3b3866cbcbbdb8e51b0b37078ef2817	1-14	LICENSE_HEADER_READ	仅核验许可头/附加条件；不是最终法律意见
+home-assistant/core	未核实	LICENSE			FETCH_FAILED	未确认许可证，不允许直接复制
+XiaoMi/ha_xiaomi_home	专有受限许可：仅Home Assistant非商业用途，不授权其他软件	LICENSE			FETCH_FAILED	未确认许可证，不允许直接复制
+microsoft/calculator	MIT	https://github.com/microsoft/calculator/blob/main/LICENSE	8cb179cdb69492ba3b8285e61a67fc1fbfe82cb2	1-21	LICENSE_HEADER_READ	仅核验许可头/附加条件；不是最终法律意见
+rustdesk/rustdesk	未核实	LICENSE			FETCH_FAILED	未确认许可证，不允许直接复制
+qyhqiu/kuwoMusicApi	Apache-2.0	https://github.com/qyhqiu/kuwoMusicApi/blob/master/LICENSE	d382398c0d322d7ecb1ad1ae40f526bfb55c8fe0	1-35	LICENSE_HEADER_READ	仅核验许可头/附加条件；不是最终法律意见
+2wayne/PotPlayerPortable64	未核实	LICENSE			FETCH_FAILED	未确认许可证，不允许直接复制
+XiaoMi/ha_xiaomi_home	专有受限许可	custom_components/xiaomi_home/__init__.py	98a666fd0c2cb599443a2d6919aa196298bda2d1	1-22	SOURCE_LICENSE_HEADER_READ	仅HA非商业用途，不授权开发其他软件，禁止直接移植Atlas
