@@ -1,0 +1,13 @@
+repository	path	blob_sha	requested_lines	kind	observed	url
+cv-cat/catbus	src/core/registry.ts	85fc423c1cd7b47535ab0f634f2e301c0fe90d27	1-230	source	平台端、资源动作、支持程度、实现状态、懒加载执行器定义	https://github.com/cv-cat/catbus/blob/HEAD/src/core/registry.ts
+cv-cat/catbus	src/platforms/index.ts	bd97ca0733a8c9004e5cdd9b0d89414bf41a6031	1-140	source	16个平台注册，别名和规范ID索引	https://github.com/cv-cat/catbus/blob/HEAD/src/platforms/index.ts
+cv-cat/catbus	src/cli/exec.ts	c5d5db5e6565a69394993f5020774be927e6fab0	1-180	source	CLI与进程内界面共享验证、身份和执行器准备逻辑	https://github.com/cv-cat/catbus/blob/HEAD/src/cli/exec.ts
+n1byn1kt/apitap	src/replay/engine.ts	7969c6aeecec1a1548bcae93032f9b2fe336c8cc	1-180	source	结构化技能执行、参数、身份服务、响应预算、契约变化记录	https://github.com/n1byn1kt/apitap/blob/HEAD/src/replay/engine.ts
+vercel-labs/agent-desktop	probes/windows/FINDINGS.md	64cd7e5f6cadfdfa75fa539c96e9553e0c0aa46e	1-130	technical-report	Windows UIA3实验；特殊环境、最小化geometry、Electron初读与遮挡等；不代表新协议	https://github.com/vercel-labs/agent-desktop/blob/HEAD/probes/windows/FINDINGS.md
+WindustH/atp	Cargo.toml	b578725f413377639254f593afed902b0ca1bd83	1-140	manifest	Rust workspace/独立平台crate/feature；声明不是实测	https://github.com/WindustH/atp/blob/HEAD/Cargo.toml
+WindustH/atp	src/lib.rs	b61513aa5b6867d74534712016f89b5ca2ee31dd	1-230	source	公共平台trait、结构化类型、feature 导出；复用核心	https://github.com/WindustH/atp/blob/HEAD/src/lib.rs
+WindustH/atp	crates/atp-quark/src/lib.rs	b32dbbd4af8c12f96f933236231c6ec42f98313f	1-140	source	夸克平台文件、下载、分享、上传等模块声明和trait实现	https://github.com/WindustH/atp/blob/HEAD/crates/atp-quark/src/lib.rs
+cv-cat/catbus	src/platforms/douyin/index.ts	bc3198ee9a91bd8603df92f6adf16a3423c9ee6b	1-180	source	Web注册发布/评论/消息等；App/PC均planned，部分能力none；读写重试区别	https://github.com/cv-cat/catbus/blob/HEAD/src/platforms/douyin/index.ts
+cv-cat/catbus	src/platforms/xianyu/index.ts	27b3feeb39b675b0036d90f1b73c5b92dd90f060	1-140	source	Web商品详情/发布与消息；搜索none，App/PC planned	https://github.com/cv-cat/catbus/blob/HEAD/src/platforms/xianyu/index.ts
+HKUDS/CLI-Anything	macrocli/agent-harness/cli_anything/macrocli/README.md	e52ccbe93e96a44bb138d633e005ff965a1f9c0a	1-150	technical-doc	MacroRuntime选后端、校验前后置条件、native/file/semantic/visual/recovery	https://github.com/HKUDS/CLI-Anything/blob/HEAD/macrocli/agent-harness/cli_anything/macrocli/README.md
+browserbase/skills	skills/browser-to-api/SKILL.md	e87f208cd555961e9f9f7bca9f651af83a1d9a00	1-100	technical-doc	离线从浏览器记录推断OpenAPI3.1、客户端、样本及置信度	https://github.com/browserbase/skills/blob/HEAD/skills/browser-to-api/SKILL.md
