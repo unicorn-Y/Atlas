@@ -1,0 +1,63 @@
+repo	branch	license_metadata	stars_snapshot	tree_sha	returned_blobs	truncated	read_status	url
+tencent-connect/dsh-qqbot	main	MIT	687	3bbff4c9c738f57f9174c8a2f3fd9f66159c4c7a	309	false	TREE_RETURNED	https://github.com/tencent-connect/dsh-qqbot
+WindustH/atp	main	MIT	3	adfb90b477a79b677414eb2c1fcae4792cebc325	1801	false	TREE_RETURNED	https://github.com/WindustH/atp
+xmanrui/dsh-im	main	MIT	4115	608e46cfd8706754b518f9452ab912c60b88abae	1029	false	TREE_RETURNED	https://github.com/xmanrui/dsh-im
+corespeed-io/wechatbot	main	MIT	720	ea02fa9a2f8235d04b9a8b30e4e5f230685294c0	148	false	TREE_RETURNED	https://github.com/corespeed-io/wechatbot
+LAVARONG/wechat-automation-api	main	UNCONFIRMED	205	74b5d59f2d02c942530754a3fdad6130b7686af9	32	false	TREE_RETURNED	https://github.com/LAVARONG/wechat-automation-api
+larksuite/oapi-sdk-python	v2_main	MIT	580	2bff3fbf434a9b6514fc882f7e4bc36ade355bcf	12439	false	TREE_RETURNED	https://github.com/larksuite/oapi-sdk-python
+open-dingtalk/dingtalk-stream-sdk-python	main	MIT	183	8d8bb1c630848fee1ae8c7bdd11bc1b78097b611	31	false	TREE_RETURNED	https://github.com/open-dingtalk/dingtalk-stream-sdk-python
+cv-cat/catbus	master	MIT	719	bb994501c4945376bbcc78cd860e4a24cfcc09e9	1603	false	TREE_RETURNED	https://github.com/cv-cat/catbus
+discord/discord-api-docs	main	CC-BY-SA-4.0	6551	7cb2110e5f5ff5346f19c59afb7188e95c3bbaba	690	false	TREE_RETURNED	https://github.com/discord/discord-api-docs
+slackapi/python-slack-sdk	main	MIT	4023	e24d59fd896e84deeb749f62165e376b4eadee93	803	false	TREE_RETURNED	https://github.com/slackapi/python-slack-sdk
+python-telegram-bot/python-telegram-bot	master	GPL-3.0	29661	499388ba5796d348fc53880c7f13e764a2e4d372	1390	false	TREE_RETURNED	https://github.com/python-telegram-bot/python-telegram-bot
+tdlib/td	master	BSL-1.0	9386	ba53e6aefe05047ca11c476bfad519c5d580e7d5	1717	false	TREE_RETURNED	https://github.com/tdlib/td
+jackwener/opencli	main	Apache-2.0	33562	f0a9f7d2a4d5f59d7b03d0571075e4d8eaf20fec	2743	false	TREE_RETURNED	https://github.com/jackwener/opencli
+DavidBlon/douyin-agent	main	MIT	4	bfcc5a19f8f1631181eb72018ab9a921614c0343	118	false	TREE_RETURNED	https://github.com/DavidBlon/douyin-agent
+Alterssss/dsh-bili-whale	main	MIT	1196	e60852b303630764f3b74f9d36a16e825aeed3c3	294	false	TREE_RETURNED	https://github.com/Alterssss/dsh-bili-whale
+kukemc/bili-cli	main	MIT	449	20427e29d93c68043061946007ad0904003dc63e	109	false	TREE_RETURNED	https://github.com/kukemc/bili-cli
+googleapis/google-api-python-client	main	Apache-2.0	8997	271f4ccb45a60100f6f07c9a16250c09761e4118	9487	false	TREE_RETURNED	https://github.com/googleapis/google-api-python-client
+OpenListTeam/OpenList	main	AGPL-3.0	26249	b3061d87af4a3d1c0cf35f93f1634cd5e5c55f12	1035	false	TREE_RETURNED	https://github.com/OpenListTeam/OpenList
+rclone/rclone	master	MIT	61745	ef60470c51e7256375de14f0cf7276f2b32e230a	2858	false	TREE_RETURNED	https://github.com/rclone/rclone
+qbittorrent/qBittorrent	master	NOASSERTION	42791	0d3d2406d2cedda664ecee763cabba4b768ac8ca	1895	false	TREE_RETURNED	https://github.com/qbittorrent/qBittorrent
+transmission/transmission	main	NOASSERTION	15570	4c99ee734cd91797f003b66efc371c7e5915ece2	1689	false	TREE_RETURNED	https://github.com/transmission/transmission
+syncthing/syncthing	main	MPL-2.0	91781	f685b987280a4f07578ace610671947b80dd022d	946	false	TREE_RETURNED	https://github.com/syncthing/syncthing
+python-openxml/python-docx	master	MIT	5794	e45454602b53e8e572b179ccf1c91093ec9f4ed7	625	false	TREE_RETURNED	https://github.com/python-openxml/python-docx
+scanny/python-pptx	master	MIT	3616	278b47b1dedd5b46ee84c286e77cdfb0bf4594be	798	false	TREE_RETURNED	https://github.com/scanny/python-pptx
+obsidianmd/obsidian-api	master	MIT	2369	3dd534d82a0bba0cc383657c95d83fa351646d72	8	false	TREE_RETURNED	https://github.com/obsidianmd/obsidian-api
+obsidianmd/obsidian-sample-plugin	main	0BSD	4868	ee71d2aa2f69bf07f08e5ef04bc6c3de6357a093	19	false	TREE_RETURNED	https://github.com/obsidianmd/obsidian-sample-plugin
+makenotion/notion-sdk-js	main	MIT	5696	3a80c7bd3e3d672328d0fba66283c900d051fa8e	71	false	TREE_RETURNED	https://github.com/makenotion/notion-sdk-js
+logseq/logseq	master	AGPL-3.0	45919	7b80180ba1d07281ee27d7b22e689eeb4d8440dc	2263	false	TREE_RETURNED	https://github.com/logseq/logseq
+laurent22/joplin	dev	NOASSERTION	57657	46f308b5543c8293f97d928183f2bd394104aebd	8743	false	TREE_RETURNED	https://github.com/laurent22/joplin
+siyuan-note/siyuan	master	AGPL-3.0	47727	b490d02338e40b2e3b48f92120b0db8f63d99c82	8560	false	TREE_RETURNED	https://github.com/siyuan-note/siyuan
+openai/openai-python	main	Apache-2.0	32395	8ddbe48997da1719780deb1adf6272af44c217c9	2985	false	TREE_RETURNED	https://github.com/openai/openai-python
+anthropics/anthropic-sdk-python	main	Apache-2.0	4178	7258b8c478e7a40409afeaf5f6c34a95680a9d30	4164	false	TREE_RETURNED	https://github.com/anthropics/anthropic-sdk-python
+googleapis/python-genai	main	Apache-2.0	4153	a2c9ff2884f14507c3bbd4e677ca86fb5bb4f965	772	false	TREE_RETURNED	https://github.com/googleapis/python-genai
+ollama/ollama	main	MIT	190438	24ed293117bcd7f38404b8ad4d9db3fdc35febe2	2014	false	TREE_RETURNED	https://github.com/ollama/ollama
+PyGithub/PyGithub	main	LGPL-3.0	7826	c46b5024eb09a44294ebb16cd710b4d814d0af02	1552	false	TREE_RETURNED	https://github.com/PyGithub/PyGithub
+microsoft/terminal	main	MIT	105676	f444741976fd930311db6ab1f014642da62c5d0d	3682	false	TREE_RETURNED	https://github.com/microsoft/terminal
+PowerShell/PowerShell	master	MIT	56560	b7de1cb06e1eb7f7f05992bafb2c323d214d25e8	4579	false	TREE_RETURNED	https://github.com/PowerShell/PowerShell
+docker/cli	master	Apache-2.0	6174	d5f951c1cc4a3dbb219d33f26a78186b72cb2ac2	4092	false	TREE_RETURNED	https://github.com/docker/cli
+FFmpeg/FFmpeg	master	NOASSERTION	69672	56e11dfd4ee14ee9984f8bce58006dc173835445	12155	false	TREE_RETURNED	https://github.com/FFmpeg/FFmpeg
+mpv-player/mpv	master	NOASSERTION	38636	af46702b0501c33c3affee36bd0b2ea871528b83	915	false	TREE_RETURNED	https://github.com/mpv-player/mpv
+Tencent/BrowserSkill	main	MIT	11132	dc2214ca02a1ca1bc9cd9bc5655b0904b7a99b20	1412	false	TREE_RETURNED	https://github.com/Tencent/BrowserSkill
+pywinauto/pywinauto	master	BSD-3-Clause	6509	46b1b0ae8b6cc1a5cb066ada7f88e44677231a47	944	false	TREE_RETURNED	https://github.com/pywinauto/pywinauto
+microsoft/playwright	main	Apache-2.0	102715	d4b2d94168e1ccf49a2e1105cef3f2fec7f342a0	3132	false	TREE_RETURNED	https://github.com/microsoft/playwright
+FlaUI/FlaUI	main	MIT	3249	fd7cc64ab01908a0ae4cc7d05e704caa34f98d16	464	false	TREE_RETURNED	https://github.com/FlaUI/FlaUI
+openatx/uiautomator2	master	MIT	8588	5757c24c6b6c1d54151e475b76e6af1bb7242563	370	false	TREE_RETURNED	https://github.com/openatx/uiautomator2
+microsoft/Office-Addin-Samples		UNCONFIRMED			0	unknown	UNAVAILABLE	https://github.com/microsoft/Office-Addin-Samples
+winscp/winscp	master	NOASSERTION	4023	d31fc6439c75e538b100c0b316c3ba21cba31f43	2950	false	TREE_RETURNED	https://github.com/winscp/winscp
+MicrosoftDocs/VBA-Docs	main	CC-BY-4.0	525		0	unknown	METADATA_ONLY_OR_TREE_UNAVAILABLE	https://github.com/MicrosoftDocs/VBA-Docs
+microsoftgraph/microsoft-graph-docs-contrib	main	CC-BY-4.0	156		0	unknown	METADATA_ONLY_OR_TREE_UNAVAILABLE	https://github.com/microsoftgraph/microsoft-graph-docs-contrib
+ericgazoni/openpyxl	master	NOASSERTION	207	c55988e4904d4337ce4c35ab8b7dc305bca9de23	263	false	TREE_RETURNED	https://github.com/ericgazoni/openpyxl
+microsoft/vscode	main	MIT	194442		0	unknown	METADATA_ONLY_OR_TREE_UNAVAILABLE	https://github.com/microsoft/vscode
+vlc/vlc		UNCONFIRMED			0	unknown	UNAVAILABLE	https://github.com/vlc/vlc
+rclone/rclone-webui-react	master	MIT	1555	a3591344ab0317cffb4e769e5ed801bb30df587e	247	false	TREE_RETURNED	https://github.com/rclone/rclone-webui-react
+home-assistant/core	dev	Apache-2.0	92943		0	unknown	METADATA_ONLY_OR_TREE_UNAVAILABLE	https://github.com/home-assistant/core
+voidtools/Everything		UNCONFIRMED			0	unknown	UNAVAILABLE	https://github.com/voidtools/Everything
+TelegramMessenger/MTProxy	master	UNCONFIRMED	6967	96cfd2faeeb6f0c98a79b5d2c5f1dc94fdff3806	92	false	TREE_RETURNED	https://github.com/TelegramMessenger/MTProxy
+microsoft/winget-cli	master	MIT	26717	6fbe43b96503c669dbc4640806d6ef0067f65754	2951	false	TREE_RETURNED	https://github.com/microsoft/winget-cli
+microsoft/PowerToys	main	MIT	142442	fbf2433428819b5f9b6f847b7161d95c2397332c	10076	false	TREE_RETURNED	https://github.com/microsoft/PowerToys
+yt-dlp/yt-dlp	master	Unlicense	216135	484e9d210aa1133f5dd59c27276526089cdf71c2	1234	false	TREE_RETURNED	https://github.com/yt-dlp/yt-dlp
+NapNeko/NapCatQQ	main	UNCONFIRMED	12972	105f38e3ecb1428c147e0f9165f65f854233d988	1	false	TREE_RETURNED	https://github.com/NapNeko/NapCatQQ
+microsoftgraph/msgraph-sdk-python	main	MIT	637		0	unknown	METADATA_ONLY_OR_TREE_UNAVAILABLE	https://github.com/microsoftgraph/msgraph-sdk-python
+appium/appium	master	Apache-2.0	22344	1b3a9cc9487a88ada97ebcfa5f3e38fa8a2f1fa2	1138	false	TREE_RETURNED	https://github.com/appium/appium
