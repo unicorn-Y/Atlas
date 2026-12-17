@@ -1,0 +1,15 @@
+repo	default_branch	tree_response_sha	indexed_blob_paths	tree_truncated	metadata_license	license_notes	read_files	intervals	read_lines	repo_url
+aureth-labs/dsh-aurabot	v2	f09b025fe5ffb55ef200d3c080d2cdba85c78d40	1606	false	MIT	元数据许可；移植前核对具体文件及 vendor LICENSE	18	18	2775	https://github.com/aureth-labs/dsh-aurabot
+AgelessGlitch/feiyu	main	cd0e1c728fea6ec4cef3b599cd0bc8414d8275a7	76	false	MIT	元数据许可；移植前核对具体文件及 vendor LICENSE	6	7	998	https://github.com/AgelessGlitch/feiyu
+Britneycode/dsh-fish-soul	main	a7895b8998a553d924348b9645b36c8779a46d76	567	false	UNCONFIRMED	无根许可证，只有 vendored bridge LICENSE；仅独立重写	6	6	789	https://github.com/Britneycode/dsh-fish-soul
+yuna78/dsh-plugin-yushe	main	d0e6108ad91334d459f09065c90048433f9d400d	539	false	MIT	元数据许可；移植前核对具体文件及 vendor LICENSE	4	4	373	https://github.com/yuna78/dsh-plugin-yushe
+YKY0521/dsh-yangyu	main	8d58e7c3aeb68d2b46f1d913f4891c388da65923	31	false	MIT	元数据许可；移植前核对具体文件及 vendor LICENSE	5	5	655	https://github.com/YKY0521/dsh-yangyu
+Userluckytian/dsh-bili-workbench	main	11dfaf4b895294841f320925e08b1e292e9e9fcc	76	false	MIT	元数据许可；移植前核对具体文件及 vendor LICENSE	5	5	711	https://github.com/Userluckytian/dsh-bili-workbench
+kdcadmin/dsh_douyin_tools	main	5c3a644d3586d81e9473b14ad76b7776d7137b93	69	false	MIT	元数据许可；移植前核对具体文件及 vendor LICENSE	5	5	472	https://github.com/kdcadmin/dsh_douyin_tools
+luckui/dsh-livestream	main	6c2f405b5520bea932808c224ba9ca6d65f41756	153	false	NOASSERTION	实际根 LICENSE 为 MIT 代码；角色动画另许，不引入	4	4	365	https://github.com/luckui/dsh-livestream
+xmanrui/dsh-im	main	608e46cfd8706754b518f9452ab912c60b88abae	1029	false	MIT	元数据许可；移植前核对具体文件及 vendor LICENSE	13	13	1778	https://github.com/xmanrui/dsh-im
+liushutan/dsh-im-connect	main	2c050dd1357b857eb13e8f3b8b99118643f258ed	100	false	Apache-2.0	元数据许可；移植前核对具体文件及 vendor LICENSE	6	6	409	https://github.com/liushutan/dsh-im-connect
+pithpusher/backdesk	main	04e1375943d960e8a898b67c51c021df414e798b	198	false	Apache-2.0	元数据许可；移植前核对具体文件及 vendor LICENSE	10	12	1744	https://github.com/pithpusher/backdesk
+tropeai/trope-cua	main	3a1fbf0917fad13ec1ed73296d8770c5bb457e59	348	false	MIT	元数据许可；移植前核对具体文件及 vendor LICENSE	9	10	1102	https://github.com/tropeai/trope-cua
+anomalyco/browse	dev	634445343fa56ea359527c35412cd7aec0c97e50	732	false	MIT	元数据许可；移植前核对具体文件及 vendor LICENSE	7	7	906	https://github.com/anomalyco/browse
+unicorn-Y/Atlas	main	99ca8fe1efe9cd08f1768ec7baca88e3a1bfa20d	5449	false	UNCONFIRMED	用户宿主仓，第三方 notice 保留	26	26	3938	https://github.com/unicorn-Y/Atlas
