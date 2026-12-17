@@ -1,0 +1,6 @@
+app_id	app	method	url	boundary
+APP-0340	WebStorm	CLI	https://www.jetbrains.com/help/webstorm/working-with-the-ide-features-from-command-line.html	IDE command entry
+APP-0341	CLion	CLI	https://www.jetbrains.com/help/clion/working-with-the-ide-features-from-command-line.html	diff merge format inspect
+APP-0369	DataGrip	CLI	https://www.jetbrains.com/help/datagrip/working-with-the-ide-features-from-command-line.html	upgrade prior launcher evidence
+APP-0344	Xcode	CLI	https://developer.apple.com/documentation/xcode/xcode-command-line-tool-reference	macOS only
+APP-0361	Podman Desktop	RPC/API	https://github.com/podman-desktop/extension-kubernetes-dashboard	extension source entry; cluster operations not arbitrary desktop GUI
