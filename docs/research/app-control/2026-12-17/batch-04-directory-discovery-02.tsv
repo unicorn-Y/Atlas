@@ -1,0 +1,451 @@
+repo	index_repo_line_refs	section_hints	keyword_matched	existing_search	previous_batch	metadata_checked	status
+zhukunpenglinyutong/desktop-cc-gui	0xsline/awesome-deepseek-harness:L578@3daf344e41d0	IDE & Clients	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+FlashingChen/dsh-desktop-hub	0xsline/awesome-deepseek-harness:L579@3daf344e41d0	IDE & Clients	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+JohnXu22786/browser-automation	0xsline/awesome-deepseek-harness:L580@3daf344e41d0	IDE & Clients	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+JohnXu22786/computer-control	0xsline/awesome-deepseek-harness:L581@3daf344e41d0	IDE & Clients	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+WSK-build/DSHBox	0xsline/awesome-deepseek-harness:L582@3daf344e41d0;dshworks/awesome-dsh-plugins:L604@031bf93f6995	IDE & Clients;Developer tools	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+DanielW203/dsh-native-macos	0xsline/awesome-deepseek-harness:L583@3daf344e41d0	IDE & Clients	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+guzhou079-arch/deepseek-harness-android	0xsline/awesome-deepseek-harness:L584@3daf344e41d0	IDE & Clients	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+jayantTang/DSH_Mobile	0xsline/awesome-deepseek-harness:L585@3daf344e41d0	IDE & Clients	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+modelflare-ai/AnyModelBot	0xsline/awesome-deepseek-harness:L586@3daf344e41d0;dshworks/awesome-dsh-plugins:L268@031bf93f6995	IDE & Clients;Agents & orchestration	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+butterpurse-dot/deepseek-harness-linux	0xsline/awesome-deepseek-harness:L587@3daf344e41d0	IDE & Clients	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+sesori-ai/sesori_apps_monorepo	0xsline/awesome-deepseek-harness:L589@3daf344e41d0	IDE & Clients	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+stlin256/DSH-Harmony	0xsline/awesome-deepseek-harness:L590@3daf344e41d0	IDE & Clients	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+mitmplay/dsh-insight	0xsline/awesome-deepseek-harness:L591@3daf344e41d0	IDE & Clients	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Nikodem5/dsh-web-terminal	0xsline/awesome-deepseek-harness:L592@3daf344e41d0	IDE & Clients	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+tingfeng347/dsh-vscode-workbench	0xsline/awesome-deepseek-harness:L593@3daf344e41d0	IDE & Clients	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omnimux-ai/omnimux-client	0xsline/awesome-deepseek-harness:L594@3daf344e41d0;dshworks/awesome-dsh-plugins:L590@031bf93f6995	IDE & Clients;Plugin managers & stores	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+bekov001/dsh-android	0xsline/awesome-deepseek-harness:L595@3daf344e41d0	IDE & Clients	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+EveningStudy/verre	0xsline/awesome-deepseek-harness:L596@3daf344e41d0	IDE & Clients	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+July-X/dsh-xlink	0xsline/awesome-deepseek-harness:L597@3daf344e41d0	IDE & Clients	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+mrRisega/dsh-remote	0xsline/awesome-deepseek-harness:L601@3daf344e41d0;dshworks/awesome-dsh-plugins:L557@031bf93f6995	Browser & Remote;Safety & approvals	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+yangfei222666-9/dsh-voice-gate	0xsline/awesome-deepseek-harness:L602@3daf344e41d0	Browser & Remote	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-browser-panel	0xsline/awesome-deepseek-harness:L603@3daf344e41d0	Browser & Remote	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+wqty123/dsh-browser	0xsline/awesome-deepseek-harness:L604@3daf344e41d0	Browser & Remote	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-browser	0xsline/awesome-deepseek-harness:L605@3daf344e41d0	Browser & Remote	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-deeplink	0xsline/awesome-deepseek-harness:L606@3daf344e41d0	Browser & Remote	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+flymysql/dsh-remote	0xsline/awesome-deepseek-harness:L607@3daf344e41d0	Browser & Remote	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+jmcc-guo/dsh-ssh	0xsline/awesome-deepseek-harness:L608@3daf344e41d0	Browser & Remote	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+xgone/dsh-netshell	0xsline/awesome-deepseek-harness:L609@3daf344e41d0	Browser & Remote	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Leon0555/dsh-lan-access	0xsline/awesome-deepseek-harness:L610@3daf344e41d0	Browser & Remote	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+xgone/dsh-remote	0xsline/awesome-deepseek-harness:L611@3daf344e41d0	Browser & Remote	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+alextangson/dsh-dispatch	0xsline/awesome-deepseek-harness:L612@3daf344e41d0	Browser & Remote	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/ego-browser	0xsline/awesome-deepseek-harness:L613@3daf344e41d0	Browser & Remote	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-webbridge	0xsline/awesome-deepseek-harness:L614@3daf344e41d0	Browser & Remote	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/browser4-dsh	0xsline/awesome-deepseek-harness:L615@3daf344e41d0	Browser & Remote	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+anweat/dsh-browser	0xsline/awesome-deepseek-harness:L616@3daf344e41d0	Browser & Remote	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ZRui-C/dsh-computer-use	0xsline/awesome-deepseek-harness:L617@3daf344e41d0	Browser & Remote	true	true	false	true	DIRECTORY_LINK_UNVERIFIED
+SamXiaBing/dsh-adb	0xsline/awesome-deepseek-harness:L618@3daf344e41d0	Browser & Remote	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+onehumanbeing/esp32-iphone-agent	0xsline/awesome-deepseek-harness:L619@3daf344e41d0;dshworks/awesome-dsh-plugins:L267@031bf93f6995	Browser & Remote;Agents & orchestration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zoahdev/dsh-vision	0xsline/awesome-deepseek-harness:L620@3daf344e41d0	Browser & Remote	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PerryLink/dsh-click	0xsline/awesome-deepseek-harness:L621@3daf344e41d0	Browser & Remote	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zoahdev/dsh-browser-use	0xsline/awesome-deepseek-harness:L622@3daf344e41d0	Browser & Remote	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+sheep-programmer/dsh-web-search-free	0xsline/awesome-deepseek-harness:L623@3daf344e41d0	Browser & Remote	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+SeerableOfficial/dsh-web-search-toggle	0xsline/awesome-deepseek-harness:L624@3daf344e41d0	Browser & Remote	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Tabbit-Browser/dsh-plugin	0xsline/awesome-deepseek-harness:L625@3daf344e41d0	Browser & Remote	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Tabbit-Browser/dsh-tabbit	0xsline/awesome-deepseek-harness:L626@3daf344e41d0	Browser & Remote	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+LiZhenNet/dsh-antigravity	0xsline/awesome-deepseek-harness:L627@3daf344e41d0	Browser & Remote	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+JohnXu22786/model-catalog	0xsline/awesome-deepseek-harness:L628@3daf344e41d0	Browser & Remote	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+tristan-mcinnis/dsh-browser-vision	0xsline/awesome-deepseek-harness:L629@3daf344e41d0	Browser & Remote	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+WarrenMondeville/agents-unity-bridge	0xsline/awesome-deepseek-harness:L630@3daf344e41d0	Browser & Remote	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+xingzhen199186/dsh-jev-ultrafast	0xsline/awesome-deepseek-harness:L631@3daf344e41d0	Browser & Remote	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Han-1413141/dsh-codex-computer-use	0xsline/awesome-deepseek-harness:L632@3daf344e41d0	Browser & Remote	true	false	false	true	DIRECTORY_LINK_UNVERIFIED
+xingzhen199186/dsh-mini-remote	0xsline/awesome-deepseek-harness:L633@3daf344e41d0	Browser & Remote	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+shinji00222/dsh-windows-computer-use	0xsline/awesome-deepseek-harness:L634@3daf344e41d0	Browser & Remote	true	false	false	true	DIRECTORY_LINK_UNVERIFIED
+lukeinx/dsh-remote-wecom	0xsline/awesome-deepseek-harness:L635@3daf344e41d0	Browser & Remote	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+cyrus-xc/better-ego-browser	0xsline/awesome-deepseek-harness:L636@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L517@3ced909b5ddb	Browser & Remote;📚 Browse All Plugins	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+huanlin-labs/dsh-computer-browser	0xsline/awesome-deepseek-harness:L637@3daf344e41d0	Browser & Remote	true	false	false	true	DIRECTORY_LINK_UNVERIFIED
+ohmykreee/dsh-remote-control	0xsline/awesome-deepseek-harness:L638@3daf344e41d0	Browser & Remote	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+natgurlain/dsh-browser-agent	0xsline/awesome-deepseek-harness:L639@3daf344e41d0	Browser & Remote	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+mantou132/dsh-plugin-agentdeck	0xsline/awesome-deepseek-harness:L640@3daf344e41d0	Browser & Remote	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+heerte869-droid/minke	0xsline/awesome-deepseek-harness:L641@3daf344e41d0	Browser & Remote	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+getremcp/dsh-plugin	0xsline/awesome-deepseek-harness:L642@3daf344e41d0	Browser & Remote	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+xingzhen199186/dsh-everywhere	0xsline/awesome-deepseek-harness:L643@3daf344e41d0	Browser & Remote	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Yyhy110421/dsh-quiet-browser	0xsline/awesome-deepseek-harness:L644@3daf344e41d0	Browser & Remote	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+KyoMio/dsh-zen-remote	0xsline/awesome-deepseek-harness:L645@3daf344e41d0;dshworks/awesome-dsh-plugins:L439@031bf93f6995	Browser & Remote;Notifications	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+yuyang2230/dsh-zcode-coding-plan	0xsline/awesome-deepseek-harness:L649@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+kyle123740/dsh-zcode-cli-proxy	0xsline/awesome-deepseek-harness:L650@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+mn288/dsh-vertex-gemini	0xsline/awesome-deepseek-harness:L651@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+amlyczz/dsh-agy-link	0xsline/awesome-deepseek-harness:L652@3daf344e41d0;dshworks/awesome-dsh-plugins:L350@031bf93f6995	Models & Inference;Models & providers	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+JeffTsuiCUG/dsh-connect-minimaxcode	0xsline/awesome-deepseek-harness:L653@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Semidia/baseurl-probe	0xsline/awesome-deepseek-harness:L654@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Semidia/dsh-llm-compat-healer	0xsline/awesome-deepseek-harness:L655@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Semidia/dsh-provider-health	0xsline/awesome-deepseek-harness:L656@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+shanliuling/dsh-image-gen	0xsline/awesome-deepseek-harness:L657@3daf344e41d0;dshworks/awesome-dsh-plugins:L335@031bf93f6995	Models & Inference;Models & providers	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+exoticknight/dsh-labnana	0xsline/awesome-deepseek-harness:L658@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L413@3ced909b5ddb	Models & Inference;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+welsione/dsh-model-router	0xsline/awesome-deepseek-harness:L659@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+WNJXYK/dsh-codex-oauth	0xsline/awesome-deepseek-harness:L660@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+nickhelion/dsh-plugins	0xsline/awesome-deepseek-harness:L661@3daf344e41d0;0xsline/awesome-deepseek-harness:L877@3daf344e41d0	Models & Inference;Notifications & Channels	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+WSL043/dsh-codex-subscription	0xsline/awesome-deepseek-harness:L662@3daf344e41d0;dshworks/awesome-dsh-plugins:L473@031bf93f6995	Models & Inference;Usage & cost	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Duskriver/dsh-opencode-go	0xsline/awesome-deepseek-harness:L663@3daf344e41d0;dshworks/awesome-dsh-plugins:L345@031bf93f6995	Models & Inference;Models & providers	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-vision	0xsline/awesome-deepseek-harness:L664@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+windyslime/DeepSee	0xsline/awesome-deepseek-harness:L665@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+tdf1995/dsh-plugin-vision	0xsline/awesome-deepseek-harness:L666@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ysr666/dsh-vision-router	0xsline/awesome-deepseek-harness:L667@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L412@3ced909b5ddb;dshworks/awesome-dsh-plugins:L232@031bf93f6995	Models & Inference;📚 Browse All Plugins;Vision	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Flyvhidbwo/dsh-vision-proxy	0xsline/awesome-deepseek-harness:L668@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L401@3ced909b5ddb	Models & Inference;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+yauntyour/DSH-Multimodal	0xsline/awesome-deepseek-harness:L669@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PerryLink/dsh-draw	0xsline/awesome-deepseek-harness:L670@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-advisor	0xsline/awesome-deepseek-harness:L671@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+BlockRunAI/dsh-clawrouter	0xsline/awesome-deepseek-harness:L672@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-llm-fallbacks	0xsline/awesome-deepseek-harness:L673@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-pi-adapter	0xsline/awesome-deepseek-harness:L674@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-a2a	0xsline/awesome-deepseek-harness:L675@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+acnlabs/dsh-plugin-acn	0xsline/awesome-deepseek-harness:L676@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-acp	0xsline/awesome-deepseek-harness:L677@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+openma-ai/deepseek-harness-acp	0xsline/awesome-deepseek-harness:L678@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-slice-agent-loop	0xsline/awesome-deepseek-harness:L679@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/savemoneybenchmark	0xsline/awesome-deepseek-harness:L680@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+chushixixin/dsh-harness-mcp-server	0xsline/awesome-deepseek-harness:L681@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+lynx-gt/dsh-subagent-tools	0xsline/awesome-deepseek-harness:L682@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+lynx-gt/dsh-subagent-cwd	0xsline/awesome-deepseek-harness:L683@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+SeverusZh/dsh-plugin-subagent-director	0xsline/awesome-deepseek-harness:L684@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+penguin-oo/dsh-delegate-router	0xsline/awesome-deepseek-harness:L685@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Cavan-Ou/dsh-flash-godmode	0xsline/awesome-deepseek-harness:L686@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Khellendros97/dsh-subscription-auth	0xsline/awesome-deepseek-harness:L687@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ziyou979/dsh-llm-oauth	0xsline/awesome-deepseek-harness:L688@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+tianxia--/dsh-llm-local-token	0xsline/awesome-deepseek-harness:L689@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+SailingLoong/loongport-dsh	0xsline/awesome-deepseek-harness:L690@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Visol-456/dsh-llm-fallback	0xsline/awesome-deepseek-harness:L691@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Semidia/dsh-smart-route	0xsline/awesome-deepseek-harness:L692@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Semidia/dsh-sampling-sliders	0xsline/awesome-deepseek-harness:L693@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Semidia/dsh-service-control	0xsline/awesome-deepseek-harness:L694@3daf344e41d0	Models & Inference	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PerryLink/dsh-output-styles	0xsline/awesome-deepseek-harness:L695@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+NOirBRight/dsh-llm-ollama	0xsline/awesome-deepseek-harness:L696@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+cdxiaodong/dsh-llm-inspector	0xsline/awesome-deepseek-harness:L697@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PerryLink/dsh-github	0xsline/awesome-deepseek-harness:L698@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PerryLink/dsh-local-ai	0xsline/awesome-deepseek-harness:L699@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+raullenchai/rapid-mlx-dsh-provider	0xsline/awesome-deepseek-harness:L700@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+d3vmeh/dsh-llm-gate	0xsline/awesome-deepseek-harness:L701@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+JohnXu22786/github-mcp	0xsline/awesome-deepseek-harness:L702@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+JohnXu22786/worktree-mgr	0xsline/awesome-deepseek-harness:L703@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+JohnXu22786/spec-driven	0xsline/awesome-deepseek-harness:L704@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+JohnXu22786/adversarial-review	0xsline/awesome-deepseek-harness:L705@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+AgentsDanceAI/deepseek-harness-cloud	0xsline/awesome-deepseek-harness:L706@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+SpookySandwich/dsh-plugin-rollout-scout	0xsline/awesome-deepseek-harness:L707@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+openllmsh/dsh	0xsline/awesome-deepseek-harness:L708@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+veerareddyvishal144/lynkr-dsh-plugin	0xsline/awesome-deepseek-harness:L709@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+d3vmeh/dsh-fetch-timeouts	0xsline/awesome-deepseek-harness:L710@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+d3vmeh/dsh-turn-doctor	0xsline/awesome-deepseek-harness:L711@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+d3vmeh/dsh-logbook	0xsline/awesome-deepseek-harness:L712@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+d3vmeh/dsh-model-pin	0xsline/awesome-deepseek-harness:L713@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+YUEYUEXYS/dsh-think-ultra	0xsline/awesome-deepseek-harness:L714@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Zn-Dk/dsh-zhipu-toolkit	0xsline/awesome-deepseek-harness:L715@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+lcestou/dsh-oh-my-claude	0xsline/awesome-deepseek-harness:L716@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L444@3ced909b5ddb	Models & Inference;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+du-yuxuan/OneKey-Models	0xsline/awesome-deepseek-harness:L717@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+xingzhen199186/dsh-subagent-custom	0xsline/awesome-deepseek-harness:L718@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+star-Cosmo/dsh-model-tidy	0xsline/awesome-deepseek-harness:L719@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L258@3ced909b5ddb	Models & Inference;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+lukeinx/cursor-to-dsh	0xsline/awesome-deepseek-harness:L720@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Archerkattri/dsh-qwen4-effort	0xsline/awesome-deepseek-harness:L721@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+WaveSpeedAI/wavespeed-dsh-skill	0xsline/awesome-deepseek-harness:L722@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+mukhanov/mlx-stack	0xsline/awesome-deepseek-harness:L723@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+KawaiiSparkle/dsh-newapi-pricing	0xsline/awesome-deepseek-harness:L724@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+mhlywxl/dsh-think-effort	0xsline/awesome-deepseek-harness:L725@3daf344e41d0	Models & Inference	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Web0926/dsh-llm-verifier	0xsline/awesome-deepseek-harness:L729@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+temotee2103/dsh-ci-co-pilot	0xsline/awesome-deepseek-harness:L730@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+gongyijie85/dsh-repo-setup	0xsline/awesome-deepseek-harness:L731@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-git-identity	0xsline/awesome-deepseek-harness:L732@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-gh-bridge	0xsline/awesome-deepseek-harness:L733@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+NEAZ71eve/dsh-tool-github	0xsline/awesome-deepseek-harness:L734@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+xiongjiamu/dsh-atomgit	0xsline/awesome-deepseek-harness:L735@3daf344e41d0;zackchewa/awesome-china-mcp:L537@88eca5886965	Git & Engineering;† 早期尝试 · Early attempts (unmaintained or near-zero traction)	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Lixiaoyiao/DSH-action	0xsline/awesome-deepseek-harness:L736@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+duyanta123/dsh-refactor-insight	0xsline/awesome-deepseek-harness:L737@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-auto-blame	0xsline/awesome-deepseek-harness:L738@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+DeepTrial/dsh-bash-rtk	0xsline/awesome-deepseek-harness:L739@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+lxj808624/dsh-tool-git	0xsline/awesome-deepseek-harness:L740@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L118@3ced909b5ddb	Git & Engineering;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-plugin-check	0xsline/awesome-deepseek-harness:L741@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+weopenfire-git/dsh-plugin-pub-review	0xsline/awesome-deepseek-harness:L742@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dragon43pp/dsh-ops-skill	0xsline/awesome-deepseek-harness:L743@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+030611/dsh-verification-receipt	0xsline/awesome-deepseek-harness:L744@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-inspect	0xsline/awesome-deepseek-harness:L745@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Cavan-Ou/hermes-dsh-collab	0xsline/awesome-deepseek-harness:L746@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-alphasolve	0xsline/awesome-deepseek-harness:L747@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/mstar-workflow	0xsline/awesome-deepseek-harness:L748@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-spur	0xsline/awesome-deepseek-harness:L749@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-involute	0xsline/awesome-deepseek-harness:L750@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+jerryxff26-alt/dsh-delivery-board	0xsline/awesome-deepseek-harness:L751@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+adithya-hmt/fullstack-expert	0xsline/awesome-deepseek-harness:L752@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+wuxiangru915/dsh-review-loop	0xsline/awesome-deepseek-harness:L753@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L162@3ced909b5ddb	Git & Engineering;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+suimi8/dsh-test-runner	0xsline/awesome-deepseek-harness:L754@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+mixin-ai/dsh-git-branch-switcher	0xsline/awesome-deepseek-harness:L755@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+milestone-17/dsh-git-branch-switcher	0xsline/awesome-deepseek-harness:L756@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ls-open/dsh-git-composer	0xsline/awesome-deepseek-harness:L757@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PerryLink/dsh-doublecheck	0xsline/awesome-deepseek-harness:L758@3daf344e41d0;dshworks/awesome-dsh-plugins:L617@031bf93f6995	Git & Engineering;Developer tools	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Civitasv/dsh-plugin-diff-review	0xsline/awesome-deepseek-harness:L759@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PerryLink/dsh-checkpoint-rewind	0xsline/awesome-deepseek-harness:L761@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PerryLink/dsh-lsp-actions	0xsline/awesome-deepseek-harness:L762@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Wongzexu/dsh-git-status	0xsline/awesome-deepseek-harness:L763@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+nateEc/dsh-gitLens	0xsline/awesome-deepseek-harness:L764@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Starfie1d1272/dsh-github-skills	0xsline/awesome-deepseek-harness:L765@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+qing3a/dsh-repo-context	0xsline/awesome-deepseek-harness:L766@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PerryLink/dsh-test-drive	0xsline/awesome-deepseek-harness:L767@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+JohnXu22786/safety-net	0xsline/awesome-deepseek-harness:L768@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+JohnXu22786/secret-guard	0xsline/awesome-deepseek-harness:L769@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+duyanta123/arch-doc	0xsline/awesome-deepseek-harness:L770@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+duyanta123/dsh-preset-scaffold	0xsline/awesome-deepseek-harness:L771@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+263311487-ux/dsh-verify	0xsline/awesome-deepseek-harness:L772@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+beijingwahw/dsh-nuke-plugin	0xsline/awesome-deepseek-harness:L773@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L135@3ced909b5ddb	Git & Engineering;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+maxmilian/dsh-forge	0xsline/awesome-deepseek-harness:L774@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+weibaohui/dsh-git-server	0xsline/awesome-deepseek-harness:L775@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L565@3ced909b5ddb	Git & Engineering;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+weibaohui/dsh-sync	0xsline/awesome-deepseek-harness:L776@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L567@3ced909b5ddb	Git & Engineering;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+huuthuan-nguyen/dsh-knowcode	0xsline/awesome-deepseek-harness:L777@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Han-1413141/dsh-visual-edit	0xsline/awesome-deepseek-harness:L778@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+lijiaqi-AI-Product-Manager/dsh-agent-compare	0xsline/awesome-deepseek-harness:L779@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L454@3ced909b5ddb	Git & Engineering;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+wangqiqi/planrun	0xsline/awesome-deepseek-harness:L781@3daf344e41d0	Git & Engineering	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+lmx494/dsh-ai-review	0xsline/awesome-deepseek-harness:L782@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L459@3ced909b5ddb	Git & Engineering;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+shinji00222/dsh-incognito-chat	0xsline/awesome-deepseek-harness:L786@3daf344e41d0	Security & Governance	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+xqpsec/dsh-jailbreak	0xsline/awesome-deepseek-harness:L787@3daf344e41d0	Security & Governance	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zoahdev/dsh-dep-audit	0xsline/awesome-deepseek-harness:L788@3daf344e41d0	Security & Governance	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zoahdev/dsh-poison-guard	0xsline/awesome-deepseek-harness:L789@3daf344e41d0	Security & Governance	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+rogerdigital/dsh-vet	0xsline/awesome-deepseek-harness:L790@3daf344e41d0	Security & Governance	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+liuwenji007/dsh-trust-check	0xsline/awesome-deepseek-harness:L791@3daf344e41d0	Security & Governance	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PerryLink/dsh-skill-pack-security	0xsline/awesome-deepseek-harness:L792@3daf344e41d0	Security & Governance	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+yauntyour/DSH-Encrypt	0xsline/awesome-deepseek-harness:L793@3daf344e41d0	Security & Governance	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+030611/dsh-telemetry-redactor	0xsline/awesome-deepseek-harness:L794@3daf344e41d0	Security & Governance	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+SeverusZh/dsh-yolo-mode	0xsline/awesome-deepseek-harness:L795@3daf344e41d0	Security & Governance	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PerryLink/dsh-auto-review	0xsline/awesome-deepseek-harness:L796@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L448@3ced909b5ddb	Security & Governance;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PerryLink/dsh-permission-rules	0xsline/awesome-deepseek-harness:L797@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L568@3ced909b5ddb;dshworks/awesome-dsh-plugins:L550@031bf93f6995	Security & Governance;📚 Browse All Plugins;Safety & approvals	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Leo-Ayh-Oday/dsh-orcana	0xsline/awesome-deepseek-harness:L798@3daf344e41d0	Security & Governance	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+orziz/odai	0xsline/awesome-deepseek-harness:L799@3daf344e41d0	Security & Governance	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Linxiushen/dsh-workflow-isolate	0xsline/awesome-deepseek-harness:L800@3daf344e41d0	Security & Governance	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-sfw	0xsline/awesome-deepseek-harness:L801@3daf344e41d0	Security & Governance	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+MicroMilo/upstream-radar	0xsline/awesome-deepseek-harness:L802@3daf344e41d0	Security & Governance	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+slywalker2006/dsh-passwords	0xsline/awesome-deepseek-harness:L803@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L542@3ced909b5ddb	Security & Governance;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+cdxiaodong/dsh-guardian	0xsline/awesome-deepseek-harness:L804@3daf344e41d0	Security & Governance	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+qing3a/dsh-plugin-verify	0xsline/awesome-deepseek-harness:L805@3daf344e41d0	Security & Governance	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ZhijiangTang/dsh-safeguard	0xsline/awesome-deepseek-harness:L806@3daf344e41d0	Security & Governance	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PerryLink/dsh-mask	0xsline/awesome-deepseek-harness:L807@3daf344e41d0	Security & Governance	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PerryLink/dsh-defend	0xsline/awesome-deepseek-harness:L808@3daf344e41d0	Security & Governance	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+a903067276-rgb/dsh-perm-guard	0xsline/awesome-deepseek-harness:L809@3daf344e41d0	Security & Governance	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Raphaelutumn/dsh-change-budget	0xsline/awesome-deepseek-harness:L810@3daf344e41d0	Security & Governance	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+jkt-check/dsh-secret-scrub	0xsline/awesome-deepseek-harness:L811@3daf344e41d0	Security & Governance	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Raphaelutumn/dsh-mood	0xsline/awesome-deepseek-harness:L812@3daf344e41d0	Security & Governance	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+JohnXu22786/docgen	0xsline/awesome-deepseek-harness:L813@3daf344e41d0	Security & Governance	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+accpowered/dsh-credential-manager	0xsline/awesome-deepseek-harness:L814@3daf344e41d0	Security & Governance	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+accpowered/dsh-auto-review	0xsline/awesome-deepseek-harness:L815@3daf344e41d0	Security & Governance	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+taltara/capmark	0xsline/awesome-deepseek-harness:L816@3daf344e41d0	Security & Governance	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+AgentValet/dsh-agentvalet	0xsline/awesome-deepseek-harness:L817@3daf344e41d0	Security & Governance	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+KongFangXun/sofagent	0xsline/awesome-deepseek-harness:L818@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L563@3ced909b5ddb;dshworks/awesome-dsh-plugins:L558@031bf93f6995	Security & Governance;📚 Browse All Plugins;Safety & approvals	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+weibaohui/user-management	0xsline/awesome-deepseek-harness:L820@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L569@3ced909b5ddb	Security & Governance;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Ox0400/dsh-vault	0xsline/awesome-deepseek-harness:L821@3daf344e41d0	Security & Governance	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+kenryu42/cc-safety-net	0xsline/awesome-deepseek-harness:L822@3daf344e41d0;dshworks/awesome-dsh-plugins:L275@031bf93f6995	Security & Governance;Agents & orchestration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+01men/ybkkasi	0xsline/awesome-deepseek-harness:L824@3daf344e41d0	Security & Governance	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+SteelUnion/dsh-confirm-gate	0xsline/awesome-deepseek-harness:L825@3daf344e41d0;dshworks/awesome-dsh-plugins:L555@031bf93f6995	Security & Governance;Safety & approvals	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+kcgoofee-jpg/dsh-secret-form	0xsline/awesome-deepseek-harness:L826@3daf344e41d0	Security & Governance	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+huanlin-labs/dsh-isolation-gate	0xsline/awesome-deepseek-harness:L828@3daf344e41d0	Security & Governance	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+huanlin-labs/dsh-vpn-guard	0xsline/awesome-deepseek-harness:L829@3daf344e41d0	Security & Governance	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+huanlin-labs/dsh-policy-validator	0xsline/awesome-deepseek-harness:L830@3daf344e41d0	Security & Governance	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Big-Dao/dsh-plugin-wsl-env	0xsline/awesome-deepseek-harness:L831@3daf344e41d0	Security & Governance	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Yyhy110421/dsh-policy-linter	0xsline/awesome-deepseek-harness:L832@3daf344e41d0	Security & Governance	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+heswy/dsh-video-editor	0xsline/awesome-deepseek-harness:L836@3daf344e41d0	Output & Deliverables	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+EthanYoQ/Invoice-Downloader	0xsline/awesome-deepseek-harness:L837@3daf344e41d0;dshworks/awesome-dsh-plugins:L711@031bf93f6995	Output & Deliverables;Bundles	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zoahdev/dsh-llms-forge	0xsline/awesome-deepseek-harness:L838@3daf344e41d0	Output & Deliverables	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zoahdev/dsh-readme-forge	0xsline/awesome-deepseek-harness:L839@3daf344e41d0	Output & Deliverables	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+stevysmith/stacktree-dsh	0xsline/awesome-deepseek-harness:L840@3daf344e41d0	Output & Deliverables	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zoahdev/dsh-artifacts	0xsline/awesome-deepseek-harness:L841@3daf344e41d0	Output & Deliverables	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Jannchie/dsh-artifact	0xsline/awesome-deepseek-harness:L842@3daf344e41d0	Output & Deliverables	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+nyantused-cpun/folio	0xsline/awesome-deepseek-harness:L843@3daf344e41d0	Output & Deliverables	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ciceroyang/dsh-report-studio	0xsline/awesome-deepseek-harness:L844@3daf344e41d0	Output & Deliverables	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ciceroyang/dsh-trajectory	0xsline/awesome-deepseek-harness:L845@3daf344e41d0	Output & Deliverables	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+MartinDelophy/dsh-timeline-studio-plugin	0xsline/awesome-deepseek-harness:L846@3daf344e41d0	Output & Deliverables	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+xuboboo/dsh-xiaohongshu-viral-note	0xsline/awesome-deepseek-harness:L848@3daf344e41d0	Output & Deliverables	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PerryLink/dsh-translate	0xsline/awesome-deepseek-harness:L849@3daf344e41d0	Output & Deliverables	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zjsthmjialin/inspiration-deck-workshop	0xsline/awesome-deepseek-harness:L850@3daf344e41d0	Output & Deliverables	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zjsthmjialin/pdf-background-gray-codex-skill	0xsline/awesome-deepseek-harness:L851@3daf344e41d0	Output & Deliverables	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PerryLink/dsh-research-report	0xsline/awesome-deepseek-harness:L852@3daf344e41d0;dshworks/awesome-dsh-plugins:L504@031bf93f6995	Output & Deliverables;Observability & evidence	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Finderchangchang/brewreel	0xsline/awesome-deepseek-harness:L853@3daf344e41d0	Output & Deliverables	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+tianacloud/dsh-tiana	0xsline/awesome-deepseek-harness:L854@3daf344e41d0;dshworks/awesome-dsh-plugins:L605@031bf93f6995	Output & Deliverables;Developer tools	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+kadaliao/dsh-images	0xsline/awesome-deepseek-harness:L855@3daf344e41d0	Output & Deliverables	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+khglobal/dsh-nocco	0xsline/awesome-deepseek-harness:L856@3daf344e41d0	Output & Deliverables	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+liyupi/memecub	0xsline/awesome-deepseek-harness:L857@3daf344e41d0	Output & Deliverables	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+oceanz0312/dsh-lovideo	0xsline/awesome-deepseek-harness:L858@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L415@3ced909b5ddb	Output & Deliverables;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ikevss/dsh-tencent-meeting	0xsline/awesome-deepseek-harness:L859@3daf344e41d0	Output & Deliverables	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dream-num/dsh-univer-office	0xsline/awesome-deepseek-harness:L863@3daf344e41d0	Office & Documents	false	true	false	false	DIRECTORY_LINK_UNVERIFIED
+Cooberped/dsh-evidence	0xsline/awesome-deepseek-harness:L864@3daf344e41d0	Office & Documents	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+void2anything/dsh-qingagent	0xsline/awesome-deepseek-harness:L865@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L136@3ced909b5ddb	Office & Documents;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PerryLink/dsh-excel-reconcile	0xsline/awesome-deepseek-harness:L866@3daf344e41d0	Office & Documents	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PerryLink/dsh-invoice-ledger	0xsline/awesome-deepseek-harness:L867@3daf344e41d0	Office & Documents	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PerryLink/dsh-table-ingest	0xsline/awesome-deepseek-harness:L868@3daf344e41d0	Office & Documents	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+qianxi-00/dsh-paper-workbench	0xsline/awesome-deepseek-harness:L869@3daf344e41d0	Office & Documents	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ttmouse/dsh-dingtalk-channel	0xsline/awesome-deepseek-harness:L873@3daf344e41d0	Notifications & Channels	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PGZXB/dsh-feishu	0xsline/awesome-deepseek-harness:L874@3daf344e41d0	Notifications & Channels	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-feishu-bot	0xsline/awesome-deepseek-harness:L875@3daf344e41d0	Notifications & Channels	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-feishu-notify	0xsline/awesome-deepseek-harness:L876@3daf344e41d0	Notifications & Channels	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+yeruizhi/dsh-lark-meeting-notifier	0xsline/awesome-deepseek-harness:L878@3daf344e41d0	Notifications & Channels	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+shangjian2023/dsh-rss-daily	0xsline/awesome-deepseek-harness:L879@3daf344e41d0	Notifications & Channels	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/telegram	0xsline/awesome-deepseek-harness:L880@3daf344e41d0	Notifications & Channels	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+hi-wenw/dsh-telegram-channel	0xsline/awesome-deepseek-harness:L881@3daf344e41d0	Notifications & Channels	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Hyna-hla/harness-remote	0xsline/awesome-deepseek-harness:L882@3daf344e41d0	Notifications & Channels	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/tg-bot	0xsline/awesome-deepseek-harness:L883@3daf344e41d0	Notifications & Channels	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/qqbot	0xsline/awesome-deepseek-harness:L884@3daf344e41d0	Notifications & Channels	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-wecom-bot	0xsline/awesome-deepseek-harness:L885@3daf344e41d0	Notifications & Channels	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-weixin-bot	0xsline/awesome-deepseek-harness:L886@3daf344e41d0	Notifications & Channels	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zp-home/dsh-weixin-clawbot	0xsline/awesome-deepseek-harness:L887@3daf344e41d0	Notifications & Channels	true	false	false	true	DIRECTORY_LINK_UNVERIFIED
+xmanrui/dsh-im	0xsline/awesome-deepseek-harness:L888@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L474@3ced909b5ddb;dshworks/awesome-dsh-plugins:L710@031bf93f6995	Notifications & Channels;📚 Browse All Plugins;Bundles	true	false	true	false	DIRECTORY_LINK_UNVERIFIED
+ThreeBody6666/dsh-im-hub	0xsline/awesome-deepseek-harness:L889@3daf344e41d0	Notifications & Channels	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+temotee2103/dsh-overdrive	0xsline/awesome-deepseek-harness:L890@3daf344e41d0	Notifications & Channels	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+MHfire/dsh-im-bridge	0xsline/awesome-deepseek-harness:L891@3daf344e41d0	Notifications & Channels	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+yauntyour/DSH-WX-Msg-Tool	0xsline/awesome-deepseek-harness:L892@3daf344e41d0	Notifications & Channels	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Qshuai0213/super-wechat-bridge	0xsline/awesome-deepseek-harness:L893@3daf344e41d0	Notifications & Channels	true	false	false	true	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-voice-chat	0xsline/awesome-deepseek-harness:L894@3daf344e41d0	Notifications & Channels	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-web-ui-notify	0xsline/awesome-deepseek-harness:L895@3daf344e41d0	Notifications & Channels	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+qq33357486/dsh-notification-sounds	0xsline/awesome-deepseek-harness:L896@3daf344e41d0	Notifications & Channels	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+SeverusZh/dsh-notify-windows	0xsline/awesome-deepseek-harness:L897@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L476@3ced909b5ddb;dshworks/awesome-dsh-plugins:L452@031bf93f6995	Notifications & Channels;📚 Browse All Plugins;Notifications	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Andyqwe44/dsh-notify-win	0xsline/awesome-deepseek-harness:L898@3daf344e41d0	Notifications & Channels	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-ica	0xsline/awesome-deepseek-harness:L899@3daf344e41d0	Notifications & Channels	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-opencode-server	0xsline/awesome-deepseek-harness:L900@3daf344e41d0	Notifications & Channels	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-teamwork	0xsline/awesome-deepseek-harness:L901@3daf344e41d0	Notifications & Channels	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+AbnerAI/dsh-monitor	0xsline/awesome-deepseek-harness:L903@3daf344e41d0	Notifications & Channels	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+cdxiaodong/dsh-island	0xsline/awesome-deepseek-harness:L904@3daf344e41d0	Notifications & Channels	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+february2015/dsh-dingo	0xsline/awesome-deepseek-harness:L905@3daf344e41d0	Notifications & Channels	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PerryLink/dsh-wechat	0xsline/awesome-deepseek-harness:L906@3daf344e41d0	Notifications & Channels	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PerryLink/dsh-reach	0xsline/awesome-deepseek-harness:L907@3daf344e41d0	Notifications & Channels	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-plugin-collection/dsh-later	0xsline/awesome-deepseek-harness:L908@3daf344e41d0	Notifications & Channels	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+radres/dsh-plugin-call-me	0xsline/awesome-deepseek-harness:L909@3daf344e41d0	Notifications & Channels	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+SteelUnion/dsh-softsensor-hub	0xsline/awesome-deepseek-harness:L910@3daf344e41d0	Notifications & Channels	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+SteelUnion/dsh-wechat-queue	0xsline/awesome-deepseek-harness:L911@3daf344e41d0	Notifications & Channels	true	false	false	true	DIRECTORY_LINK_UNVERIFIED
+bamboosir1109/dsh-lanya	0xsline/awesome-deepseek-harness:L912@3daf344e41d0	Notifications & Channels	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+LeeRolling/dsh-notify-context	0xsline/awesome-deepseek-harness:L913@3daf344e41d0	Notifications & Channels	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+SuRanHF/dsh-gui-turn	0xsline/awesome-deepseek-harness:L914@3daf344e41d0	Notifications & Channels	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ITC-cloud-soft/biz-ai	0xsline/awesome-deepseek-harness:L915@3daf344e41d0	Notifications & Channels	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+psympsym/dsh-notify	0xsline/awesome-deepseek-harness:L916@3daf344e41d0	Notifications & Channels	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+mhlywxl/dsh-coding-sound	0xsline/awesome-deepseek-harness:L917@3daf344e41d0	Notifications & Channels	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+IvenKooLab/desktop-pet	0xsline/awesome-deepseek-harness:L921@3daf344e41d0;dshworks/awesome-dsh-plugins:L681@031bf93f6995	Fun & Lifestyle;Fun	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+a86582751/dsh-nexttavern	0xsline/awesome-deepseek-harness:L923@3daf344e41d0	Fun & Lifestyle	false	true	false	false	DIRECTORY_LINK_UNVERIFIED
+runcat-tommy/dsh-chinese-poetry	0xsline/awesome-deepseek-harness:L925@3daf344e41d0	Fun & Lifestyle	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+LeemanCheung/dsh-whale-companion	0xsline/awesome-deepseek-harness:L926@3daf344e41d0	Fun & Lifestyle	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Sutera-Diffusus/dsh-whale-musume	0xsline/awesome-deepseek-harness:L927@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L631@3ced909b5ddb;dshworks/awesome-dsh-plugins:L682@031bf93f6995	Fun & Lifestyle;📚 Browse All Plugins;Fun	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+gosomea/dsh-bigfish	0xsline/awesome-deepseek-harness:L928@3daf344e41d0	Fun & Lifestyle	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+sjh9714/clippy-harness	0xsline/awesome-deepseek-harness:L929@3daf344e41d0	Fun & Lifestyle	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-agent-rp	0xsline/awesome-deepseek-harness:L930@3daf344e41d0	Fun & Lifestyle	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-emoji	0xsline/awesome-deepseek-harness:L931@3daf344e41d0	Fun & Lifestyle	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-travel-plugin	0xsline/awesome-deepseek-harness:L932@3daf344e41d0	Fun & Lifestyle	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+sunshine-lang/dsh-weather	0xsline/awesome-deepseek-harness:L933@3daf344e41d0	Fun & Lifestyle	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Laplace-bit/dsh-pianist	0xsline/awesome-deepseek-harness:L934@3daf344e41d0	Fun & Lifestyle	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+sunshine-lang/dsh-pdf	0xsline/awesome-deepseek-harness:L935@3daf344e41d0	Fun & Lifestyle	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-ui-whale	0xsline/awesome-deepseek-harness:L936@3daf344e41d0	Fun & Lifestyle	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+liuwenji007/dsh-muyu	0xsline/awesome-deepseek-harness:L937@3daf344e41d0	Fun & Lifestyle	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+TongY1n/ui-muyu	0xsline/awesome-deepseek-harness:L938@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L634@3ced909b5ddb	Fun & Lifestyle;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ktao732084-arch/dsh-vibegap	0xsline/awesome-deepseek-harness:L939@3daf344e41d0	Fun & Lifestyle	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+FlytoMAYDAY80/dsh-pet	0xsline/awesome-deepseek-harness:L940@3daf344e41d0	Fun & Lifestyle	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+anneheartrecord/dsh-desk-pet	0xsline/awesome-deepseek-harness:L941@3daf344e41d0	Fun & Lifestyle	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-pet-rs	0xsline/awesome-deepseek-harness:L942@3daf344e41d0	Fun & Lifestyle	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-stickers	0xsline/awesome-deepseek-harness:L943@3daf344e41d0	Fun & Lifestyle	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-ads	0xsline/awesome-deepseek-harness:L944@3daf344e41d0	Fun & Lifestyle	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-gomoku	0xsline/awesome-deepseek-harness:L945@3daf344e41d0	Fun & Lifestyle	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-qq2006	0xsline/awesome-deepseek-harness:L946@3daf344e41d0	Fun & Lifestyle	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-lazyfish	0xsline/awesome-deepseek-harness:L947@3daf344e41d0	Fun & Lifestyle	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-tavern-plugin	0xsline/awesome-deepseek-harness:L948@3daf344e41d0	Fun & Lifestyle	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/ui-status-label	0xsline/awesome-deepseek-harness:L949@3daf344e41d0	Fun & Lifestyle	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+swaylq/dsh-digipet	0xsline/awesome-deepseek-harness:L950@3daf344e41d0	Fun & Lifestyle	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+swaylq/dsh-wildmon	0xsline/awesome-deepseek-harness:L951@3daf344e41d0	Fun & Lifestyle	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Socialist-Sister/dsh-survival-mode	0xsline/awesome-deepseek-harness:L952@3daf344e41d0	Fun & Lifestyle	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+xiekai886/dsh-MusicPlayer	0xsline/awesome-deepseek-harness:L953@3daf344e41d0	Fun & Lifestyle	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zoahdev/dsh-subscribe	0xsline/awesome-deepseek-harness:L954@3daf344e41d0	Fun & Lifestyle	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+LeemanCheung/dsh-vibe-pack	0xsline/awesome-deepseek-harness:L955@3daf344e41d0	Fun & Lifestyle	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Luaphes/dsh-plugins-market	0xsline/awesome-deepseek-harness:L956@3daf344e41d0	Fun & Lifestyle	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+yul761/dsh-blackjack	0xsline/awesome-deepseek-harness:L957@3daf344e41d0	Fun & Lifestyle	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+weibaohui/dsh-matrix	0xsline/awesome-deepseek-harness:L958@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L629@3ced909b5ddb	Fun & Lifestyle;📚 Browse All Plugins	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+weibaohui/dsh-gaokao	0xsline/awesome-deepseek-harness:L959@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L627@3ced909b5ddb	Fun & Lifestyle;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+weibaohui/dsh-fireworks	0xsline/awesome-deepseek-harness:L960@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L628@3ced909b5ddb	Fun & Lifestyle;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+weibaohui/dsh-kite	0xsline/awesome-deepseek-harness:L961@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L630@3ced909b5ddb	Fun & Lifestyle;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+weibaohui/dsh-ambient	0xsline/awesome-deepseek-harness:L962@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L632@3ced909b5ddb	Fun & Lifestyle;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+chisato-lycoreco/dsh-serene	0xsline/awesome-deepseek-harness:L963@3daf344e41d0	Fun & Lifestyle	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zuoyunlai/dsh-pet-plugin	0xsline/awesome-deepseek-harness:L964@3daf344e41d0	Fun & Lifestyle	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+heswy/dsh-game-market	0xsline/awesome-deepseek-harness:L966@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L635@3ced909b5ddb	Fun & Lifestyle;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+lysforge/dsh-lamplit	0xsline/awesome-deepseek-harness:L967@3daf344e41d0	Fun & Lifestyle	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+kadaliao/dsh-atlas	0xsline/awesome-deepseek-harness:L968@3daf344e41d0	Fun & Lifestyle	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Cyrus0719/dsh-pet-remielle	0xsline/awesome-deepseek-harness:L969@3daf344e41d0	Fun & Lifestyle	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ymck-x/dsh-plugin-index	0xsline/awesome-deepseek-harness:L973@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L582@3ced909b5ddb	Plugin Ecosystem & Development;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ouli-1242/dsh-plugin-tool-management	0xsline/awesome-deepseek-harness:L974@3daf344e41d0	Plugin Ecosystem & Development	false	true	false	false	DIRECTORY_LINK_UNVERIFIED
+SunQingyuan0/Kabutack	0xsline/awesome-deepseek-harness:L975@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+staff-os/dsh-workbench	0xsline/awesome-deepseek-harness:L976@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+B1lli/dsh-plugin-bench	0xsline/awesome-deepseek-harness:L977@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zoahdev/dsh-quality-score	0xsline/awesome-deepseek-harness:L978@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zoahdev/dsh-plugin-doctor	0xsline/awesome-deepseek-harness:L979@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+oneinitAI/dsh-thunderforge	0xsline/awesome-deepseek-harness:L980@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ciceroyang/dsh-plugin-starter	0xsline/awesome-deepseek-harness:L981@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+menotbobbybrown/create-dsh-app	0xsline/awesome-deepseek-harness:L982@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+MYCF711/dsh-plugin-forge	0xsline/awesome-deepseek-harness:L983@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+leechen298/Code2Skill	0xsline/awesome-deepseek-harness:L984@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L167@3ced909b5ddb	Plugin Ecosystem & Development;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+sjh9714/dsh-movein	0xsline/awesome-deepseek-harness:L985@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+sandbaseai/sandbase-skills	0xsline/awesome-deepseek-harness:L986@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+sandbaseai/dsh-plugin-store	0xsline/awesome-deepseek-harness:L987@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+DshMarketPlace/dsh-plugins-store	0xsline/awesome-deepseek-harness:L988@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-hmz	0xsline/awesome-deepseek-harness:L989@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-interpreters	0xsline/awesome-deepseek-harness:L990@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-notebooks	0xsline/awesome-deepseek-harness:L991@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-plugin-radar	0xsline/awesome-deepseek-harness:L992@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-scout	0xsline/awesome-deepseek-harness:L993@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-share	0xsline/awesome-deepseek-harness:L994@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+maxmilian/dsh-sonarqube	0xsline/awesome-deepseek-harness:L995@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/plugin-registry	0xsline/awesome-deepseek-harness:L996@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Jesse-njx/dsh-plugin-manager-registry	0xsline/awesome-deepseek-harness:L997@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L530@3ced909b5ddb	Plugin Ecosystem & Development;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ciceroyang/dsh-topic-audit	0xsline/awesome-deepseek-harness:L998@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/marisa	0xsline/awesome-deepseek-harness:L999@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/hub	0xsline/awesome-deepseek-harness:L1000@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dshx-update-check	0xsline/awesome-deepseek-harness:L1001@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/toybox	0xsline/awesome-deepseek-harness:L1002@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-github-integration	0xsline/awesome-deepseek-harness:L1003@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-super-injector	0xsline/awesome-deepseek-harness:L1004@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+hyqhyq3/dsh-mcp-manager	0xsline/awesome-deepseek-harness:L1005@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+lilyblessing/dsh-mcp-skill-panel	0xsline/awesome-deepseek-harness:L1006@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zp-home/dsh-recommend	0xsline/awesome-deepseek-harness:L1007@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+777-Zen/dsh-capability-index	0xsline/awesome-deepseek-harness:L1008@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+hccccc01333/dsh-eval	0xsline/awesome-deepseek-harness:L1009@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+bobby-sheng/dshget-data	0xsline/awesome-deepseek-harness:L1011@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+web-casa/Awesome-DeepSeek-Harness-Plugins	0xsline/awesome-deepseek-harness:L1012@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+swaylq/dsh-genie	0xsline/awesome-deepseek-harness:L1015@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PerryLink/dsh-plugin-guide	0xsline/awesome-deepseek-harness:L1016@3daf344e41d0;dshworks/awesome-dsh-plugins:L661@031bf93f6995	Plugin Ecosystem & Development;Knowledge & research	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+1473382/dsh-popper	0xsline/awesome-deepseek-harness:L1017@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+stakeswky/awesome-dsh	0xsline/awesome-deepseek-harness:L1018@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PerryLink/dsh-score	0xsline/awesome-deepseek-harness:L1019@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+JohnXu22786/hooks-adapter	0xsline/awesome-deepseek-harness:L1020@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+taltara/mddl-harness	0xsline/awesome-deepseek-harness:L1021@3daf344e41d0;0xsline/awesome-deepseek-harness:L1204@3daf344e41d0	Plugin Ecosystem & Development;Tools & Utilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+LLYlab/DSHEssentialTools	0xsline/awesome-deepseek-harness:L1022@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+runcat-tommy/dsh-plugin-runcat-inventory	0xsline/awesome-deepseek-harness:L1023@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+runcat-tommy/dsh-mcp-mini-manager	0xsline/awesome-deepseek-harness:L1024@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+duyanta123/dsh-repo-scanner	0xsline/awesome-deepseek-harness:L1026@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+duyanta123/dsh-test-insight	0xsline/awesome-deepseek-harness:L1027@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+que3sui/dsh-darwin	0xsline/awesome-deepseek-harness:L1028@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PerryLink/dsh-cert-mcp	0xsline/awesome-deepseek-harness:L1029@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PerryLink/dsh-plugin-kit	0xsline/awesome-deepseek-harness:L1030@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PerryLink/dsh-plugin-doctor	0xsline/awesome-deepseek-harness:L1031@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PerryLink/dsh-plugin-upgrade-015	0xsline/awesome-deepseek-harness:L1032@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+weibaohui/skills-management	0xsline/awesome-deepseek-harness:L1034@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L172@3ced909b5ddb	Plugin Ecosystem & Development;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+weibaohui/dsh-fde-tools	0xsline/awesome-deepseek-harness:L1035@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L566@3ced909b5ddb	Plugin Ecosystem & Development;📚 Browse All Plugins	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Han-1413141/dsh-autocompose	0xsline/awesome-deepseek-harness:L1036@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Han-1413141/dsh-pnpm-build-control	0xsline/awesome-deepseek-harness:L1037@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zuwenyin/dsh-plugin-upgrader	0xsline/awesome-deepseek-harness:L1038@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L576@3ced909b5ddb	Plugin Ecosystem & Development;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+easun-zhu/dsh-cap-manager	0xsline/awesome-deepseek-harness:L1041@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+WJDdidi-1/dsh-plugin-toolkit	0xsline/awesome-deepseek-harness:L1042@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L575@3ced909b5ddb	Plugin Ecosystem & Development;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+WJDdidi-1/dsh-plugin-example	0xsline/awesome-deepseek-harness:L1043@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L574@3ced909b5ddb	Plugin Ecosystem & Development;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Sivan757/dsh-agent-plugins-market	0xsline/awesome-deepseek-harness:L1047@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+qianmokillstar/dsh-plugins	0xsline/awesome-deepseek-harness:L1048@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+taxueseek/plugin-fast-adapt	0xsline/awesome-deepseek-harness:L1049@3daf344e41d0	Plugin Ecosystem & Development	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+SimpleAI2026/SimpleDSHPlugins	0xsline/awesome-deepseek-harness:L1050@3daf344e41d0;0xsline/awesome-deepseek-harness:L1222@3daf344e41d0	Plugin Ecosystem & Development;Tools & Utilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ianho7/dsh-port-inspector	0xsline/awesome-deepseek-harness:L1054@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Ghost011118/dsh-plugin-governor-extension	0xsline/awesome-deepseek-harness:L1055@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+fakechris/dsh-harness-ops	0xsline/awesome-deepseek-harness:L1056@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L556@3ced909b5ddb	Runtime & Operations;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zoahdev/dsh-disk-audit	0xsline/awesome-deepseek-harness:L1057@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zoahdev/dsh-cn-boot	0xsline/awesome-deepseek-harness:L1058@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zoahdev/dsh-firstrun	0xsline/awesome-deepseek-harness:L1059@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zoahdev/dsh-trace	0xsline/awesome-deepseek-harness:L1060@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Khellendros97/dsh-launch	0xsline/awesome-deepseek-harness:L1061@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Oyama-Mahiro-F/dsh-env-switcher	0xsline/awesome-deepseek-harness:L1062@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+moeblack/dsh-payload-capture	0xsline/awesome-deepseek-harness:L1063@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L127@3ced909b5ddb	Runtime & Operations;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ciceroyang/dsh-doctor	0xsline/awesome-deepseek-harness:L1064@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Cavan-Ou/dsh-observation-journal	0xsline/awesome-deepseek-harness:L1065@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Oscar-Williams/dsh-deepcanary	0xsline/awesome-deepseek-harness:L1066@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L490@3ced909b5ddb;dshworks/awesome-dsh-plugins:L435@031bf93f6995	Runtime & Operations;📚 Browse All Plugins;Notifications	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+sandbaseai/sandbase-harness	0xsline/awesome-deepseek-harness:L1067@3daf344e41d0;dshworks/awesome-dsh-plugins:L320@031bf93f6995	Runtime & Operations;Memory & sessions	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+yewenyell-lang/dsh-workloads	0xsline/awesome-deepseek-harness:L1068@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+asdf17128/dsh-doctor	0xsline/awesome-deepseek-harness:L1069@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L538@3ced909b5ddb	Runtime & Operations;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+chouyong/dsh-effect-doctor	0xsline/awesome-deepseek-harness:L1070@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+alloevil/dsh-xray	0xsline/awesome-deepseek-harness:L1071@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+fancr-code/dsh-tray-launcher	0xsline/awesome-deepseek-harness:L1072@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L294@3ced909b5ddb	Runtime & Operations;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+15828148/dsh-portable-launcher	0xsline/awesome-deepseek-harness:L1073@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+becomeless/dsh-desktop-launcher	0xsline/awesome-deepseek-harness:L1074@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+qzhqzh/dsh-quickstart	0xsline/awesome-deepseek-harness:L1075@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+oxgbl/dsh-no-cmd-launcher	0xsline/awesome-deepseek-harness:L1076@3daf344e41d0	Runtime & Operations	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+UnknowCao/dsh-dock	0xsline/awesome-deepseek-harness:L1077@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+sjh9714/dsh-win32	0xsline/awesome-deepseek-harness:L1078@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+asdf17128/dshp	0xsline/awesome-deepseek-harness:L1079@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
