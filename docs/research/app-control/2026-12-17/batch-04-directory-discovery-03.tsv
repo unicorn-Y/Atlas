@@ -1,0 +1,451 @@
+repo	index_repo_line_refs	section_hints	keyword_matched	existing_search	previous_batch	metadata_checked	status
+fountunt/dsh-session-cleaner	0xsline/awesome-deepseek-harness:L1080@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ChenChen913/dsh-session-cleaner-cli	0xsline/awesome-deepseek-harness:L1081@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+anweat/dsh-restart	0xsline/awesome-deepseek-harness:L1082@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+KAIbsb/dsh-tray	0xsline/awesome-deepseek-harness:L1083@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+strukto-ai/mirage	0xsline/awesome-deepseek-harness:L1084@3daf344e41d0;dshworks/awesome-dsh-plugins:L209@031bf93f6995	Runtime & Operations;Tools & capabilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+loongsuite/dsh-plugin	0xsline/awesome-deepseek-harness:L1085@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PerryLink/dsh-observe	0xsline/awesome-deepseek-harness:L1086@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+xiajiajun516/dsh-config-manager	0xsline/awesome-deepseek-harness:L1087@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L562@3ced909b5ddb;dshworks/awesome-dsh-plugins:L712@031bf93f6995	Runtime & Operations;📚 Browse All Plugins;Bundles	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+xiaoyuyu6420/dsh-backup	0xsline/awesome-deepseek-harness:L1089@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L564@3ced909b5ddb	Runtime & Operations;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PerryLink/dsh-fast	0xsline/awesome-deepseek-harness:L1090@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PerryLink/dsh-autotier	0xsline/awesome-deepseek-harness:L1091@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+vivekchand/clawmetry	0xsline/awesome-deepseek-harness:L1092@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Zn-Dk/dsh-session-repair	0xsline/awesome-deepseek-harness:L1093@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+wuwaka/dsh-rehearsal	0xsline/awesome-deepseek-harness:L1094@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+maxmilian/dsh-grafana-query	0xsline/awesome-deepseek-harness:L1095@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+maxmilian/dsh-sentry	0xsline/awesome-deepseek-harness:L1096@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+pricklywiggles/dsh-circuit-breaker	0xsline/awesome-deepseek-harness:L1097@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+runcat-tommy/dsh-windows-c-cleanup	0xsline/awesome-deepseek-harness:L1098@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+yangfei222666-9/xiaojiu-ops-brain	0xsline/awesome-deepseek-harness:L1099@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Han-1413141/dsh-compat-guardian	0xsline/awesome-deepseek-harness:L1100@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Han-1413141/dsh-wsl-native	0xsline/awesome-deepseek-harness:L1101@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+skyjjgw/dsh-version-guard	0xsline/awesome-deepseek-harness:L1102@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L572@3ced909b5ddb	Runtime & Operations;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+tagayamajin/dsh-backup-skill	0xsline/awesome-deepseek-harness:L1103@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+maple564/dsh-on-android	0xsline/awesome-deepseek-harness:L1104@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+mili1360/dsh-session-vacuum	0xsline/awesome-deepseek-harness:L1105@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zixiaog/dsh-storage-monitor	0xsline/awesome-deepseek-harness:L1106@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zuoyunlai/dsh-healthkit	0xsline/awesome-deepseek-harness:L1107@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Yyhy110421/dsh-session-doctor	0xsline/awesome-deepseek-harness:L1108@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Yyhy110421/dsh-system-snapshot	0xsline/awesome-deepseek-harness:L1109@3daf344e41d0	Runtime & Operations	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ymck-x/dsh-skill-starter	0xsline/awesome-deepseek-harness:L1113@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L175@3ced909b5ddb	Domain & Specialist Skills;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+1692775560/dsh-Mimir-Academic-research	0xsline/awesome-deepseek-harness:L1114@3daf344e41d0;dshworks/awesome-dsh-plugins:L641@031bf93f6995	Domain & Specialist Skills;Knowledge & research	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PerryLink/dsh-fund-research	0xsline/awesome-deepseek-harness:L1115@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+weopenfire-git/dsh-market-quote	0xsline/awesome-deepseek-harness:L1116@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+pengpengyi92/dsh-quant	0xsline/awesome-deepseek-harness:L1117@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+maddogfinance/dsh-trading	0xsline/awesome-deepseek-harness:L1118@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+kentleenot/dsh-trading-toolkit	0xsline/awesome-deepseek-harness:L1119@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+LAU-MARS/dsh-cad	0xsline/awesome-deepseek-harness:L1120@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+jackControls/dsh-noBS-CAD-step	0xsline/awesome-deepseek-harness:L1121@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+gongyijie85/mattpocock-skills-dsh	0xsline/awesome-deepseek-harness:L1123@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+gongyijie85/mattpocock-skills-dsh-zh	0xsline/awesome-deepseek-harness:L1124@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+gongyijie85/dsh-ponytail	0xsline/awesome-deepseek-harness:L1125@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+oneinitAI/dsh-buddy	0xsline/awesome-deepseek-harness:L1126@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+gongyijie85/dsh-ecc	0xsline/awesome-deepseek-harness:L1127@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+cendaifeng/dsh-learn-everything	0xsline/awesome-deepseek-harness:L1128@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L615@3ced909b5ddb	Domain & Specialist Skills;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/zotero-harvest	0xsline/awesome-deepseek-harness:L1129@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/zotero-wave-rag	0xsline/awesome-deepseek-harness:L1130@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-data-agent	0xsline/awesome-deepseek-harness:L1131@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+canghai666x/dsh-news-plugin	0xsline/awesome-deepseek-harness:L1132@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+canghai666x/dsh-news-briefing	0xsline/awesome-deepseek-harness:L1133@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+canghai666x/dsh-web-novel-research	0xsline/awesome-deepseek-harness:L1134@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zhoushoujianwork/easyeda-agent	0xsline/awesome-deepseek-harness:L1135@3daf344e41d0;dshworks/awesome-dsh-plugins:L277@031bf93f6995	Domain & Specialist Skills;Agents & orchestration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-stock-market	0xsline/awesome-deepseek-harness:L1136@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Realyujie/dsh-us-stocks	0xsline/awesome-deepseek-harness:L1137@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Wangxian111/xaudaily-gold-data	0xsline/awesome-deepseek-harness:L1138@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-external/dsh-openmaic	0xsline/awesome-deepseek-harness:L1139@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+biociao/dsh-science	0xsline/awesome-deepseek-harness:L1140@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dhicoc/dsh-reverse-skill	0xsline/awesome-deepseek-harness:L1141@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L168@3ced909b5ddb;dshworks/awesome-dsh-plugins:L640@031bf93f6995	Domain & Specialist Skills;📚 Browse All Plugins;Knowledge & research	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+xuboboo/dsh-grok-geo	0xsline/awesome-deepseek-harness:L1142@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Haniubub/seo-toolkit	0xsline/awesome-deepseek-harness:L1143@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+linxichen/dsh-rigorquant	0xsline/awesome-deepseek-harness:L1144@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dhicoc/dsh-wuyun-liuqi	0xsline/awesome-deepseek-harness:L1145@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+xmutfyh/dsh-plugin-writing-guard	0xsline/awesome-deepseek-harness:L1146@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+mudden2380078550-creator/write-chinese-long-screenplay	0xsline/awesome-deepseek-harness:L1147@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+guiyi-labs/kubemd	0xsline/awesome-deepseek-harness:L1148@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zjsthmjialin/commercial-ui-ux-codex-skill	0xsline/awesome-deepseek-harness:L1149@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+WayneJin0918/dsh-wm	0xsline/awesome-deepseek-harness:L1150@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+vdnight89/InfiniteDSH	0xsline/awesome-deepseek-harness:L1151@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+JohnXu22786/skill-framework	0xsline/awesome-deepseek-harness:L1152@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+duyanta123/dsh-data-insight	0xsline/awesome-deepseek-harness:L1153@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PerryLink/dsh-industry-research	0xsline/awesome-deepseek-harness:L1155@3daf344e41d0;dshworks/awesome-dsh-plugins:L645@031bf93f6995	Domain & Specialist Skills;Knowledge & research	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PerryLink/dsh-data-quality	0xsline/awesome-deepseek-harness:L1156@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+maxmilian/dsh-odoo	0xsline/awesome-deepseek-harness:L1157@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+shiyan688/dsh-paperdesk	0xsline/awesome-deepseek-harness:L1158@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+siweina/dsh-novel-writer	0xsline/awesome-deepseek-harness:L1159@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L626@3ced909b5ddb	Domain & Specialist Skills;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PriceDotWin/pricewin-dsh	0xsline/awesome-deepseek-harness:L1160@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PerryLink/dsh-site-log-check	0xsline/awesome-deepseek-harness:L1161@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PerryLink/dsh-spc-gbt-adapter	0xsline/awesome-deepseek-harness:L1162@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PerryLink/dsh-customs-doc-check	0xsline/awesome-deepseek-harness:L1163@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PerryLink/dsh-bid-health-check	0xsline/awesome-deepseek-harness:L1164@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zhuyansen/backlink-guard	0xsline/awesome-deepseek-harness:L1165@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zhuyansen/new-term-radar	0xsline/awesome-deepseek-harness:L1166@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+sagirimo/BioDSH	0xsline/awesome-deepseek-harness:L1167@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+rxdage/one-mic-minutes	0xsline/awesome-deepseek-harness:L1168@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+markthc/dsh-caidazi-boards	0xsline/awesome-deepseek-harness:L1169@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Li-Evan/BloomTutor	0xsline/awesome-deepseek-harness:L1170@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+LiPu-jpg/Openwrite	0xsline/awesome-deepseek-harness:L1171@3daf344e41d0;dshworks/awesome-dsh-plugins:L278@031bf93f6995	Domain & Specialist Skills;Agents & orchestration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+bulkpublish/dsh-plugin-bulkpublish	0xsline/awesome-deepseek-harness:L1172@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+liyupi/vibefather	0xsline/awesome-deepseek-harness:L1173@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+hldz-top/dsh-story-weaver	0xsline/awesome-deepseek-harness:L1174@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zengjin666/tongfengqi	0xsline/awesome-deepseek-harness:L1175@3daf344e41d0	Domain & Specialist Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+hxlog/dsh-skills-tools	0xsline/awesome-deepseek-harness:L1178@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L174@3ced909b5ddb	Tools & Utilities;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+exoticknight/dsh-system1	0xsline/awesome-deepseek-harness:L1179@3daf344e41d0	Tools & Utilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Yum-wu/dsh-plugin-codemode	0xsline/awesome-deepseek-harness:L1180@3daf344e41d0	Tools & Utilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+liulifu/dsh-tray	0xsline/awesome-deepseek-harness:L1181@3daf344e41d0	Tools & Utilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zilliztech/dsh-milvus	0xsline/awesome-deepseek-harness:L1183@3daf344e41d0	Tools & Utilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zoahdev/dsh-discussions-radar	0xsline/awesome-deepseek-harness:L1185@3daf344e41d0	Tools & Utilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ZhijiangTang/dsh-case	0xsline/awesome-deepseek-harness:L1186@3daf344e41d0	Tools & Utilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ZhijiangTang/dsh-clipboard	0xsline/awesome-deepseek-harness:L1187@3daf344e41d0	Tools & Utilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ZhijiangTang/dsh-cron-parse	0xsline/awesome-deepseek-harness:L1188@3daf344e41d0	Tools & Utilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ZhijiangTang/dsh-dead-links	0xsline/awesome-deepseek-harness:L1189@3daf344e41d0	Tools & Utilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ZhijiangTang/dsh-fetch-file	0xsline/awesome-deepseek-harness:L1190@3daf344e41d0	Tools & Utilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zzy-12345678/dsh-file-convert	0xsline/awesome-deepseek-harness:L1191@3daf344e41d0	Tools & Utilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ZhijiangTang/dsh-fmt	0xsline/awesome-deepseek-harness:L1192@3daf344e41d0	Tools & Utilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ZhijiangTang/dsh-handoff	0xsline/awesome-deepseek-harness:L1193@3daf344e41d0	Tools & Utilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ZhijiangTang/dsh-http	0xsline/awesome-deepseek-harness:L1194@3daf344e41d0	Tools & Utilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ZhijiangTang/dsh-jwt	0xsline/awesome-deepseek-harness:L1195@3daf344e41d0	Tools & Utilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ZhijiangTang/dsh-password	0xsline/awesome-deepseek-harness:L1196@3daf344e41d0	Tools & Utilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ZhijiangTang/dsh-pkg-info	0xsline/awesome-deepseek-harness:L1197@3daf344e41d0	Tools & Utilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ZhijiangTang/dsh-url-tools	0xsline/awesome-deepseek-harness:L1198@3daf344e41d0	Tools & Utilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ZhijiangTang/dsh-when	0xsline/awesome-deepseek-harness:L1199@3daf344e41d0	Tools & Utilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+JohnXu22786/command-scout	0xsline/awesome-deepseek-harness:L1200@3daf344e41d0	Tools & Utilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+JohnXu22786/file-planning	0xsline/awesome-deepseek-harness:L1201@3daf344e41d0	Tools & Utilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+JohnXu22786/codegraph	0xsline/awesome-deepseek-harness:L1202@3daf344e41d0	Tools & Utilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Nicholaskin/vision-exp-tile	0xsline/awesome-deepseek-harness:L1203@3daf344e41d0	Tools & Utilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PerryLink/dsh-ticktick	0xsline/awesome-deepseek-harness:L1205@3daf344e41d0	Tools & Utilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+weibaohui/dsh-webdav-server	0xsline/awesome-deepseek-harness:L1206@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L137@3ced909b5ddb	Tools & Utilities;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+runcat-tommy/dsh-unitverse	0xsline/awesome-deepseek-harness:L1209@3daf344e41d0	Tools & Utilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+weibaohui/dsh-file-share	0xsline/awesome-deepseek-harness:L1210@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L138@3ced909b5ddb	Tools & Utilities;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Continuum-AI-Corp/OrcaReplay	0xsline/awesome-deepseek-harness:L1212@3daf344e41d0	Tools & Utilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+lcy0121/dsh-plugin-compat-check	0xsline/awesome-deepseek-harness:L1214@3daf344e41d0	Tools & Utilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zchrissirhcz/dsh-download-file	0xsline/awesome-deepseek-harness:L1217@3daf344e41d0	Tools & Utilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+xingbei437/dsh-cbm-autorefresh	0xsline/awesome-deepseek-harness:L1218@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L144@3ced909b5ddb	Tools & Utilities;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+chddydwd/dsh-eye	0xsline/awesome-deepseek-harness:L1219@3daf344e41d0	Tools & Utilities	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+NONON01/dsh-multithread-downloader	0xsline/awesome-deepseek-harness:L1220@3daf344e41d0	Tools & Utilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Yyhy110421/dsh-window-sweeper	0xsline/awesome-deepseek-harness:L1221@3daf344e41d0	Tools & Utilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+the-beating-light-of-the-nail/dsh-meme-hub	0xsline/awesome-deepseek-harness:L1227@3daf344e41d0	Related	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+wytyKen/awesome-whale-girl	0xsline/awesome-deepseek-harness:L1228@3daf344e41d0	Related	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+sandbaseai/deepseek-harness-handbook	0xsline/awesome-deepseek-harness:L1229@3daf344e41d0	Related	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ChenYu1991ppak/deepseek-harness-anatomy	0xsline/awesome-deepseek-harness:L1230@3daf344e41d0	Related	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Continuum-AI-Corp/OrcaPromptVault	0xsline/awesome-deepseek-harness:L1231@3daf344e41d0	Related	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ChenYu1991ppak/Pydsh	0xsline/awesome-deepseek-harness:L1232@3daf344e41d0	Related	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+liyupi/ai-guide	0xsline/awesome-deepseek-harness:L1233@3daf344e41d0	Related	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+vbarter/dsh-plugin-registry	0xsline/awesome-deepseek-harness:L1235@3daf344e41d0	Related	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+jklhlil01/learn-deepseek-harness	0xsline/awesome-deepseek-harness:L1239@3daf344e41d0	Related	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+anywhere-labs/deepseek-harness-desktop	0xsline/awesome-deepseek-harness:L1243@3daf344e41d0;kejixiaoliang/awesome-dsh-plugins:L54@3ced909b5ddb;kejixiaoliang/awesome-dsh-plugins:L292@3ced909b5ddb	Friendly links;🔥 Hot Plugins;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dshplugin/dsh-plugin-hub	dshplugin/dsh-plugin-hub:L13@32880053d56a;dshplugin/dsh-plugin-hub:L15@32880053d56a;dshplugin/dsh-plugin-hub:L19@32880053d56a;dshplugin/dsh-plugin-hub:L227@32880053d56a;dshplugin/dsh-plugin-hub:L230@32880053d56a;dshworks/awesome-dsh-plugins:L574@031bf93f6995	;贡献;Plugin managers & stores	false	true	false	true	DIRECTORY_LINK_UNVERIFIED
+deepseek-ai/deepseek-harness	dshplugin/dsh-plugin-hub:L237@32880053d56a;kejixiaoliang/awesome-dsh-plugins:L5@3ced909b5ddb;kejixiaoliang/awesome-dsh-plugins:L19@3ced909b5ddb;kejixiaoliang/awesome-dsh-plugins:L52@3ced909b5ddb;kejixiaoliang/awesome-dsh-plugins:L644@3ced909b5ddb;kejixiaoliang/awesome-dsh-plugins:L687@3ced909b5ddb;dshworks/awesome-dsh-plugins:L5@031bf93f6995;dshworks/awesome-dsh-plugins:L9@031bf93f6995;dshworks/awesome-dsh-plugins:L365@031bf93f6995;dshworks/awesome-dsh-plugins:L366@031bf93f6995;dshworks/awesome-dsh-plugins:L705@031bf93f6995;dshworks/awesome-dsh-plugins:L706@031bf93f6995;dshworks/awesome-dsh-plugins:L707@031bf93f6995;dshworks/awesome-dsh-plugins:L816@031bf93f6995	相关项目;;🧭 What is this;🔥 Hot Plugins;📚 Browse All Plugins;🛠️ For plugin developers;Interop & migration;Bundles;License	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+tw93/Mole	kejixiaoliang/awesome-dsh-plugins:L53@3ced909b5ddb;kejixiaoliang/awesome-dsh-plugins:L176@3ced909b5ddb;dshworks/awesome-dsh-plugins:L196@031bf93f6995	🔥 Hot Plugins;📚 Browse All Plugins;Tools & capabilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+awesome-dsh-plugin/awesome-dsh-plugin	kejixiaoliang/awesome-dsh-plugins:L55@3ced909b5ddb;kejixiaoliang/awesome-dsh-plugins:L646@3ced909b5ddb	🔥 Hot Plugins;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dataelement/dsh-desktop	kejixiaoliang/awesome-dsh-plugins:L56@3ced909b5ddb;kejixiaoliang/awesome-dsh-plugins:L290@3ced909b5ddb;dshworks/awesome-dsh-plugins:L164@031bf93f6995	🔥 Hot Plugins;📚 Browse All Plugins;Terminals & desktop	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-market/dsh-market	kejixiaoliang/awesome-dsh-plugins:L57@3ced909b5ddb;kejixiaoliang/awesome-dsh-plugins:L560@3ced909b5ddb;dshworks/awesome-dsh-plugins:L569@031bf93f6995	🔥 Hot Plugins;📚 Browse All Plugins;Plugin managers & stores	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zhu1090093659/dsh-web-ui	kejixiaoliang/awesome-dsh-plugins:L58@3ced909b5ddb;kejixiaoliang/awesome-dsh-plugins:L236@3ced909b5ddb	🔥 Hot Plugins;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ccch1mneyyy/dsh-TUI	kejixiaoliang/awesome-dsh-plugins:L59@3ced909b5ddb;kejixiaoliang/awesome-dsh-plugins:L279@3ced909b5ddb;dshworks/awesome-dsh-plugins:L708@031bf93f6995	🔥 Hot Plugins;📚 Browse All Plugins;Bundles	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+deepseek-ai/awesome-deepseek-agent	kejixiaoliang/awesome-dsh-plugins:L60@3ced909b5ddb;kejixiaoliang/awesome-dsh-plugins:L645@3ced909b5ddb	🔥 Hot Plugins;📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-toolkit	kejixiaoliang/awesome-dsh-plugins:L107@3ced909b5ddb;dshworks/awesome-dsh-plugins:L723@031bf93f6995	📚 Browse All Plugins;Bundles	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-tool-calculator	kejixiaoliang/awesome-dsh-plugins:L108@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-tool-csv	kejixiaoliang/awesome-dsh-plugins:L109@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-tool-diff	kejixiaoliang/awesome-dsh-plugins:L110@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-tool-encoding	kejixiaoliang/awesome-dsh-plugins:L111@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-tool-json	kejixiaoliang/awesome-dsh-plugins:L112@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-tool-markdown	kejixiaoliang/awesome-dsh-plugins:L113@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-tool-regex	kejixiaoliang/awesome-dsh-plugins:L114@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-tool-schema	kejixiaoliang/awesome-dsh-plugins:L115@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-tool-stat	kejixiaoliang/awesome-dsh-plugins:L116@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-tool-time	kejixiaoliang/awesome-dsh-plugins:L117@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ben7am1n/dsh-security-scan	kejixiaoliang/awesome-dsh-plugins:L119@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+vibeinging/dsh-tool-search	kejixiaoliang/awesome-dsh-plugins:L120@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-custom-tool	kejixiaoliang/awesome-dsh-plugins:L121@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+lhh010/dsh-bash-encoding	kejixiaoliang/awesome-dsh-plugins:L122@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-at-file	kejixiaoliang/awesome-dsh-plugins:L123@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zhaoscsc/dsh-wikilink	kejixiaoliang/awesome-dsh-plugins:L124@3ced909b5ddb	📚 Browse All Plugins	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Qintsg/dsh-safe-delete	kejixiaoliang/awesome-dsh-plugins:L125@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PangYiMing/dsh-bisect-debug	kejixiaoliang/awesome-dsh-plugins:L126@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-data-agent	kejixiaoliang/awesome-dsh-plugins:L128@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+HuanLinOTO/dsh-plugin-interpreters	kejixiaoliang/awesome-dsh-plugins:L129@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Jesse-njx/dsh-cowork	kejixiaoliang/awesome-dsh-plugins:L130@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+HuanLinOTO/dsh-plugin-mineru	kejixiaoliang/awesome-dsh-plugins:L131@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+HuanLinOTO/dsh-plugin-sleep	kejixiaoliang/awesome-dsh-plugins:L132@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PangYiMing/dsh-port-guard	kejixiaoliang/awesome-dsh-plugins:L133@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-scout	kejixiaoliang/awesome-dsh-plugins:L134@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+mengge237/dsh-model-priority	kejixiaoliang/awesome-dsh-plugins:L141@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+majestyjun/artifact-space	kejixiaoliang/awesome-dsh-plugins:L143@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+yinchuanqi/gis-workbench	kejixiaoliang/awesome-dsh-plugins:L145@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ben7am1n/dsh-review-skills	kejixiaoliang/awesome-dsh-plugins:L155@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Jesse-njx/dsh-skillport	kejixiaoliang/awesome-dsh-plugins:L156@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Moximxxx/dsh-find-skill	kejixiaoliang/awesome-dsh-plugins:L157@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-plugin-skills	kejixiaoliang/awesome-dsh-plugins:L158@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-book2skill	kejixiaoliang/awesome-dsh-plugins:L159@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+codeAnqiang-ma/dsh-superpowers	kejixiaoliang/awesome-dsh-plugins:L160@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+YYTbit/dsh-plugin-code-review	kejixiaoliang/awesome-dsh-plugins:L161@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+YYTbit/dsh-plugin-claude-bridge	kejixiaoliang/awesome-dsh-plugins:L163@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+YYTbit/dsh-plugin-codex-bridge	kejixiaoliang/awesome-dsh-plugins:L164@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+YYTbit/dsh-plugin-opencode-bridge	kejixiaoliang/awesome-dsh-plugins:L165@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+YYTbit/dsh-plugin-pi-bridge	kejixiaoliang/awesome-dsh-plugins:L166@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Nagi-ovo/dsh-find-plugins	kejixiaoliang/awesome-dsh-plugins:L169@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Jayden-X-L/forkprobe	kejixiaoliang/awesome-dsh-plugins:L170@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+xi-kari/dsh-amphoreus	kejixiaoliang/awesome-dsh-plugins:L171@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ShawnRen57/omni-learning-anything	kejixiaoliang/awesome-dsh-plugins:L173@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ben7am1n/dsh-mcp-proxy	kejixiaoliang/awesome-dsh-plugins:L185@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+bobleer/deepseek-harness-plugin-mcp	kejixiaoliang/awesome-dsh-plugins:L186@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+withlovehub/dsh-webfetch	kejixiaoliang/awesome-dsh-plugins:L187@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+gxpppp/dsh-search-mcp	kejixiaoliang/awesome-dsh-plugins:L188@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+springbrand-lab/dsh-oauth-mcp-client	kejixiaoliang/awesome-dsh-plugins:L189@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+WardLu/shadow-vision	kejixiaoliang/awesome-dsh-plugins:L190@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+WongJingGitt/mcp-bridge	kejixiaoliang/awesome-dsh-plugins:L191@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+bobleer/dsh-acp-for-bitfun	kejixiaoliang/awesome-dsh-plugins:L192@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+JasperPengC/dsh-mcp-skills-board	kejixiaoliang/awesome-dsh-plugins:L193@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+hanshengcc/callai-seo-mcp	kejixiaoliang/awesome-dsh-plugins:L194@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+WilShi/dsh-mcp-station	kejixiaoliang/awesome-dsh-plugins:L195@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Moeblack/dsh-skins	kejixiaoliang/awesome-dsh-plugins:L204@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Small-tailqwq/dsh-deep-whale	kejixiaoliang/awesome-dsh-plugins:L205@3ced909b5ddb;dshworks/awesome-dsh-plugins:L773@031bf93f6995	📚 Browse All Plugins;Themes	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+LaplaceYoung/dsh-qq2006	kejixiaoliang/awesome-dsh-plugins:L206@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Small-tailqwq/dsh-deepcel	kejixiaoliang/awesome-dsh-plugins:L207@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+AdamPlatin123/dsh-tonghuashun	kejixiaoliang/awesome-dsh-plugins:L208@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+AnacondaKC/dsh-custom-css	kejixiaoliang/awesome-dsh-plugins:L210@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+BruceWu1126/dsh-web-background	kejixiaoliang/awesome-dsh-plugins:L211@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+gameswu/dsh-plugin-background	kejixiaoliang/awesome-dsh-plugins:L212@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+chen-001/dsh-chat-width	kejixiaoliang/awesome-dsh-plugins:L213@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+HeiGeAi/deepseek-harness-skin	kejixiaoliang/awesome-dsh-plugins:L214@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/DSH-better-sidebar	kejixiaoliang/awesome-dsh-plugins:L216@3ced909b5ddb;dshworks/awesome-dsh-plugins:L107@031bf93f6995;dshworks/awesome-dsh-plugins:L130@031bf93f6995	📚 Browse All Plugins;Editor's picks;Web UI	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ccq1/dsh-side-panel	kejixiaoliang/awesome-dsh-plugins:L217@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+alingalingling/ui-status-label	kejixiaoliang/awesome-dsh-plugins:L218@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+renat3u/dsh-web-archive	kejixiaoliang/awesome-dsh-plugins:L219@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+qyw233/dsh-deeplink	kejixiaoliang/awesome-dsh-plugins:L222@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+lehhair/dsh-diff-viewer	kejixiaoliang/awesome-dsh-plugins:L223@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+bill9109/dsh-drag-and-drop	kejixiaoliang/awesome-dsh-plugins:L224@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/ex-setting	kejixiaoliang/awesome-dsh-plugins:L225@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-annotation	kejixiaoliang/awesome-dsh-plugins:L226@3ced909b5ddb;dshworks/awesome-dsh-plugins:L151@031bf93f6995	📚 Browse All Plugins;Web UI	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Moeblack/dsh-prompt-studio	kejixiaoliang/awesome-dsh-plugins:L227@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Xilin3/dsh-prompt-persona	kejixiaoliang/awesome-dsh-plugins:L228@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Mongfayi/dsh-local-filetree	kejixiaoliang/awesome-dsh-plugins:L229@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+hashdiana/dsh-token-usage	kejixiaoliang/awesome-dsh-plugins:L231@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+LiangYin233/dsh-provider-model-configurator	kejixiaoliang/awesome-dsh-plugins:L235@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+2nd1st/dsh-plugin-open-app	kejixiaoliang/awesome-dsh-plugins:L237@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Renzic-Stone/DSH-EasyRewrite	kejixiaoliang/awesome-dsh-plugins:L239@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Phant0Meow/dsh-meow-smooth	kejixiaoliang/awesome-dsh-plugins:L240@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Nagi-ovo/dsh-visualize	kejixiaoliang/awesome-dsh-plugins:L241@3ced909b5ddb;dshworks/awesome-dsh-plugins:L141@031bf93f6995	📚 Browse All Plugins;Web UI	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-genui	kejixiaoliang/awesome-dsh-plugins:L242@3ced909b5ddb;dshworks/awesome-dsh-plugins:L133@031bf93f6995	📚 Browse All Plugins;Web UI	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/web-components	kejixiaoliang/awesome-dsh-plugins:L243@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ZSeven-W/dsh-openpencil	kejixiaoliang/awesome-dsh-plugins:L244@3ced909b5ddb;dshworks/awesome-dsh-plugins:L144@031bf93f6995	📚 Browse All Plugins;Web UI	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+SiriLee/dsh-approval-hotkeys	kejixiaoliang/awesome-dsh-plugins:L245@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+devacc8/dsh-billing-badge	kejixiaoliang/awesome-dsh-plugins:L246@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+hmr-BH/dsh-round-rightclick	kejixiaoliang/awesome-dsh-plugins:L247@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+alpacachen/dsh-worktree	kejixiaoliang/awesome-dsh-plugins:L248@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+kevin-zx/dsh-park-notes	kejixiaoliang/awesome-dsh-plugins:L250@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PrismScopes/dsh-aide	kejixiaoliang/awesome-dsh-plugins:L252@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+gxz19940730-blip/dsh-boot-sequence-NICE	kejixiaoliang/awesome-dsh-plugins:L253@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+mengge237/dsh-composer-ease	kejixiaoliang/awesome-dsh-plugins:L254@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+muzapar00/united_nation_skin_deepseek_harness	kejixiaoliang/awesome-dsh-plugins:L259@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Yhx888/dsh-quote-context	kejixiaoliang/awesome-dsh-plugins:L260@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+sdiwenchen-lang/DeepSeek-Usage	kejixiaoliang/awesome-dsh-plugins:L262@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ShawnRen57/dsh-whale-trail	kejixiaoliang/awesome-dsh-plugins:L263@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+gf691271/dsh-quote-reply	kejixiaoliang/awesome-dsh-plugins:L264@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ViewWay/dsh-prompt-optimizer	kejixiaoliang/awesome-dsh-plugins:L266@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zuoyunlai/dsh-zhuoer-theme	kejixiaoliang/awesome-dsh-plugins:L267@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+mubaid/dsh-fluent-korean	kejixiaoliang/awesome-dsh-plugins:L268@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+huiliyi37/dsh-tianshu-tui	kejixiaoliang/awesome-dsh-plugins:L280@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+gxinxing/deepseek-harness-tui	kejixiaoliang/awesome-dsh-plugins:L282@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-tui/dsh-tui	kejixiaoliang/awesome-dsh-plugins:L283@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+hust-open-atom-club/oh-dsh	kejixiaoliang/awesome-dsh-plugins:L284@3ced909b5ddb;dshworks/awesome-dsh-plugins:L713@031bf93f6995	📚 Browse All Plugins;Bundles	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Easyhoov/deepseek-harness-desktop-windows	kejixiaoliang/awesome-dsh-plugins:L286@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+bruc3van/dsh-desktop	kejixiaoliang/awesome-dsh-plugins:L287@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zsyu9779/dsh-desktop	kejixiaoliang/awesome-dsh-plugins:L288@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+mrbbbaixue/dsh-desktop	kejixiaoliang/awesome-dsh-plugins:L289@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Void0312Aurora/dsh-desktop-electron	kejixiaoliang/awesome-dsh-plugins:L291@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ChisaAlter/Deepseek-Harness-Desktop	kejixiaoliang/awesome-dsh-plugins:L293@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+vibeinging/deepseek-harness-desktop-app	kejixiaoliang/awesome-dsh-plugins:L295@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+william-jin-cmu/cetus	kejixiaoliang/awesome-dsh-plugins:L296@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+lehhair/dsh-mobile	kejixiaoliang/awesome-dsh-plugins:L297@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+openma-ai/deepseek-harness-tui	kejixiaoliang/awesome-dsh-plugins:L298@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+cyjyyd/dsh-ssh-tui	kejixiaoliang/awesome-dsh-plugins:L299@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+LUgABeEEE/dsh-adapt-packs	kejixiaoliang/awesome-dsh-plugins:L300@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+0x5446/rowel	kejixiaoliang/awesome-dsh-plugins:L301@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+GamePlayer-1001/DSH-Mobile-Agent-Remote	kejixiaoliang/awesome-dsh-plugins:L302@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+icetomoyo/dsh_workflow	kejixiaoliang/awesome-dsh-plugins:L312@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+jiruidai/dsh-meta-orchestrator	kejixiaoliang/awesome-dsh-plugins:L313@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Jesse-njx/dsh-crosstalk	kejixiaoliang/awesome-dsh-plugins:L314@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+happyren/dsh-agent-messaging	kejixiaoliang/awesome-dsh-plugins:L315@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Chinesezjc/dsh-interconnect	kejixiaoliang/awesome-dsh-plugins:L316@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Asaiuta/dsh-session-hub	kejixiaoliang/awesome-dsh-plugins:L317@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+HuanLinOTO/dsh-plugin-yet-another-subagent	kejixiaoliang/awesome-dsh-plugins:L318@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dpskh/dsh-a2a	kejixiaoliang/awesome-dsh-plugins:L319@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+polaris-smart/dsh-devices	kejixiaoliang/awesome-dsh-plugins:L320@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dn4hjtcr9s-del/dsh-wait-guard	kejixiaoliang/awesome-dsh-plugins:L321@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+polaris-smart/dsh-agent-mailbox	kejixiaoliang/awesome-dsh-plugins:L326@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Contexera/dsh-agent-team	kejixiaoliang/awesome-dsh-plugins:L327@3ced909b5ddb;dshworks/awesome-dsh-plugins:L717@031bf93f6995	📚 Browse All Plugins;Bundles	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+frederico-kluser/dsh-orquestrator	kejixiaoliang/awesome-dsh-plugins:L328@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ECCVIK/LMTAgent	kejixiaoliang/awesome-dsh-plugins:L330@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+SPYfighting/dsh-science-plugin	kejixiaoliang/awesome-dsh-plugins:L332@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+csyangwen/dsh-memory-evolve	kejixiaoliang/awesome-dsh-plugins:L341@3ced909b5ddb;dshworks/awesome-dsh-plugins:L311@031bf93f6995	📚 Browse All Plugins;Memory & sessions	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Jesse-njx/dsh-memory	kejixiaoliang/awesome-dsh-plugins:L343@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ben7am1n/dsh-memory	kejixiaoliang/awesome-dsh-plugins:L344@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+nowledge-co/nowledge-mem-deepseek-harness	kejixiaoliang/awesome-dsh-plugins:L346@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+YYTbit/dsh-plugin-meta-memory	kejixiaoliang/awesome-dsh-plugins:L347@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-kb-sieve	kejixiaoliang/awesome-dsh-plugins:L348@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+detpecca/dsh-llm-wiki	kejixiaoliang/awesome-dsh-plugins:L349@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Phant0Meow/dsh-meow-memory	kejixiaoliang/awesome-dsh-plugins:L351@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+LoserFox/distill	kejixiaoliang/awesome-dsh-plugins:L354@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Anionex/dsh-turn-rewind	kejixiaoliang/awesome-dsh-plugins:L356@3ced909b5ddb;dshworks/awesome-dsh-plugins:L112@031bf93f6995	📚 Browse All Plugins;Editor's picks	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+LingLambda/dsh-undo	kejixiaoliang/awesome-dsh-plugins:L357@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Mongfayi/dsh-recall	kejixiaoliang/awesome-dsh-plugins:L358@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-sidechain	kejixiaoliang/awesome-dsh-plugins:L359@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Moeblack/dsh-message-edit	kejixiaoliang/awesome-dsh-plugins:L360@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Tieboyh/dsh-session-search	kejixiaoliang/awesome-dsh-plugins:L361@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+yindf/taskfold	kejixiaoliang/awesome-dsh-plugins:L364@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+SiriLee/dsh-rewind	kejixiaoliang/awesome-dsh-plugins:L365@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Bionic-forest/dsh-memory_rollout	kejixiaoliang/awesome-dsh-plugins:L366@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+hardes11/dsh-squeeze-command	kejixiaoliang/awesome-dsh-plugins:L367@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+IAMLieutenant/dsh-tool-user-memory	kejixiaoliang/awesome-dsh-plugins:L373@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+LUgABeEEE/dsh-ctx-budget	kejixiaoliang/awesome-dsh-plugins:L374@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+jam2h/dsh-sidecar	kejixiaoliang/awesome-dsh-plugins:L381@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+veritaswiki/dsh-evolution	kejixiaoliang/awesome-dsh-plugins:L382@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ASD-2233996/dsh-auto-context	kejixiaoliang/awesome-dsh-plugins:L383@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Sev7eEn7/dsh-sieve	kejixiaoliang/awesome-dsh-plugins:L386@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+malabananclauss-rgb/qing-self	kejixiaoliang/awesome-dsh-plugins:L387@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Anionex/agent-vision-toolkit	kejixiaoliang/awesome-dsh-plugins:L398@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+william-jin-cmu/dsh-vision	kejixiaoliang/awesome-dsh-plugins:L399@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+TiankunDai/dsh-vision-LMstudio	kejixiaoliang/awesome-dsh-plugins:L400@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Favio8/dsh-plugin-deepeye	kejixiaoliang/awesome-dsh-plugins:L402@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+good-boy4069/Deepseek-omnimodal	kejixiaoliang/awesome-dsh-plugins:L403@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ZhuXinAI/sidesight	kejixiaoliang/awesome-dsh-plugins:L404@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-paddle-ocr	kejixiaoliang/awesome-dsh-plugins:L405@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PangYiMing/dsh-screenshot-diff	kejixiaoliang/awesome-dsh-plugins:L406@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/Qwen-MM-Plugins	kejixiaoliang/awesome-dsh-plugins:L407@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Anionex/dsh-computer-use	kejixiaoliang/awesome-dsh-plugins:L408@3ced909b5ddb	📚 Browse All Plugins	true	false	false	true	DIRECTORY_LINK_UNVERIFIED
+PangYiMing/dsh-mobile-control	kejixiaoliang/awesome-dsh-plugins:L409@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+1na-ko/dsh-hdc-bridge	kejixiaoliang/awesome-dsh-plugins:L410@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+HuanLinOTO/dsh-plugin-aigc-canvas	kejixiaoliang/awesome-dsh-plugins:L411@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+SZTMBABY/dsh-agnes-image	kejixiaoliang/awesome-dsh-plugins:L414@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-deep-research	kejixiaoliang/awesome-dsh-plugins:L424@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+havingautism/dsh-deepresearch	kejixiaoliang/awesome-dsh-plugins:L425@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+vlln/dsh-loop	kejixiaoliang/awesome-dsh-plugins:L426@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+fuhefei/dsh-sentinel	kejixiaoliang/awesome-dsh-plugins:L427@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+titanwings/dsh-automation	kejixiaoliang/awesome-dsh-plugins:L428@3ced909b5ddb	📚 Browse All Plugins	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Jesse-njx/dsh-routines	kejixiaoliang/awesome-dsh-plugins:L429@3ced909b5ddb	📚 Browse All Plugins	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+titanwings/dsh-plannotator	kejixiaoliang/awesome-dsh-plugins:L430@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-inspect	kejixiaoliang/awesome-dsh-plugins:L431@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-advisor	kejixiaoliang/awesome-dsh-plugins:L432@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+btspoony/mstar-harness	kejixiaoliang/awesome-dsh-plugins:L433@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-llm-fallbacks	kejixiaoliang/awesome-dsh-plugins:L434@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Jesse-njx/dsh-polyglot	kejixiaoliang/awesome-dsh-plugins:L435@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+humblebanana/dsh-record-replay	kejixiaoliang/awesome-dsh-plugins:L437@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-daily-progress	kejixiaoliang/awesome-dsh-plugins:L438@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+KarlOfLaw/dsh-goal-mode-enhance	kejixiaoliang/awesome-dsh-plugins:L439@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ilharp/dsh-tool-approval	kejixiaoliang/awesome-dsh-plugins:L440@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Elaina-real/dsh-tiered-approval	kejixiaoliang/awesome-dsh-plugins:L441@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+SiriLee/dsh-edit-approval	kejixiaoliang/awesome-dsh-plugins:L445@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+wweir/dsh-advisor	kejixiaoliang/awesome-dsh-plugins:L452@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+LUgABeEEE/dsh-global-todo	kejixiaoliang/awesome-dsh-plugins:L453@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+f-e-n-g-0531/dsh-execution-bus	kejixiaoliang/awesome-dsh-plugins:L455@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+router-ai/dsh-plugin-routerai	kejixiaoliang/awesome-dsh-plugins:L456@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+SPYfighting/dsh-science-review	kejixiaoliang/awesome-dsh-plugins:L457@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+veritaswiki/dsh-expert-panel	kejixiaoliang/awesome-dsh-plugins:L458@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+LoserFox/telegram	kejixiaoliang/awesome-dsh-plugins:L468@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ben7am1n/dsh-telegram	kejixiaoliang/awesome-dsh-plugins:L469@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+congchuanling-dot/DSH-Telegram-Relay	kejixiaoliang/awesome-dsh-plugins:L470@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Jesse-njx/dsh-chatnode-wechat	kejixiaoliang/awesome-dsh-plugins:L471@3ced909b5ddb	📚 Browse All Plugins	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+imetn/dsh-lark-bridge	kejixiaoliang/awesome-dsh-plugins:L472@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dbydd/dsh-onlyne	kejixiaoliang/awesome-dsh-plugins:L473@3ced909b5ddb	📚 Browse All Plugins	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-notification	kejixiaoliang/awesome-dsh-plugins:L475@3ced909b5ddb;dshworks/awesome-dsh-plugins:L436@031bf93f6995	📚 Browse All Plugins;Notifications	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+MuziIsabel/dsh-win-notify	kejixiaoliang/awesome-dsh-plugins:L477@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+bill9109/dsh-web-ui-notify	kejixiaoliang/awesome-dsh-plugins:L478@3ced909b5ddb;dshworks/awesome-dsh-plugins:L441@031bf93f6995	📚 Browse All Plugins;Notifications	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dingyi222666/dsh-session-notification	kejixiaoliang/awesome-dsh-plugins:L479@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Laplace-bit/dsh-bell-notify	kejixiaoliang/awesome-dsh-plugins:L480@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Abel-86/task-chime	kejixiaoliang/awesome-dsh-plugins:L481@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+UynajGI/dsh-ssh	kejixiaoliang/awesome-dsh-plugins:L482@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ben7am1n/dsh-webhook-bridge	kejixiaoliang/awesome-dsh-plugins:L483@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-open-in-vscode	kejixiaoliang/awesome-dsh-plugins:L484@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+hellodigua/dsh-share	kejixiaoliang/awesome-dsh-plugins:L485@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+bill9109/dsh-conversation-share	kejixiaoliang/awesome-dsh-plugins:L486@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+hutao562/dsh-remote-dsh	kejixiaoliang/awesome-dsh-plugins:L487@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ssy-in/dsh-my-phone	kejixiaoliang/awesome-dsh-plugins:L488@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+AIcivilization/dsh-mishu	kejixiaoliang/awesome-dsh-plugins:L489@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+opentandem/dsh-phone	kejixiaoliang/awesome-dsh-plugins:L491@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Lum1104/dsh-browser	kejixiaoliang/awesome-dsh-plugins:L500@3ced909b5ddb	📚 Browse All Plugins	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PangYiMing/dsh-browser-control	kejixiaoliang/awesome-dsh-plugins:L501@3ced909b5ddb	📚 Browse All Plugins	true	false	false	true	DIRECTORY_LINK_UNVERIFIED
+Fisfzy/ego-browser	kejixiaoliang/awesome-dsh-plugins:L502@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+titanwings/dsh-better-browser	kejixiaoliang/awesome-dsh-plugins:L503@3ced909b5ddb	📚 Browse All Plugins	true	false	false	true	DIRECTORY_LINK_UNVERIFIED
+bill9109/dsh-webbridge	kejixiaoliang/awesome-dsh-plugins:L504@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ben7am1n/dsh-browser	kejixiaoliang/awesome-dsh-plugins:L505@3ced909b5ddb	📚 Browse All Plugins	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+yuzi-ska/DSH-Chrome-devtools	kejixiaoliang/awesome-dsh-plugins:L506@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+mitao-su/dsh-playwright-cli	kejixiaoliang/awesome-dsh-plugins:L507@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zhu1090093659/deepseek-pp	kejixiaoliang/awesome-dsh-plugins:L508@3ced909b5ddb	📚 Browse All Plugins	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+yangzhe1003/dsh-web-search-firecrawl	kejixiaoliang/awesome-dsh-plugins:L509@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+crayonlu/dsh-web-search-tavily	kejixiaoliang/awesome-dsh-plugins:L510@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zhouzhencheng07/dsh-tavily-search	kejixiaoliang/awesome-dsh-plugins:L511@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+liustack/modsearch	kejixiaoliang/awesome-dsh-plugins:L513@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+taxueseek/argo	kejixiaoliang/awesome-dsh-plugins:L514@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+sheen945/dsh-web-search-anysearch	kejixiaoliang/awesome-dsh-plugins:L515@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+lijiaqi-AI-Product-Manager/dsh-bug-gps	kejixiaoliang/awesome-dsh-plugins:L516@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+meka-im/google-trends-for-agent	kejixiaoliang/awesome-dsh-plugins:L519@3ced909b5ddb;dshworks/awesome-dsh-plugins:L285@031bf93f6995	📚 Browse All Plugins;Agents & orchestration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+CorsenAI/deepseek-harness-connector	kejixiaoliang/awesome-dsh-plugins:L520@3ced909b5ddb	📚 Browse All Plugins	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+vlln/plugin-registry	kejixiaoliang/awesome-dsh-plugins:L529@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-hub	kejixiaoliang/awesome-dsh-plugins:L531@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Toukaiteio/dsh-plugin-installer	kejixiaoliang/awesome-dsh-plugins:L532@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+yjh051108/dsh-super-injector	kejixiaoliang/awesome-dsh-plugins:L533@3ced909b5ddb;dshworks/awesome-dsh-plugins:L715@031bf93f6995	📚 Browse All Plugins;Bundles	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+LaplaceYoung/oh-my-dsh	kejixiaoliang/awesome-dsh-plugins:L534@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-plugin-check	kejixiaoliang/awesome-dsh-plugins:L536@3ced909b5ddb;dshworks/awesome-dsh-plugins:L624@031bf93f6995	📚 Browse All Plugins;Developer tools	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+lin-cheng-lab/dsh-plugin-doctor	kejixiaoliang/awesome-dsh-plugins:L537@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+tree201/dsh-capability-inspector	kejixiaoliang/awesome-dsh-plugins:L539@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-security-audit	kejixiaoliang/awesome-dsh-plugins:L540@3ced909b5ddb;dshworks/awesome-dsh-plugins:L517@031bf93f6995	📚 Browse All Plugins;Observability & evidence	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-session-health	kejixiaoliang/awesome-dsh-plugins:L541@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+william-jin-cmu/dsh-evolve	kejixiaoliang/awesome-dsh-plugins:L543@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+vibeinging/dsh-trace	kejixiaoliang/awesome-dsh-plugins:L544@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/fabric	kejixiaoliang/awesome-dsh-plugins:L545@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/sandbox-micro	kejixiaoliang/awesome-dsh-plugins:L546@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/sandbox-mxc	kejixiaoliang/awesome-dsh-plugins:L547@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/sandbox-nono	kejixiaoliang/awesome-dsh-plugins:L548@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+jiesou/dsh-stream-rules	kejixiaoliang/awesome-dsh-plugins:L549@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+LoserFox/dsh-git-identity	kejixiaoliang/awesome-dsh-plugins:L550@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+erduotong/dsh-plugin-graph	kejixiaoliang/awesome-dsh-plugins:L551@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+skitse/dsh-dev-actions	kejixiaoliang/awesome-dsh-plugins:L552@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Drifter-yh/dsh-tool-policy	kejixiaoliang/awesome-dsh-plugins:L553@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+yoke233/dsh-openai-codex-auth	kejixiaoliang/awesome-dsh-plugins:L554@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+runzhliu/deepseek-harness-docker	kejixiaoliang/awesome-dsh-plugins:L555@3ced909b5ddb;dshworks/awesome-dsh-plugins:L184@031bf93f6995	📚 Browse All Plugins;Terminals & desktop	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+multica-ai/dsh-multica-runtime	kejixiaoliang/awesome-dsh-plugins:L557@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/session-teleport	kejixiaoliang/awesome-dsh-plugins:L558@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+morlay/session-persistence-rdb	kejixiaoliang/awesome-dsh-plugins:L559@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Sanqi-normal/dsh-webui-market-plugin	kejixiaoliang/awesome-dsh-plugins:L561@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+amwangfan/dsh-privacy-guard	kejixiaoliang/awesome-dsh-plugins:L570@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+westanke/dsh-remote-bridge	kejixiaoliang/awesome-dsh-plugins:L573@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+brungcm/dsh-server-resources	kejixiaoliang/awesome-dsh-plugins:L577@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+f-e-n-g-0531/dsh-code-report	kejixiaoliang/awesome-dsh-plugins:L578@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+cengcengcai-creator/dsh-ruleset	kejixiaoliang/awesome-dsh-plugins:L579@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zgq0106/dsh-restart-wake	kejixiaoliang/awesome-dsh-plugins:L580@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+cndoin/dsh-service-check	kejixiaoliang/awesome-dsh-plugins:L581@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Antipas/undohaven	kejixiaoliang/awesome-dsh-plugins:L584@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+DSHJJJ/dsh-oauth	kejixiaoliang/awesome-dsh-plugins:L585@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+caishengshuo/beforewrite	kejixiaoliang/awesome-dsh-plugins:L586@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+maryasov/dsh-plugins-hub	kejixiaoliang/awesome-dsh-plugins:L587@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-gomoku	kejixiaoliang/awesome-dsh-plugins:L596@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+lhh010/dsh-minigames	kejixiaoliang/awesome-dsh-plugins:L597@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-auto-chess	kejixiaoliang/awesome-dsh-plugins:L598@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+HuanLinOTO/dsh-plugin-d399	kejixiaoliang/awesome-dsh-plugins:L599@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+lhh010/dsh-ui-whale	kejixiaoliang/awesome-dsh-plugins:L600@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+vlln/whale-girl	kejixiaoliang/awesome-dsh-plugins:L601@3ced909b5ddb;dshworks/awesome-dsh-plugins:L111@031bf93f6995;dshworks/awesome-dsh-plugins:L680@031bf93f6995	📚 Browse All Plugins;Editor's picks;Fun	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+yoke233/dsh-pixel-whale	kejixiaoliang/awesome-dsh-plugins:L602@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+yuxino/dsh-blue-whale-maid	kejixiaoliang/awesome-dsh-plugins:L603@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+keleus/deepseek-pet	kejixiaoliang/awesome-dsh-plugins:L604@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+william-jin-cmu/dsh-stickers	kejixiaoliang/awesome-dsh-plugins:L605@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+hellodigua/dsh-emoji	kejixiaoliang/awesome-dsh-plugins:L606@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Nagi-ovo/dsh-ads	kejixiaoliang/awesome-dsh-plugins:L607@3ced909b5ddb;dshworks/awesome-dsh-plugins:L676@031bf93f6995	📚 Browse All Plugins;Fun	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+AnacondaKC/dsh-stock-market	kejixiaoliang/awesome-dsh-plugins:L608@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+AnacondaKC/dsh-douyin	kejixiaoliang/awesome-dsh-plugins:L609@3ced909b5ddb	📚 Browse All Plugins	true	false	false	true	DIRECTORY_LINK_UNVERIFIED
+Moeblack/deepseek-manners	kejixiaoliang/awesome-dsh-plugins:L610@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-fun-typewriter	kejixiaoliang/awesome-dsh-plugins:L611@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-daily-fortune	kejixiaoliang/awesome-dsh-plugins:L612@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+HuanLinOTO/dsh-plugin-spur	kejixiaoliang/awesome-dsh-plugins:L613@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+c3ll256/dsh-toy	kejixiaoliang/awesome-dsh-plugins:L614@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+THU-MAIC/dsh-openmaic	kejixiaoliang/awesome-dsh-plugins:L616@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+lzszq/dsh-scholar	kejixiaoliang/awesome-dsh-plugins:L617@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+bill9109/dsh-101	kejixiaoliang/awesome-dsh-plugins:L618@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+pinkllo/dsh-reasoning-translator	kejixiaoliang/awesome-dsh-plugins:L619@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+lhmd/dsh-director-toolkit	kejixiaoliang/awesome-dsh-plugins:L620@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+jihongboo/dsh-apple-mode	kejixiaoliang/awesome-dsh-plugins:L621@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+DietCokewithSugar/dsh-user-experience	kejixiaoliang/awesome-dsh-plugins:L624@3ced909b5ddb;dshworks/awesome-dsh-plugins:L627@031bf93f6995	📚 Browse All Plugins;Developer tools	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+12we21/cute-fat-fish-pet	kejixiaoliang/awesome-dsh-plugins:L633@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+bruc3van/awesome-dsh-plugin	kejixiaoliang/awesome-dsh-plugins:L647@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+0xsline/awesome-deepseek-harness	kejixiaoliang/awesome-dsh-plugins:L648@3ced909b5ddb	📚 Browse All Plugins	false	true	false	true	DIRECTORY_LINK_UNVERIFIED
+AdamPlatin123/awesome-dsh-plugins	kejixiaoliang/awesome-dsh-plugins:L649@3ced909b5ddb;dshworks/awesome-dsh-plugins:L47@031bf93f6995	📚 Browse All Plugins;Why a filtered registry	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
