@@ -1,0 +1,90 @@
+query_id	category	query	page	limit	returned	error
+Q001	os-background	windows background automation	1	40	40	
+Q002	os-background	background computer use windows	1	40	40	
+Q003	os-background	windows window automation no focus	1	40	40	
+Q004	os-background	windows UI automation accessibility agent	1	40	40	
+Q005	os-background	windows hidden desktop automation	1	40	25	
+Q006	os-input	win32 postmessage keyboard mouse automation	1	40	0	
+Q007	os-input	windows virtual input automation	1	40	14	
+Q008	capture	windows graphics capture	1	40	40	
+Q009	capture	dxgi desktop duplication	1	40	40	
+Q010	capture	window capture windows	1	40	40	
+Q011	browser	browser automation agent extension cdp	1	40	26	
+Q012	browser	browser use chrome extension MCP	1	40	40	
+Q013	browser	browser automation accessibility tree agent	1	40	16	
+Q014	browser	chrome devtools protocol browser automation	1	40	40	
+Q015	browser	browser automation session isolation	1	40	10	
+Q016	web-structured	webmcp browser	1	40	40	
+Q017	web-structured	browser api discovery agent	1	40	24	
+Q018	web-structured	website to CLI agent	1	40	40	
+Q019	web-structured	web api agent tools	1	40	40	
+Q020	app-control	desktop application automation agent	1	40	40	
+Q021	app-control	agent CLI GUI application	1	40	40	
+Q022	app-control	computer use agent windows	1	40	40	
+Q023	app-control	native application MCP automation	1	40	12	
+Q024	mobile	android agent automation accessibility adb	1	40	40	
+Q025	mobile	android virtual display automation	1	40	40	
+Q026	mobile	android agent computer use	1	40	40	
+Q027	mobile	android UI automation MCP	1	40	40	
+Q028	im	QQ WeChat bot agent	1	40	40	
+Q029	im	wechat automation agent	1	40	40	
+Q030	im	dsh plugin agent	1	40	40	
+Q031	social	bilibili douyin automation agent	1	40	7	
+Q032	social	抖音 MCP	1	40	40	
+Q033	social	B站 MCP	1	40	40	
+Q034	social	social media agent API	1	40	40	
+Q035	social	小红书 MCP	1	40	40	
+Q036	integration	agent tool registry integration API	1	40	18	
+Q037	integration	API orchestration agent tools	1	40	40	
+Q038	events	agent proactive assistant scheduler	1	40	14	
+Q039	events	agent autonomous social media AI	1	40	40	
+Q040	os-semantic	windows UIA library UI automation	1	40	32	
+Q041	os-semantic	windows MSAA accessibility automation	1	40	34	
+Q042	os-semantic	FlaUI UIA3	1	40	9	
+Q043	os-semantic	pywinauto win32 automation	1	40	4	
+Q044	os-semantic	WinAppDriver windows appium automation	1	40	14	
+Q045	os-semantic	windows application COM automation	1	40	40	
+Q046	os-semantic	Java Access Bridge automation	1	40	29	
+Q047	os-semantic	Qt accessibility automation	1	40	3	
+Q048	os-input	Windows message input hwnd automation	1	40	0	
+Q049	os-input	PostMessage automation windows	1	40	13	
+Q050	os-input	raw input virtual keyboard mouse windows	1	40	0	
+Q051	os-input	virtual HID Windows driver input	1	40	16	
+Q052	os-isolation	windows virtual desktop API automation	1	40	6	
+Q053	os-isolation	windows child session RDP automation	1	40	0	
+Q054	os-isolation	windows virtual display driver IddCx	1	40	21	
+Q055	os-isolation	windows virtual machine desktop automation	1	40	3	
+Q056	os-isolation	remote desktop automation VNC agent	1	40	4	
+Q057	capture	WGC windows graphics capture rust	1	40	5	
+Q058	capture	windows capture occluded window	1	40	15	
+Q059	capture	PrintWindow capture windows	1	40	40	
+Q060	capture	screen OCR accessibility GUI agent	1	40	1	
+Q061	capture	GUI grounding computer use vision	1	40	1	
+Q062	browser	playwright browser agent automation	1	40	40	
+Q063	browser	web extension background browser automation agent	1	40	0	
+Q064	browser	browser context remote debugging agent	1	40	2	
+Q065	browser	browser automation record replay agent	1	40	23	
+Q066	browser	desktop Electron CDP automation	1	40	11	
+Q067	mobile	scrcpy android control virtual display	1	40	7	
+Q068	mobile	appium android automation	1	40	40	
+Q069	mobile	android accessibility agent screen automation	1	40	40	
+Q070	mobile	Android emulator headless automation	1	40	11	
+Q071	app-control	RPA desktop automation open source	1	40	8	
+Q072	app-control	cross platform GUI automation library	1	40	40	
+Q073	app-control	desktop automation macro recorder	1	40	27	
+Q074	app-control	operating system automation agent protocol	1	40	24	
+Q075	web-structured	OpenAPI MCP server generator	1	40	40	
+Q076	web-structured	API to CLI tools agent	1	40	40	
+Q077	web-structured	GUI to CLI agent	1	40	40	
+Q078	im	OneBot Satori protocol bot	1	40	3	
+Q079	im	wechat iLink bot	1	40	40	
+Q080	im	QQ bot framework agent	1	40	40	
+Q081	social	social media publishing API multi platform	1	40	17	
+Q082	social	Bilibili API python library	1	40	3	
+Q083	social	Douyin automation content publishing	1	40	5	
+Q084	events	agent event driven proactive assistant	1	40	0	
+Q085	events	AI agent long running scheduler workflow	1	40	2	
+Q086	events	persistent agent memory event driven	1	40	40	
+Q087	linux-macos	AT-SPI accessibility automation agent	1	40	7	
+Q088	linux-macos	macOS accessibility background computer use agent	1	40	37	
+Q089	linux-macos	linux virtual desktop computer use agent	1	40	1	
