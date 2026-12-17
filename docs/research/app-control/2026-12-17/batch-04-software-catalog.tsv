@@ -1,0 +1,817 @@
+id	category	software_service	candidate_endpoint_families	candidate_routes	candidate_tasks	evidence_level	evidence_links	qualification
+APP-0001	即时通信与群组	QQ	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK	会话/联系人、已授权消息、附件与通知；支持范围逐端核查	OFFICIAL_DOC	https://github.com/tencent-connect/bot-docs/blob/main/docs/README.md ; https://github.com/tencent-connect/dsh-qqbot ; https://github.com/NapNeko/NapCatQQ	官方机器人权限与个人桌面客户端分开；bot API 不是全量个人 QQ 后台控制。
+APP-0002	即时通信与群组	微信	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK	会话/联系人、已授权消息、附件与通知；支持范围逐端核查	PROJECT_REFERENCE	https://github.com/xmanrui/dsh-im ; https://github.com/corespeed-io/wechatbot ; https://github.com/LAVARONG/wechat-automation-api	iLink/机器人、个人微信 Windows UI、公众号和企业微信是不同能力面；候选连接不等于控制全部联系人。
+APP-0003	即时通信与群组	企业微信	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK	会话/联系人、已授权消息、附件与通知；支持范围逐端核查	PROJECT_REFERENCE	https://github.com/xmanrui/dsh-im ; https://github.com/liushutan/dsh-im-connect ; https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L163 ; https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L164	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0004	即时通信与群组	飞书	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK	会话/联系人、已授权消息、附件与通知；支持范围逐端核查	OFFICIAL_DOC	https://open.feishu.cn/document/ukTMukTMukTM/uITNz4iM1MjLyUzM?lang=zh-CN ; https://github.com/xmanrui/dsh-im	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0005	即时通信与群组	钉钉	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK	会话/联系人、已授权消息、附件与通知；支持范围逐端核查	OFFICIAL_DOC	https://open.dingtalk.com/orgapp ; https://github.com/xmanrui/dsh-im	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0006	即时通信与群组	TIM	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK	会话/联系人、已授权消息、附件与通知；支持范围逐端核查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0007	即时通信与群组	腾讯会议	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK	会话/联系人、已授权消息、附件与通知；支持范围逐端核查	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L148	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0008	即时通信与群组	Discord	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK	会话/联系人、已授权消息、附件与通知；支持范围逐端核查	OFFICIAL_DOC	https://github.com/discord/discord-api-docs ; https://github.com/xmanrui/dsh-im	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0009	即时通信与群组	Slack	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK	会话/联系人、已授权消息、附件与通知；支持范围逐端核查	OFFICIAL_DOC	https://docs.slack.dev/apis/web-api/ ; https://github.com/xmanrui/dsh-im	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0010	即时通信与群组	Telegram	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK	会话/联系人、已授权消息、附件与通知；支持范围逐端核查	OFFICIAL_DOC	https://core.telegram.org/bots/api ; https://github.com/xmanrui/dsh-im	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0011	即时通信与群组	WhatsApp	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK	会话/联系人、已授权消息、附件与通知；支持范围逐端核查	PROJECT_REFERENCE	https://github.com/xmanrui/dsh-im	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0012	即时通信与群组	Signal	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK	会话/联系人、已授权消息、附件与通知；支持范围逐端核查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0013	即时通信与群组	LINE	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK	会话/联系人、已授权消息、附件与通知；支持范围逐端核查	PROJECT_REFERENCE	https://github.com/langbot-app/LangBot	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0014	即时通信与群组	Facebook Messenger	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK	会话/联系人、已授权消息、附件与通知；支持范围逐端核查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0015	即时通信与群组	Microsoft Teams	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK	会话/联系人、已授权消息、附件与通知；支持范围逐端核查	OFFICIAL_DOC	https://learn.microsoft.com/en-us/graph/api/resources/teams-api-overview?view=graph-rest-1.0	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0016	即时通信与群组	Zoom	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK	会话/联系人、已授权消息、附件与通知；支持范围逐端核查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0017	即时通信与群组	Google Chat	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK	会话/联系人、已授权消息、附件与通知；支持范围逐端核查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0018	即时通信与群组	Google Meet	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK	会话/联系人、已授权消息、附件与通知；支持范围逐端核查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0019	即时通信与群组	KakaoTalk	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK	会话/联系人、已授权消息、附件与通知；支持范围逐端核查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0020	即时通信与群组	Viber	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK	会话/联系人、已授权消息、附件与通知；支持范围逐端核查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0021	即时通信与群组	Apple Messages/iMessage	D+M（Apple 端候选）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK	会话/联系人、已授权消息、附件与通知；支持范围逐端核查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0022	即时通信与群组	Element (Matrix)	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK	会话/联系人、已授权消息、附件与通知；支持范围逐端核查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0023	即时通信与群组	Mattermost	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK	会话/联系人、已授权消息、附件与通知；支持范围逐端核查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0024	即时通信与群组	Rocket.Chat	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK	会话/联系人、已授权消息、附件与通知；支持范围逐端核查	GENERIC_ROUTE_REFERENCE	https://github.com/koishijs/koishi	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0025	即时通信与群组	Zulip	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK	会话/联系人、已授权消息、附件与通知；支持范围逐端核查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0026	即时通信与群组	Threema	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK	会话/联系人、已授权消息、附件与通知；支持范围逐端核查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0027	即时通信与群组	Wire	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK	会话/联系人、已授权消息、附件与通知；支持范围逐端核查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0028	即时通信与群组	Jitsi Meet	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK	会话/联系人、已授权消息、附件与通知；支持范围逐端核查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0029	即时通信与群组	Skype for Business	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK	会话/联系人、已授权消息、附件与通知；支持范围逐端核查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0030	即时通信与群组	TeamSpeak	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK	会话/联系人、已授权消息、附件与通知；支持范围逐端核查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0031	即时通信与群组	Mumble	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK	会话/联系人、已授权消息、附件与通知；支持范围逐端核查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0032	即时通信与群组	环信	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK	会话/联系人、已授权消息、附件与通知；支持范围逐端核查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0033	即时通信与群组	融云	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK	会话/联系人、已授权消息、附件与通知；支持范围逐端核查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0034	社交、图文社区与论坛	小红书	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	OFFICIAL_DOC	https://openaccount.xiaohongshu.com/docs/api-reference ; https://github.com/xpzouying/xiaohongshu-mcp ; https://github.com/aki66938/xhs-toolkit ; https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L106	开放平台的业务范围与个人内容/创作者网页不是同一接口。
+APP-0035	社交、图文社区与论坛	微博	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0036	社交、图文社区与论坛	知乎	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	PROJECT_REFERENCE	https://github.com/wechatsync/Wechatsync	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0037	社交、图文社区与论坛	豆瓣	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0038	社交、图文社区与论坛	百度贴吧	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0039	社交、图文社区与论坛	即刻	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0040	社交、图文社区与论坛	酷安	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0041	社交、图文社区与论坛	微信公众号	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	PROJECT_REFERENCE	https://github.com/lqshow/dsh-wechat-studio ; https://github.com/jiji262/wechat-publisher ; https://github.com/caol64/wenyan-mcp ; https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L107 ; https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L108	公众号后台与普通个人微信不同，关注稿件/草稿/发布权限。
+APP-0042	社交、图文社区与论坛	微信视频号	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0043	社交、图文社区与论坛	今日头条	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	PROJECT_REFERENCE	https://github.com/wechatsync/Wechatsync	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0044	社交、图文社区与论坛	百家号	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0045	社交、图文社区与论坛	腾讯企鹅号	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0046	社交、图文社区与论坛	搜狐号	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0047	社交、图文社区与论坛	网易号	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0048	社交、图文社区与论坛	简书	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	PROJECT_REFERENCE	https://github.com/wechatsync/Wechatsync	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0049	社交、图文社区与论坛	掘金	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	PROJECT_REFERENCE	https://github.com/wechatsync/Wechatsync	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0050	社交、图文社区与论坛	CSDN	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	PROJECT_REFERENCE	https://github.com/wechatsync/Wechatsync	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0051	社交、图文社区与论坛	博客园	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0052	社交、图文社区与论坛	少数派	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0053	社交、图文社区与论坛	X (Twitter)	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0054	社交、图文社区与论坛	Facebook	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0055	社交、图文社区与论坛	Instagram	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0056	社交、图文社区与论坛	Threads	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0057	社交、图文社区与论坛	Reddit	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0058	社交、图文社区与论坛	LinkedIn	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0059	社交、图文社区与论坛	Pinterest	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0060	社交、图文社区与论坛	Tumblr	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0061	社交、图文社区与论坛	Mastodon	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0062	社交、图文社区与论坛	Bluesky	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0063	社交、图文社区与论坛	Quora	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0064	社交、图文社区与论坛	Hacker News	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0065	社交、图文社区与论坛	VK	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0066	社交、图文社区与论坛	Medium	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0067	社交、图文社区与论坛	Substack	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0068	社交、图文社区与论坛	WordPress	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	OFFICIAL_DOC	https://developer.wordpress.org/rest-api/reference/	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0069	社交、图文社区与论坛	Blogger	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0070	社交、图文社区与论坛	Ghost	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0071	社交、图文社区与论坛	Discourse	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0072	社交、图文社区与论坛	Lemmy	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0073	社交、图文社区与论坛	Stack Exchange	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	公开/授权内容阅读、搜索、草稿、发布与评论；写入以已验证和用户授权为准	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0074	短视频、视频、直播与内容管理	抖音	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;DESKTOP_UI;OFFICIAL_API_CHECK;MEDIA_PIPELINE	浏览/搜视频、已授权字幕与音画理解、草稿/上传/评论；发布能力核实	OFFICIAL_DOC	https://open.douyin.com/platform/resource/docs/ability/content-management/douyin-publish-solution ; https://github.com/kdcadmin/dsh_douyin_tools ; https://github.com/AnacondaKC/dsh-douyin ; https://github.com/WJZ-P/douyin-upload-mcp-skill	开放平台授权发布；网页/安卓阅读、评论和内容理解各自核验，禁止推断所有写入可用。
+APP-0075	短视频、视频、直播与内容管理	哔哩哔哩 (B站)	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;DESKTOP_UI;OFFICIAL_API_CHECK;MEDIA_PIPELINE	浏览/搜视频、已授权字幕与音画理解、草稿/上传/评论；发布能力核实	OFFICIAL_DOC	https://open.bilibili.com/doc/ ; https://github.com/Alterssss/dsh-bili-whale ; https://github.com/aureth-labs/dsh-aurabot ; https://github.com/adoresever/bilibili-mcp ; https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L111	开放平台视频稿件发布/查询等；看视频、评论、直播收发须分项验证。
+APP-0076	短视频、视频、直播与内容管理	快手	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;DESKTOP_UI;OFFICIAL_API_CHECK;MEDIA_PIPELINE	浏览/搜视频、已授权字幕与音画理解、草稿/上传/评论；发布能力核实	PROJECT_REFERENCE	https://github.com/dreammis/social-auto-upload ; https://github.com/LUgABeEEE/social-upload-skills	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0077	短视频、视频、直播与内容管理	西瓜视频	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;DESKTOP_UI;OFFICIAL_API_CHECK;MEDIA_PIPELINE	浏览/搜视频、已授权字幕与音画理解、草稿/上传/评论；发布能力核实	GENERIC_ROUTE_REFERENCE	https://github.com/wechatsync/Wechatsync	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0078	短视频、视频、直播与内容管理	好看视频	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;DESKTOP_UI;OFFICIAL_API_CHECK;MEDIA_PIPELINE	浏览/搜视频、已授权字幕与音画理解、草稿/上传/评论；发布能力核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0079	短视频、视频、直播与内容管理	腾讯视频	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;DESKTOP_UI;OFFICIAL_API_CHECK;MEDIA_PIPELINE	浏览/搜视频、已授权字幕与音画理解、草稿/上传/评论；发布能力核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0080	短视频、视频、直播与内容管理	爱奇艺	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;DESKTOP_UI;OFFICIAL_API_CHECK;MEDIA_PIPELINE	浏览/搜视频、已授权字幕与音画理解、草稿/上传/评论；发布能力核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0081	短视频、视频、直播与内容管理	优酷	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;DESKTOP_UI;OFFICIAL_API_CHECK;MEDIA_PIPELINE	浏览/搜视频、已授权字幕与音画理解、草稿/上传/评论；发布能力核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0082	短视频、视频、直播与内容管理	芒果TV	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;DESKTOP_UI;OFFICIAL_API_CHECK;MEDIA_PIPELINE	浏览/搜视频、已授权字幕与音画理解、草稿/上传/评论；发布能力核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0083	短视频、视频、直播与内容管理	AcFun	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;DESKTOP_UI;OFFICIAL_API_CHECK;MEDIA_PIPELINE	浏览/搜视频、已授权字幕与音画理解、草稿/上传/评论；发布能力核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0084	短视频、视频、直播与内容管理	央视频	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;DESKTOP_UI;OFFICIAL_API_CHECK;MEDIA_PIPELINE	浏览/搜视频、已授权字幕与音画理解、草稿/上传/评论；发布能力核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0085	短视频、视频、直播与内容管理	咪咕视频	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;DESKTOP_UI;OFFICIAL_API_CHECK;MEDIA_PIPELINE	浏览/搜视频、已授权字幕与音画理解、草稿/上传/评论；发布能力核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0086	短视频、视频、直播与内容管理	虎牙直播	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;DESKTOP_UI;OFFICIAL_API_CHECK;MEDIA_PIPELINE	浏览/搜视频、已授权字幕与音画理解、草稿/上传/评论；发布能力核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0087	短视频、视频、直播与内容管理	斗鱼直播	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;DESKTOP_UI;OFFICIAL_API_CHECK;MEDIA_PIPELINE	浏览/搜视频、已授权字幕与音画理解、草稿/上传/评论；发布能力核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0088	短视频、视频、直播与内容管理	YY直播	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;DESKTOP_UI;OFFICIAL_API_CHECK;MEDIA_PIPELINE	浏览/搜视频、已授权字幕与音画理解、草稿/上传/评论；发布能力核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0089	短视频、视频、直播与内容管理	小宇宙	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;DESKTOP_UI;OFFICIAL_API_CHECK;MEDIA_PIPELINE	浏览/搜视频、已授权字幕与音画理解、草稿/上传/评论；发布能力核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0090	短视频、视频、直播与内容管理	喜马拉雅	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;DESKTOP_UI;OFFICIAL_API_CHECK;MEDIA_PIPELINE	浏览/搜视频、已授权字幕与音画理解、草稿/上传/评论；发布能力核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0091	短视频、视频、直播与内容管理	YouTube	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;DESKTOP_UI;OFFICIAL_API_CHECK;MEDIA_PIPELINE	浏览/搜视频、已授权字幕与音画理解、草稿/上传/评论；发布能力核实	OFFICIAL_DOC	https://developers.google.com/youtube/data	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0092	短视频、视频、直播与内容管理	TikTok	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;DESKTOP_UI;OFFICIAL_API_CHECK;MEDIA_PIPELINE	浏览/搜视频、已授权字幕与音画理解、草稿/上传/评论；发布能力核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0093	短视频、视频、直播与内容管理	Twitch	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;DESKTOP_UI;OFFICIAL_API_CHECK;MEDIA_PIPELINE	浏览/搜视频、已授权字幕与音画理解、草稿/上传/评论；发布能力核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0094	短视频、视频、直播与内容管理	Vimeo	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;DESKTOP_UI;OFFICIAL_API_CHECK;MEDIA_PIPELINE	浏览/搜视频、已授权字幕与音画理解、草稿/上传/评论；发布能力核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0095	短视频、视频、直播与内容管理	Dailymotion	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;DESKTOP_UI;OFFICIAL_API_CHECK;MEDIA_PIPELINE	浏览/搜视频、已授权字幕与音画理解、草稿/上传/评论；发布能力核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0096	短视频、视频、直播与内容管理	Kick	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;DESKTOP_UI;OFFICIAL_API_CHECK;MEDIA_PIPELINE	浏览/搜视频、已授权字幕与音画理解、草稿/上传/评论；发布能力核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0097	短视频、视频、直播与内容管理	Netflix	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;DESKTOP_UI;OFFICIAL_API_CHECK;MEDIA_PIPELINE	浏览/搜视频、已授权字幕与音画理解、草稿/上传/评论；发布能力核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0098	短视频、视频、直播与内容管理	Disney+	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;DESKTOP_UI;OFFICIAL_API_CHECK;MEDIA_PIPELINE	浏览/搜视频、已授权字幕与音画理解、草稿/上传/评论；发布能力核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0099	短视频、视频、直播与内容管理	Amazon Prime Video	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;DESKTOP_UI;OFFICIAL_API_CHECK;MEDIA_PIPELINE	浏览/搜视频、已授权字幕与音画理解、草稿/上传/评论；发布能力核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0100	短视频、视频、直播与内容管理	Hulu	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;DESKTOP_UI;OFFICIAL_API_CHECK;MEDIA_PIPELINE	浏览/搜视频、已授权字幕与音画理解、草稿/上传/评论；发布能力核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0101	短视频、视频、直播与内容管理	Apple TV	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;DESKTOP_UI;OFFICIAL_API_CHECK;MEDIA_PIPELINE	浏览/搜视频、已授权字幕与音画理解、草稿/上传/评论；发布能力核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0102	短视频、视频、直播与内容管理	Plex	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;DESKTOP_UI;OFFICIAL_API_CHECK;MEDIA_PIPELINE	浏览/搜视频、已授权字幕与音画理解、草稿/上传/评论；发布能力核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0103	短视频、视频、直播与内容管理	Jellyfin	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;DESKTOP_UI;OFFICIAL_API_CHECK;MEDIA_PIPELINE	浏览/搜视频、已授权字幕与音画理解、草稿/上传/评论；发布能力核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0104	短视频、视频、直播与内容管理	Emby	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;DESKTOP_UI;OFFICIAL_API_CHECK;MEDIA_PIPELINE	浏览/搜视频、已授权字幕与音画理解、草稿/上传/评论；发布能力核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0105	短视频、视频、直播与内容管理	Kodi	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;DESKTOP_UI;OFFICIAL_API_CHECK;MEDIA_PIPELINE	浏览/搜视频、已授权字幕与音画理解、草稿/上传/评论；发布能力核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0106	短视频、视频、直播与内容管理	TED	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;DESKTOP_UI;OFFICIAL_API_CHECK;MEDIA_PIPELINE	浏览/搜视频、已授权字幕与音画理解、草稿/上传/评论；发布能力核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0107	短视频、视频、直播与内容管理	Curiosity Stream	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;DESKTOP_UI;OFFICIAL_API_CHECK;MEDIA_PIPELINE	浏览/搜视频、已授权字幕与音画理解、草稿/上传/评论；发布能力核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0108	短视频、视频、直播与内容管理	Crunchyroll	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;DESKTOP_UI;OFFICIAL_API_CHECK;MEDIA_PIPELINE	浏览/搜视频、已授权字幕与音画理解、草稿/上传/评论；发布能力核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0109	网盘、文件、下载与相册	夸克网盘	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	PROJECT_REFERENCE	https://doc.oplist.org/guide/drivers/quark ; https://github.com/WindustH/atp ; https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L384 ; https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L536	OpenList 文档明确提示 Quark 驱动不主动维护，传输限制；ATP 候选，不担保可用。
+APP-0110	网盘、文件、下载与相册	百度网盘	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L158	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0111	网盘、文件、下载与相册	阿里云盘	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0112	网盘、文件、下载与相册	115网盘	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0113	网盘、文件、下载与相册	迅雷云盘	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0114	网盘、文件、下载与相册	天翼云盘	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0115	网盘、文件、下载与相册	和彩云（中国移动云盘）	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0116	网盘、文件、下载与相册	微云	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0117	网盘、文件、下载与相册	坚果云	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L383	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0118	网盘、文件、下载与相册	蓝奏云	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0119	网盘、文件、下载与相册	城通网盘	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0120	网盘、文件、下载与相册	123云盘	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L320	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0121	网盘、文件、下载与相册	Google Drive	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	OFFICIAL_DOC	https://developers.google.com/workspace/drive/api/guides/about-sdk	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0122	网盘、文件、下载与相册	OneDrive	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	OFFICIAL_DOC	https://learn.microsoft.com/en-us/onedrive/developer/rest-api/concepts/direct-endpoint-differences?view=odsp-graph-online	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0123	网盘、文件、下载与相册	Dropbox	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	OFFICIAL_DOC	https://docs.dropboxapi.com/dropbox-api/docs/get-started/welcome	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0124	网盘、文件、下载与相册	Box	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0125	网盘、文件、下载与相册	iCloud Drive	W+D+M（Apple/Windows 支持面核验）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0126	网盘、文件、下载与相册	MEGA	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0127	网盘、文件、下载与相册	pCloud	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0128	网盘、文件、下载与相册	Nextcloud	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0129	网盘、文件、下载与相册	ownCloud	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0130	网盘、文件、下载与相册	Seafile	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0131	网盘、文件、下载与相册	Synology Drive	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0132	网盘、文件、下载与相册	Google Photos	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0133	网盘、文件、下载与相册	Apple Photos	D+M	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0134	网盘、文件、下载与相册	Immich	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0135	网盘、文件、下载与相册	PhotoPrism	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0136	网盘、文件、下载与相册	rclone	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0137	网盘、文件、下载与相册	OpenList	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	PROJECT_REFERENCE	https://github.com/OpenListTeam/OpenList	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0138	网盘、文件、下载与相册	Free Download Manager	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0139	网盘、文件、下载与相册	IDM	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0140	网盘、文件、下载与相册	Motrix	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0141	网盘、文件、下载与相册	qBittorrent	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0142	网盘、文件、下载与相册	Transmission	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0143	网盘、文件、下载与相册	FileZilla	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0144	网盘、文件、下载与相册	WinSCP	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0145	网盘、文件、下载与相册	Cyberduck	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0146	网盘、文件、下载与相册	LocalSend	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0147	网盘、文件、下载与相册	Syncthing	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0148	网盘、文件、下载与相册	Resilio Sync	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;MOUNT;BROWSER;DESKTOP_UI;MOBILE_UI	文件搜索/列表、上传下载、同步、分享管理；权限及接口范围核验	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0149	邮箱	QQ邮箱	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;IMAP_SMTP;BROWSER;DESKTOP_UI	检索、读邮件、整理附件、草稿；发信需授权	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L374	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0150	邮箱	163网易邮箱	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;IMAP_SMTP;BROWSER;DESKTOP_UI	检索、读邮件、整理附件、草稿；发信需授权	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0151	邮箱	126邮箱	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;IMAP_SMTP;BROWSER;DESKTOP_UI	检索、读邮件、整理附件、草稿；发信需授权	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0152	邮箱	新浪邮箱	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;IMAP_SMTP;BROWSER;DESKTOP_UI	检索、读邮件、整理附件、草稿；发信需授权	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L377	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0153	邮箱	搜狐邮箱	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;IMAP_SMTP;BROWSER;DESKTOP_UI	检索、读邮件、整理附件、草稿；发信需授权	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0154	邮箱	阿里邮箱	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;IMAP_SMTP;BROWSER;DESKTOP_UI	检索、读邮件、整理附件、草稿；发信需授权	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0155	邮箱	Gmail	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;IMAP_SMTP;BROWSER;DESKTOP_UI	检索、读邮件、整理附件、草稿；发信需授权	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0156	邮箱	Outlook.com	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;IMAP_SMTP;BROWSER;DESKTOP_UI	检索、读邮件、整理附件、草稿；发信需授权	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0157	邮箱	Microsoft Outlook	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;IMAP_SMTP;BROWSER;DESKTOP_UI	检索、读邮件、整理附件、草稿；发信需授权	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0158	邮箱	Thunderbird	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;IMAP_SMTP;BROWSER;DESKTOP_UI	检索、读邮件、整理附件、草稿；发信需授权	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0159	邮箱	Proton Mail	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;IMAP_SMTP;BROWSER;DESKTOP_UI	检索、读邮件、整理附件、草稿；发信需授权	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0160	邮箱	Tuta Mail	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;IMAP_SMTP;BROWSER;DESKTOP_UI	检索、读邮件、整理附件、草稿；发信需授权	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0161	邮箱	Yahoo Mail	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;IMAP_SMTP;BROWSER;DESKTOP_UI	检索、读邮件、整理附件、草稿；发信需授权	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0162	邮箱	Zoho Mail	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;IMAP_SMTP;BROWSER;DESKTOP_UI	检索、读邮件、整理附件、草稿；发信需授权	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0163	邮箱	Fastmail	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;IMAP_SMTP;BROWSER;DESKTOP_UI	检索、读邮件、整理附件、草稿；发信需授权	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0164	邮箱	Spark Mail	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;IMAP_SMTP;BROWSER;DESKTOP_UI	检索、读邮件、整理附件、草稿；发信需授权	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0165	邮箱	Foxmail	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;IMAP_SMTP;BROWSER;DESKTOP_UI	检索、读邮件、整理附件、草稿；发信需授权	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0166	邮箱	Mailbird	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;IMAP_SMTP;BROWSER;DESKTOP_UI	检索、读邮件、整理附件、草稿；发信需授权	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0167	邮箱	eM Client	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;IMAP_SMTP;BROWSER;DESKTOP_UI	检索、读邮件、整理附件、草稿；发信需授权	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0168	邮箱	Apple Mail	D+M	OFFICIAL_API_CHECK;IMAP_SMTP;BROWSER;DESKTOP_UI	检索、读邮件、整理附件、草稿；发信需授权	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0169	办公、文件编辑与文档协作	Microsoft Word	D+W+M	OFFICIAL_API_CHECK;DOCUMENT_SDK;COM;CLI;BROWSER;DESKTOP_UI	文档/表格/幻灯片编辑、查找、导出、协同；优先文件级/正式API	GENERIC_ROUTE_REFERENCE	https://learn.microsoft.com/en-us/office/vba/language/concepts/getting-started/understanding-automation	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0170	办公、文件编辑与文档协作	Microsoft Excel	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;DOCUMENT_SDK;COM;CLI;BROWSER;DESKTOP_UI	文档/表格/幻灯片编辑、查找、导出、协同；优先文件级/正式API	OFFICIAL_DOC	https://learn.microsoft.com/en-us/office/vba/language/concepts/getting-started/understanding-automation	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0171	办公、文件编辑与文档协作	Microsoft PowerPoint	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;DOCUMENT_SDK;COM;CLI;BROWSER;DESKTOP_UI	文档/表格/幻灯片编辑、查找、导出、协同；优先文件级/正式API	GENERIC_ROUTE_REFERENCE	https://learn.microsoft.com/en-us/office/vba/language/concepts/getting-started/understanding-automation	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0172	办公、文件编辑与文档协作	Microsoft Access	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;DOCUMENT_SDK;COM;CLI;BROWSER;DESKTOP_UI	文档/表格/幻灯片编辑、查找、导出、协同；优先文件级/正式API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0173	办公、文件编辑与文档协作	Microsoft Visio	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;DOCUMENT_SDK;COM;CLI;BROWSER;DESKTOP_UI	文档/表格/幻灯片编辑、查找、导出、协同；优先文件级/正式API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0174	办公、文件编辑与文档协作	Microsoft Publisher	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;DOCUMENT_SDK;COM;CLI;BROWSER;DESKTOP_UI	文档/表格/幻灯片编辑、查找、导出、协同；优先文件级/正式API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0175	办公、文件编辑与文档协作	微软 OneNote	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;DOCUMENT_SDK;COM;CLI;BROWSER;DESKTOP_UI	文档/表格/幻灯片编辑、查找、导出、协同；优先文件级/正式API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0176	办公、文件编辑与文档协作	WPS Office	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;DOCUMENT_SDK;COM;CLI;BROWSER;DESKTOP_UI	文档/表格/幻灯片编辑、查找、导出、协同；优先文件级/正式API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0177	办公、文件编辑与文档协作	腾讯文档	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;DOCUMENT_SDK;COM;CLI;BROWSER;DESKTOP_UI	文档/表格/幻灯片编辑、查找、导出、协同；优先文件级/正式API	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L147	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0178	办公、文件编辑与文档协作	石墨文档	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;DOCUMENT_SDK;COM;CLI;BROWSER;DESKTOP_UI	文档/表格/幻灯片编辑、查找、导出、协同；优先文件级/正式API	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L162	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0179	办公、文件编辑与文档协作	金山文档	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;DOCUMENT_SDK;COM;CLI;BROWSER;DESKTOP_UI	文档/表格/幻灯片编辑、查找、导出、协同；优先文件级/正式API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0180	办公、文件编辑与文档协作	飞书文档	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;DOCUMENT_SDK;COM;CLI;BROWSER;DESKTOP_UI	文档/表格/幻灯片编辑、查找、导出、协同；优先文件级/正式API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0181	办公、文件编辑与文档协作	Google Docs	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;DOCUMENT_SDK;COM;CLI;BROWSER;DESKTOP_UI	文档/表格/幻灯片编辑、查找、导出、协同；优先文件级/正式API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0182	办公、文件编辑与文档协作	Google Sheets	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;DOCUMENT_SDK;COM;CLI;BROWSER;DESKTOP_UI	文档/表格/幻灯片编辑、查找、导出、协同；优先文件级/正式API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0183	办公、文件编辑与文档协作	Google Slides	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;DOCUMENT_SDK;COM;CLI;BROWSER;DESKTOP_UI	文档/表格/幻灯片编辑、查找、导出、协同；优先文件级/正式API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0184	办公、文件编辑与文档协作	LibreOffice Writer	D+CLI	OFFICIAL_API_CHECK;DOCUMENT_SDK;COM;CLI;BROWSER;DESKTOP_UI	文档/表格/幻灯片编辑、查找、导出、协同；优先文件级/正式API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0185	办公、文件编辑与文档协作	LibreOffice Calc	D+CLI	OFFICIAL_API_CHECK;DOCUMENT_SDK;COM;CLI;BROWSER;DESKTOP_UI	文档/表格/幻灯片编辑、查找、导出、协同；优先文件级/正式API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0186	办公、文件编辑与文档协作	LibreOffice Impress	D+CLI	OFFICIAL_API_CHECK;DOCUMENT_SDK;COM;CLI;BROWSER;DESKTOP_UI	文档/表格/幻灯片编辑、查找、导出、协同；优先文件级/正式API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0187	办公、文件编辑与文档协作	ONLYOFFICE	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;DOCUMENT_SDK;COM;CLI;BROWSER;DESKTOP_UI	文档/表格/幻灯片编辑、查找、导出、协同；优先文件级/正式API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0188	办公、文件编辑与文档协作	Apple Pages	D+M+W	OFFICIAL_API_CHECK;DOCUMENT_SDK;COM;CLI;BROWSER;DESKTOP_UI	文档/表格/幻灯片编辑、查找、导出、协同；优先文件级/正式API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0189	办公、文件编辑与文档协作	Apple Numbers	D+M+W	OFFICIAL_API_CHECK;DOCUMENT_SDK;COM;CLI;BROWSER;DESKTOP_UI	文档/表格/幻灯片编辑、查找、导出、协同；优先文件级/正式API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0190	办公、文件编辑与文档协作	Apple Keynote	D+M+W	OFFICIAL_API_CHECK;DOCUMENT_SDK;COM;CLI;BROWSER;DESKTOP_UI	文档/表格/幻灯片编辑、查找、导出、协同；优先文件级/正式API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0191	办公、文件编辑与文档协作	Adobe Acrobat	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;DOCUMENT_SDK;COM;CLI;BROWSER;DESKTOP_UI	文档/表格/幻灯片编辑、查找、导出、协同；优先文件级/正式API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0192	办公、文件编辑与文档协作	福昕 PDF	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;DOCUMENT_SDK;COM;CLI;BROWSER;DESKTOP_UI	文档/表格/幻灯片编辑、查找、导出、协同；优先文件级/正式API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0193	办公、文件编辑与文档协作	PDF-XChange Editor	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;DOCUMENT_SDK;COM;CLI;BROWSER;DESKTOP_UI	文档/表格/幻灯片编辑、查找、导出、协同；优先文件级/正式API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0194	办公、文件编辑与文档协作	UPDF	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;DOCUMENT_SDK;COM;CLI;BROWSER;DESKTOP_UI	文档/表格/幻灯片编辑、查找、导出、协同；优先文件级/正式API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0195	办公、文件编辑与文档协作	Xournal++	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;DOCUMENT_SDK;COM;CLI;BROWSER;DESKTOP_UI	文档/表格/幻灯片编辑、查找、导出、协同；优先文件级/正式API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0196	办公、文件编辑与文档协作	Draw.io (diagrams.net)	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;DOCUMENT_SDK;COM;CLI;BROWSER;DESKTOP_UI	文档/表格/幻灯片编辑、查找、导出、协同；优先文件级/正式API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0197	办公、文件编辑与文档协作	Lucidchart	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;DOCUMENT_SDK;COM;CLI;BROWSER;DESKTOP_UI	文档/表格/幻灯片编辑、查找、导出、协同；优先文件级/正式API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0198	办公、文件编辑与文档协作	Miro	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;DOCUMENT_SDK;COM;CLI;BROWSER;DESKTOP_UI	文档/表格/幻灯片编辑、查找、导出、协同；优先文件级/正式API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0199	办公、文件编辑与文档协作	Excalidraw	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;DOCUMENT_SDK;COM;CLI;BROWSER;DESKTOP_UI	文档/表格/幻灯片编辑、查找、导出、协同；优先文件级/正式API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0200	办公、文件编辑与文档协作	白板 FigJam	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;DOCUMENT_SDK;COM;CLI;BROWSER;DESKTOP_UI	文档/表格/幻灯片编辑、查找、导出、协同；优先文件级/正式API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0201	办公、文件编辑与文档协作	Figma Slides	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;DOCUMENT_SDK;COM;CLI;BROWSER;DESKTOP_UI	文档/表格/幻灯片编辑、查找、导出、协同；优先文件级/正式API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0202	办公、文件编辑与文档协作	Pandoc	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;DOCUMENT_SDK;COM;CLI;BROWSER;DESKTOP_UI	文档/表格/幻灯片编辑、查找、导出、协同；优先文件级/正式API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0203	办公、文件编辑与文档协作	Typora	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;DOCUMENT_SDK;COM;CLI;BROWSER;DESKTOP_UI	文档/表格/幻灯片编辑、查找、导出、协同；优先文件级/正式API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0204	笔记、知识管理、阅读与研究	Obsidian	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;FILE_API;CLI;BROWSER;DESKTOP_UI;MOBILE_UI	笔记检索/编辑、资料导入导出、引用和阅读进度；区分本地与云端	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0205	笔记、知识管理、阅读与研究	Notion	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;FILE_API;CLI;BROWSER;DESKTOP_UI;MOBILE_UI	笔记检索/编辑、资料导入导出、引用和阅读进度；区分本地与云端	OFFICIAL_DOC	https://www.notion.com/en-gb/help/create-integrations-with-the-notion-api	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0206	笔记、知识管理、阅读与研究	Logseq	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;FILE_API;CLI;BROWSER;DESKTOP_UI;MOBILE_UI	笔记检索/编辑、资料导入导出、引用和阅读进度；区分本地与云端	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0207	笔记、知识管理、阅读与研究	Joplin	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;FILE_API;CLI;BROWSER;DESKTOP_UI;MOBILE_UI	笔记检索/编辑、资料导入导出、引用和阅读进度；区分本地与云端	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0208	笔记、知识管理、阅读与研究	Evernote	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;FILE_API;CLI;BROWSER;DESKTOP_UI;MOBILE_UI	笔记检索/编辑、资料导入导出、引用和阅读进度；区分本地与云端	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0209	笔记、知识管理、阅读与研究	印象笔记	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;FILE_API;CLI;BROWSER;DESKTOP_UI;MOBILE_UI	笔记检索/编辑、资料导入导出、引用和阅读进度；区分本地与云端	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L159	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0210	笔记、知识管理、阅读与研究	有道云笔记	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;FILE_API;CLI;BROWSER;DESKTOP_UI;MOBILE_UI	笔记检索/编辑、资料导入导出、引用和阅读进度；区分本地与云端	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0211	笔记、知识管理、阅读与研究	语雀	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;FILE_API;CLI;BROWSER;DESKTOP_UI;MOBILE_UI	笔记检索/编辑、资料导入导出、引用和阅读进度；区分本地与云端	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0212	笔记、知识管理、阅读与研究	思源笔记	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;FILE_API;CLI;BROWSER;DESKTOP_UI;MOBILE_UI	笔记检索/编辑、资料导入导出、引用和阅读进度；区分本地与云端	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0213	笔记、知识管理、阅读与研究	幕布	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;FILE_API;CLI;BROWSER;DESKTOP_UI;MOBILE_UI	笔记检索/编辑、资料导入导出、引用和阅读进度；区分本地与云端	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0214	笔记、知识管理、阅读与研究	FlowUs 息流	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;FILE_API;CLI;BROWSER;DESKTOP_UI;MOBILE_UI	笔记检索/编辑、资料导入导出、引用和阅读进度；区分本地与云端	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L169	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0215	笔记、知识管理、阅读与研究	Anytype	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;FILE_API;CLI;BROWSER;DESKTOP_UI;MOBILE_UI	笔记检索/编辑、资料导入导出、引用和阅读进度；区分本地与云端	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0216	笔记、知识管理、阅读与研究	Roam Research	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;FILE_API;CLI;BROWSER;DESKTOP_UI;MOBILE_UI	笔记检索/编辑、资料导入导出、引用和阅读进度；区分本地与云端	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0217	笔记、知识管理、阅读与研究	Tana	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;FILE_API;CLI;BROWSER;DESKTOP_UI;MOBILE_UI	笔记检索/编辑、资料导入导出、引用和阅读进度；区分本地与云端	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0218	笔记、知识管理、阅读与研究	RemNote	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;FILE_API;CLI;BROWSER;DESKTOP_UI;MOBILE_UI	笔记检索/编辑、资料导入导出、引用和阅读进度；区分本地与云端	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0219	笔记、知识管理、阅读与研究	Heptabase	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;FILE_API;CLI;BROWSER;DESKTOP_UI;MOBILE_UI	笔记检索/编辑、资料导入导出、引用和阅读进度；区分本地与云端	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0220	笔记、知识管理、阅读与研究	Zotero	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;FILE_API;CLI;BROWSER;DESKTOP_UI;MOBILE_UI	笔记检索/编辑、资料导入导出、引用和阅读进度；区分本地与云端	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0221	笔记、知识管理、阅读与研究	Mendeley	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;FILE_API;CLI;BROWSER;DESKTOP_UI;MOBILE_UI	笔记检索/编辑、资料导入导出、引用和阅读进度；区分本地与云端	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0222	笔记、知识管理、阅读与研究	EndNote	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;FILE_API;CLI;BROWSER;DESKTOP_UI;MOBILE_UI	笔记检索/编辑、资料导入导出、引用和阅读进度；区分本地与云端	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0223	笔记、知识管理、阅读与研究	Readwise Reader	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;FILE_API;CLI;BROWSER;DESKTOP_UI;MOBILE_UI	笔记检索/编辑、资料导入导出、引用和阅读进度；区分本地与云端	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0224	笔记、知识管理、阅读与研究	Raindrop.io	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;FILE_API;CLI;BROWSER;DESKTOP_UI;MOBILE_UI	笔记检索/编辑、资料导入导出、引用和阅读进度；区分本地与云端	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0225	笔记、知识管理、阅读与研究	Instapaper	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;FILE_API;CLI;BROWSER;DESKTOP_UI;MOBILE_UI	笔记检索/编辑、资料导入导出、引用和阅读进度；区分本地与云端	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0226	笔记、知识管理、阅读与研究	Feedly	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;FILE_API;CLI;BROWSER;DESKTOP_UI;MOBILE_UI	笔记检索/编辑、资料导入导出、引用和阅读进度；区分本地与云端	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0227	笔记、知识管理、阅读与研究	Inoreader	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;FILE_API;CLI;BROWSER;DESKTOP_UI;MOBILE_UI	笔记检索/编辑、资料导入导出、引用和阅读进度；区分本地与云端	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0228	笔记、知识管理、阅读与研究	NewsBlur	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;FILE_API;CLI;BROWSER;DESKTOP_UI;MOBILE_UI	笔记检索/编辑、资料导入导出、引用和阅读进度；区分本地与云端	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0229	笔记、知识管理、阅读与研究	微信读书	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;FILE_API;CLI;BROWSER;DESKTOP_UI;MOBILE_UI	笔记检索/编辑、资料导入导出、引用和阅读进度；区分本地与云端	PROJECT_REFERENCE	https://github.com/freestylefly/mcp-server-weread ; https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L110	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0230	笔记、知识管理、阅读与研究	Kindle	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;FILE_API;CLI;BROWSER;DESKTOP_UI;MOBILE_UI	笔记检索/编辑、资料导入导出、引用和阅读进度；区分本地与云端	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0231	笔记、知识管理、阅读与研究	KOReader	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;FILE_API;CLI;BROWSER;DESKTOP_UI;MOBILE_UI	笔记检索/编辑、资料导入导出、引用和阅读进度；区分本地与云端	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0232	笔记、知识管理、阅读与研究	Calibre	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;FILE_API;CLI;BROWSER;DESKTOP_UI;MOBILE_UI	笔记检索/编辑、资料导入导出、引用和阅读进度；区分本地与云端	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0233	笔记、知识管理、阅读与研究	掌阅	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;FILE_API;CLI;BROWSER;DESKTOP_UI;MOBILE_UI	笔记检索/编辑、资料导入导出、引用和阅读进度；区分本地与云端	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0234	笔记、知识管理、阅读与研究	得到	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;FILE_API;CLI;BROWSER;DESKTOP_UI;MOBILE_UI	笔记检索/编辑、资料导入导出、引用和阅读进度；区分本地与云端	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0235	笔记、知识管理、阅读与研究	番茄小说	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;FILE_API;CLI;BROWSER;DESKTOP_UI;MOBILE_UI	笔记检索/编辑、资料导入导出、引用和阅读进度；区分本地与云端	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0236	笔记、知识管理、阅读与研究	起点读书	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;FILE_API;CLI;BROWSER;DESKTOP_UI;MOBILE_UI	笔记检索/编辑、资料导入导出、引用和阅读进度；区分本地与云端	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0237	笔记、知识管理、阅读与研究	豆瓣阅读	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;FILE_API;CLI;BROWSER;DESKTOP_UI;MOBILE_UI	笔记检索/编辑、资料导入导出、引用和阅读进度；区分本地与云端	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0238	笔记、知识管理、阅读与研究	Google Scholar	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;FILE_API;CLI;BROWSER;DESKTOP_UI;MOBILE_UI	笔记检索/编辑、资料导入导出、引用和阅读进度；区分本地与云端	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0239	笔记、知识管理、阅读与研究	Crossref	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;FILE_API;CLI;BROWSER;DESKTOP_UI;MOBILE_UI	笔记检索/编辑、资料导入导出、引用和阅读进度；区分本地与云端	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0240	笔记、知识管理、阅读与研究	Semantic Scholar	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;FILE_API;CLI;BROWSER;DESKTOP_UI;MOBILE_UI	笔记检索/编辑、资料导入导出、引用和阅读进度；区分本地与云端	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0241	笔记、知识管理、阅读与研究	arXiv	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;FILE_API;CLI;BROWSER;DESKTOP_UI;MOBILE_UI	笔记检索/编辑、资料导入导出、引用和阅读进度；区分本地与云端	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L215	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0242	日程、待办、项目与协作	滴答清单 (TickTick)	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CALDAV;BROWSER;DESKTOP_UI;MOBILE_UI	项目、任务、日历、提醒、状态、授权修改	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L140	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0243	日程、待办、项目与协作	Microsoft To Do	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CALDAV;BROWSER;DESKTOP_UI;MOBILE_UI	项目、任务、日历、提醒、状态、授权修改	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0244	日程、待办、项目与协作	Todoist	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CALDAV;BROWSER;DESKTOP_UI;MOBILE_UI	项目、任务、日历、提醒、状态、授权修改	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0245	日程、待办、项目与协作	Things 3	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CALDAV;BROWSER;DESKTOP_UI;MOBILE_UI	项目、任务、日历、提醒、状态、授权修改	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0246	日程、待办、项目与协作	OmniFocus	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CALDAV;BROWSER;DESKTOP_UI;MOBILE_UI	项目、任务、日历、提醒、状态、授权修改	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0247	日程、待办、项目与协作	Google Calendar	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CALDAV;BROWSER;DESKTOP_UI;MOBILE_UI	项目、任务、日历、提醒、状态、授权修改	OFFICIAL_DOC	https://developers.google.com/workspace/calendar/api/guides/overview?hl=en	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0248	日程、待办、项目与协作	Apple Calendar	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CALDAV;BROWSER;DESKTOP_UI;MOBILE_UI	项目、任务、日历、提醒、状态、授权修改	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0249	日程、待办、项目与协作	Outlook Calendar	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CALDAV;BROWSER;DESKTOP_UI;MOBILE_UI	项目、任务、日历、提醒、状态、授权修改	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0250	日程、待办、项目与协作	Calendly	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CALDAV;BROWSER;DESKTOP_UI;MOBILE_UI	项目、任务、日历、提醒、状态、授权修改	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0251	日程、待办、项目与协作	TimeTree	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CALDAV;BROWSER;DESKTOP_UI;MOBILE_UI	项目、任务、日历、提醒、状态、授权修改	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0252	日程、待办、项目与协作	Fantastical	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CALDAV;BROWSER;DESKTOP_UI;MOBILE_UI	项目、任务、日历、提醒、状态、授权修改	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0253	日程、待办、项目与协作	Trello	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CALDAV;BROWSER;DESKTOP_UI;MOBILE_UI	项目、任务、日历、提醒、状态、授权修改	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0254	日程、待办、项目与协作	Asana	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CALDAV;BROWSER;DESKTOP_UI;MOBILE_UI	项目、任务、日历、提醒、状态、授权修改	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0255	日程、待办、项目与协作	ClickUp	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CALDAV;BROWSER;DESKTOP_UI;MOBILE_UI	项目、任务、日历、提醒、状态、授权修改	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0256	日程、待办、项目与协作	Monday.com	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CALDAV;BROWSER;DESKTOP_UI;MOBILE_UI	项目、任务、日历、提醒、状态、授权修改	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0257	日程、待办、项目与协作	Jira	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CALDAV;BROWSER;DESKTOP_UI;MOBILE_UI	项目、任务、日历、提醒、状态、授权修改	OFFICIAL_DOC	https://developer.atlassian.com/cloud/jira/platform/rest/v3/	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0258	日程、待办、项目与协作	Linear	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CALDAV;BROWSER;DESKTOP_UI;MOBILE_UI	项目、任务、日历、提醒、状态、授权修改	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0259	日程、待办、项目与协作	Basecamp	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CALDAV;BROWSER;DESKTOP_UI;MOBILE_UI	项目、任务、日历、提醒、状态、授权修改	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0260	日程、待办、项目与协作	Wrike	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CALDAV;BROWSER;DESKTOP_UI;MOBILE_UI	项目、任务、日历、提醒、状态、授权修改	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0261	日程、待办、项目与协作	Smartsheet	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CALDAV;BROWSER;DESKTOP_UI;MOBILE_UI	项目、任务、日历、提醒、状态、授权修改	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0262	日程、待办、项目与协作	Airtable	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CALDAV;BROWSER;DESKTOP_UI;MOBILE_UI	项目、任务、日历、提醒、状态、授权修改	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0263	日程、待办、项目与协作	Microsoft Planner	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CALDAV;BROWSER;DESKTOP_UI;MOBILE_UI	项目、任务、日历、提醒、状态、授权修改	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0264	日程、待办、项目与协作	Microsoft Project	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CALDAV;BROWSER;DESKTOP_UI;MOBILE_UI	项目、任务、日历、提醒、状态、授权修改	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0265	日程、待办、项目与协作	Teambition	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CALDAV;BROWSER;DESKTOP_UI;MOBILE_UI	项目、任务、日历、提醒、状态、授权修改	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L397	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0266	日程、待办、项目与协作	Tower	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CALDAV;BROWSER;DESKTOP_UI;MOBILE_UI	项目、任务、日历、提醒、状态、授权修改	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0267	日程、待办、项目与协作	Worktile	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CALDAV;BROWSER;DESKTOP_UI;MOBILE_UI	项目、任务、日历、提醒、状态、授权修改	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L396	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0268	日程、待办、项目与协作	PingCode	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CALDAV;BROWSER;DESKTOP_UI;MOBILE_UI	项目、任务、日历、提醒、状态、授权修改	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L395	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0269	日程、待办、项目与协作	TAPD	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CALDAV;BROWSER;DESKTOP_UI;MOBILE_UI	项目、任务、日历、提醒、状态、授权修改	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L179	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0270	日程、待办、项目与协作	禅道	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CALDAV;BROWSER;DESKTOP_UI;MOBILE_UI	项目、任务、日历、提醒、状态、授权修改	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0271	日程、待办、项目与协作	OpenProject	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CALDAV;BROWSER;DESKTOP_UI;MOBILE_UI	项目、任务、日历、提醒、状态、授权修改	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0272	日程、待办、项目与协作	Taiga	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CALDAV;BROWSER;DESKTOP_UI;MOBILE_UI	项目、任务、日历、提醒、状态、授权修改	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0273	日程、待办、项目与协作	Plane	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CALDAV;BROWSER;DESKTOP_UI;MOBILE_UI	项目、任务、日历、提醒、状态、授权修改	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0274	日程、待办、项目与协作	nTask	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CALDAV;BROWSER;DESKTOP_UI;MOBILE_UI	项目、任务、日历、提醒、状态、授权修改	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0275	日程、待办、项目与协作	Lark Base (飞书多维表格)	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CALDAV;BROWSER;DESKTOP_UI;MOBILE_UI	项目、任务、日历、提醒、状态、授权修改	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0276	日程、待办、项目与协作	金数据	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CALDAV;BROWSER;DESKTOP_UI;MOBILE_UI	项目、任务、日历、提醒、状态、授权修改	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L157	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0277	日程、待办、项目与协作	问卷星	W+D+M（分类候选端，非已核端）	OFFICIAL_API_CHECK;CALDAV;BROWSER;DESKTOP_UI;MOBILE_UI	项目、任务、日历、提醒、状态、授权修改	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L166	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0278	AI 对话、模型、Agent 与本地推理	ChatGPT	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	PROJECT_REFERENCE	https://github.com/ptn1411/Otter ; https://learn.chatgpt.com/api/reference/overview	官方模型 API 不等于用户登录的 ChatGPT 网页会话 API；网页/原生客户端需独立验证。
+APP-0279	AI 对话、模型、Agent 与本地推理	Claude	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		模型 API 与 Claude 网页/桌面历史会话不同。
+APP-0280	AI 对话、模型、Agent 与本地推理	Gemini	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	GENERIC_ROUTE_REFERENCE	https://github.com/jackwener/opencli	模型 API 与云端个人网页会话分开；先验证原生 Chrome/CDP 路线，而非假定会话 API。
+APP-0281	AI 对话、模型、Agent 与本地推理	DeepSeek	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L257	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0282	AI 对话、模型、Agent 与本地推理	豆包	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0283	AI 对话、模型、Agent 与本地推理	Kimi	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L257	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0284	AI 对话、模型、Agent 与本地推理	通义千问 (Qwen)	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L249	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0285	AI 对话、模型、Agent 与本地推理	腾讯元宝	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0286	AI 对话、模型、Agent 与本地推理	文心一言	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0287	AI 对话、模型、Agent 与本地推理	讯飞星火	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0288	AI 对话、模型、Agent 与本地推理	智谱清言	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0289	AI 对话、模型、Agent 与本地推理	海螺AI	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0290	AI 对话、模型、Agent 与本地推理	百川智能	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0291	AI 对话、模型、Agent 与本地推理	MiniMax	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L246	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0292	AI 对话、模型、Agent 与本地推理	Perplexity	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0293	AI 对话、模型、Agent 与本地推理	Poe	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0294	AI 对话、模型、Agent 与本地推理	Grok	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0295	AI 对话、模型、Agent 与本地推理	Microsoft Copilot	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0296	AI 对话、模型、Agent 与本地推理	Mistral Le Chat	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0297	AI 对话、模型、Agent 与本地推理	HuggingChat	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0298	AI 对话、模型、Agent 与本地推理	Character.AI	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0299	AI 对话、模型、Agent 与本地推理	NotebookLM	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0300	AI 对话、模型、Agent 与本地推理	OpenAI Codex	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0301	AI 对话、模型、Agent 与本地推理	Claude Code	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0302	AI 对话、模型、Agent 与本地推理	Google Antigravity	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0303	AI 对话、模型、Agent 与本地推理	ZCode	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0304	AI 对话、模型、Agent 与本地推理	DeepSeek Harness	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	PROJECT_REFERENCE	https://github.com/aureth-labs/dsh-aurabot ; https://github.com/0xsline/awesome-deepseek-harness	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0305	AI 对话、模型、Agent 与本地推理	Hermes Agent	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0306	AI 对话、模型、Agent 与本地推理	OpenClaw	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L576	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0307	AI 对话、模型、Agent 与本地推理	OpenCode	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0308	AI 对话、模型、Agent 与本地推理	Cursor	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L578	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0309	AI 对话、模型、Agent 与本地推理	Windsurf	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0310	AI 对话、模型、Agent 与本地推理	Cline	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L578	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0311	AI 对话、模型、Agent 与本地推理	Roo Code	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0312	AI 对话、模型、Agent 与本地推理	Aider	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0313	AI 对话、模型、Agent 与本地推理	Continue	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0314	AI 对话、模型、Agent 与本地推理	GitHub Copilot	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0315	AI 对话、模型、Agent 与本地推理	Ollama	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0316	AI 对话、模型、Agent 与本地推理	LM Studio	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0317	AI 对话、模型、Agent 与本地推理	Open WebUI	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0318	AI 对话、模型、Agent 与本地推理	Jan	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0319	AI 对话、模型、Agent 与本地推理	AnythingLLM	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0320	AI 对话、模型、Agent 与本地推理	Dify	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0321	AI 对话、模型、Agent 与本地推理	Coze (扣子)	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L552 ; https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L579	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0322	AI 对话、模型、Agent 与本地推理	Flowise	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0323	AI 对话、模型、Agent 与本地推理	Langflow	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0324	AI 对话、模型、Agent 与本地推理	n8n	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0325	AI 对话、模型、Agent 与本地推理	Make	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0326	AI 对话、模型、Agent 与本地推理	Zapier	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0327	AI 对话、模型、Agent 与本地推理	Botpress	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0328	AI 对话、模型、Agent 与本地推理	RAGFlow	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0329	AI 对话、模型、Agent 与本地推理	LobeChat	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0330	AI 对话、模型、Agent 与本地推理	Cherry Studio	W+D+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER;CDP;APP_PROTOCOL;LOCAL_API;DESKTOP_UI	对话、会话、任务、模型选择、状态与工件；官方/用户登录授权路径分离	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L577	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0331	开发工具、代码、终端与基础设施	GitHub	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	OFFICIAL_DOC	https://docs.github.com/en/rest ; https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L562 ; https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L577	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0332	开发工具、代码、终端与基础设施	GitLab	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	OFFICIAL_DOC	https://docs.gitlab.com/api/rest/ ; https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L470	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0333	开发工具、代码、终端与基础设施	Gitee	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L176	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0334	开发工具、代码、终端与基础设施	Bitbucket	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0335	开发工具、代码、终端与基础设施	Azure DevOps	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0336	开发工具、代码、终端与基础设施	VS Code	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L578	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0337	开发工具、代码、终端与基础设施	Visual Studio	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0338	开发工具、代码、终端与基础设施	JetBrains IntelliJ IDEA	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0339	开发工具、代码、终端与基础设施	PyCharm	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0340	开发工具、代码、终端与基础设施	WebStorm	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0341	开发工具、代码、终端与基础设施	CLion	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0342	开发工具、代码、终端与基础设施	Rider	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0343	开发工具、代码、终端与基础设施	Android Studio	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	GENERIC_ROUTE_REFERENCE	https://github.com/appium/appium	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0344	开发工具、代码、终端与基础设施	Xcode	D（macOS）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0345	开发工具、代码、终端与基础设施	Eclipse	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0346	开发工具、代码、终端与基础设施	NetBeans	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0347	开发工具、代码、终端与基础设施	Zed	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0348	开发工具、代码、终端与基础设施	Sublime Text	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0349	开发工具、代码、终端与基础设施	Notepad++	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0350	开发工具、代码、终端与基础设施	Vim	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0351	开发工具、代码、终端与基础设施	Neovim	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0352	开发工具、代码、终端与基础设施	Emacs	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0353	开发工具、代码、终端与基础设施	Windows Terminal	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0354	开发工具、代码、终端与基础设施	PowerShell	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0355	开发工具、代码、终端与基础设施	CMD	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0356	开发工具、代码、终端与基础设施	WSL	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0357	开发工具、代码、终端与基础设施	Git Bash	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0358	开发工具、代码、终端与基础设施	iTerm2	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0359	开发工具、代码、终端与基础设施	Warp	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0360	开发工具、代码、终端与基础设施	Docker Desktop	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0361	开发工具、代码、终端与基础设施	Podman Desktop	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0362	开发工具、代码、终端与基础设施	Rancher Desktop	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0363	开发工具、代码、终端与基础设施	Kubernetes Dashboard	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0364	开发工具、代码、终端与基础设施	Portainer	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0365	开发工具、代码、终端与基础设施	Postman	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0366	开发工具、代码、终端与基础设施	Insomnia	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0367	开发工具、代码、终端与基础设施	Bruno	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0368	开发工具、代码、终端与基础设施	DBeaver	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0369	开发工具、代码、终端与基础设施	DataGrip	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0370	开发工具、代码、终端与基础设施	TablePlus	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0371	开发工具、代码、终端与基础设施	HeidiSQL	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0372	开发工具、代码、终端与基础设施	pgAdmin	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0373	开发工具、代码、终端与基础设施	MySQL Workbench	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0374	开发工具、代码、终端与基础设施	Redis Insight	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0375	开发工具、代码、终端与基础设施	SQLiteStudio	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0376	开发工具、代码、终端与基础设施	DB Browser for SQLite	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0377	开发工具、代码、终端与基础设施	Fiddler	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0378	开发工具、代码、终端与基础设施	Charles Proxy	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0379	开发工具、代码、终端与基础设施	Wireshark	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0380	开发工具、代码、终端与基础设施	DevToys	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0381	开发工具、代码、终端与基础设施	Raycast	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0382	开发工具、代码、终端与基础设施	PowerToys	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0383	开发工具、代码、终端与基础设施	Everything	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0384	开发工具、代码、终端与基础设施	GitKraken	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0385	开发工具、代码、终端与基础设施	Sourcetree	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0386	开发工具、代码、终端与基础设施	GitHub Desktop	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0387	开发工具、代码、终端与基础设施	Azure Storage Explorer	W+D+CLI（分类候选端，非已核端）	CLI;OFFICIAL_API_CHECK;APP_PROTOCOL;BROWSER;DESKTOP_UI	仓库/文件、构建、测试、调试、工作区/服务状态；优先 CLI/API	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0388	浏览器及网页环境	Google Chrome	D+W（分类候选端，非已核端）	CDP;BROWSER;WEBDRIVER;EXTENSION;DESKTOP_UI	网页读取与操作、标签、下载、profile 隔离；浏览器内核及支持面核实	PROJECT_REFERENCE	https://github.com/Tencent/BrowserSkill ; https://github.com/ChromeDevTools/chrome-devtools-mcp ; https://github.com/anomalyco/browse	CDP/扩展/自动化 SDK 是 browser 端候选，实现须核对登录保持、profile、target ownership。
+APP-0389	浏览器及网页环境	Microsoft Edge	D+W（分类候选端，非已核端）	CDP;BROWSER;WEBDRIVER;EXTENSION;DESKTOP_UI	网页读取与操作、标签、下载、profile 隔离；浏览器内核及支持面核实	PROJECT_REFERENCE	https://github.com/MicrosoftEdge/webmcp-labs ; https://github.com/microsoft/playwright	Chromium 路线候选，具体功能/版本须核对。
+APP-0390	浏览器及网页环境	Firefox	D+W（分类候选端，非已核端）	CDP;BROWSER;WEBDRIVER;EXTENSION;DESKTOP_UI	网页读取与操作、标签、下载、profile 隔离；浏览器内核及支持面核实	PROJECT_REFERENCE	https://github.com/microsoft/playwright ; https://github.com/puppeteer/puppeteer	WebDriver/Playwright 等候选，不假定其协议等于 Chromium CDP。
+APP-0391	浏览器及网页环境	Brave	D+W（分类候选端，非已核端）	CDP;BROWSER;WEBDRIVER;EXTENSION;DESKTOP_UI	网页读取与操作、标签、下载、profile 隔离；浏览器内核及支持面核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0392	浏览器及网页环境	Opera	D+W（分类候选端，非已核端）	CDP;BROWSER;WEBDRIVER;EXTENSION;DESKTOP_UI	网页读取与操作、标签、下载、profile 隔离；浏览器内核及支持面核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0393	浏览器及网页环境	Vivaldi	D+W（分类候选端，非已核端）	CDP;BROWSER;WEBDRIVER;EXTENSION;DESKTOP_UI	网页读取与操作、标签、下载、profile 隔离；浏览器内核及支持面核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0394	浏览器及网页环境	Safari	D+M（Apple端）	CDP;BROWSER;WEBDRIVER;EXTENSION;DESKTOP_UI	网页读取与操作、标签、下载、profile 隔离；浏览器内核及支持面核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0395	浏览器及网页环境	Arc	D+W（分类候选端，非已核端）	CDP;BROWSER;WEBDRIVER;EXTENSION;DESKTOP_UI	网页读取与操作、标签、下载、profile 隔离；浏览器内核及支持面核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0396	浏览器及网页环境	Chromium	D+W（分类候选端，非已核端）	CDP;BROWSER;WEBDRIVER;EXTENSION;DESKTOP_UI	网页读取与操作、标签、下载、profile 隔离；浏览器内核及支持面核实	PROJECT_REFERENCE	https://github.com/microsoft/playwright ; https://github.com/chromedp/chromedp	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0397	浏览器及网页环境	LibreWolf	D+W（分类候选端，非已核端）	CDP;BROWSER;WEBDRIVER;EXTENSION;DESKTOP_UI	网页读取与操作、标签、下载、profile 隔离；浏览器内核及支持面核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0398	浏览器及网页环境	Tor Browser	D+W（分类候选端，非已核端）	CDP;BROWSER;WEBDRIVER;EXTENSION;DESKTOP_UI	网页读取与操作、标签、下载、profile 隔离；浏览器内核及支持面核实	TARGET_CANDIDATE		仅普通用户授权浏览，不改变隐私机制或绕过安全设计。
+APP-0399	浏览器及网页环境	夸克浏览器	D+W（分类候选端，非已核端）	CDP;BROWSER;WEBDRIVER;EXTENSION;DESKTOP_UI	网页读取与操作、标签、下载、profile 隔离；浏览器内核及支持面核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0400	浏览器及网页环境	360安全浏览器	D+W（分类候选端，非已核端）	CDP;BROWSER;WEBDRIVER;EXTENSION;DESKTOP_UI	网页读取与操作、标签、下载、profile 隔离；浏览器内核及支持面核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0401	浏览器及网页环境	QQ浏览器	D+W（分类候选端，非已核端）	CDP;BROWSER;WEBDRIVER;EXTENSION;DESKTOP_UI	网页读取与操作、标签、下载、profile 隔离；浏览器内核及支持面核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0402	浏览器及网页环境	UC浏览器	D+W（分类候选端，非已核端）	CDP;BROWSER;WEBDRIVER;EXTENSION;DESKTOP_UI	网页读取与操作、标签、下载、profile 隔离；浏览器内核及支持面核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0403	浏览器及网页环境	搜狗浏览器	D+W（分类候选端，非已核端）	CDP;BROWSER;WEBDRIVER;EXTENSION;DESKTOP_UI	网页读取与操作、标签、下载、profile 隔离；浏览器内核及支持面核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0404	浏览器及网页环境	猎豹浏览器	D+W（分类候选端，非已核端）	CDP;BROWSER;WEBDRIVER;EXTENSION;DESKTOP_UI	网页读取与操作、标签、下载、profile 隔离；浏览器内核及支持面核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0405	浏览器及网页环境	Via 浏览器	D+W（分类候选端，非已核端）	CDP;BROWSER;WEBDRIVER;EXTENSION;DESKTOP_UI	网页读取与操作、标签、下载、profile 隔离；浏览器内核及支持面核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0406	浏览器及网页环境	Yandex Browser	D+W（分类候选端，非已核端）	CDP;BROWSER;WEBDRIVER;EXTENSION;DESKTOP_UI	网页读取与操作、标签、下载、profile 隔离；浏览器内核及支持面核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0407	浏览器及网页环境	DuckDuckGo Browser	D+W（分类候选端，非已核端）	CDP;BROWSER;WEBDRIVER;EXTENSION;DESKTOP_UI	网页读取与操作、标签、下载、profile 隔离；浏览器内核及支持面核实	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0408	设计、图像、视频、音频创作	Adobe Photoshop	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0409	设计、图像、视频、音频创作	Adobe Illustrator	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0410	设计、图像、视频、音频创作	Adobe InDesign	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0411	设计、图像、视频、音频创作	Adobe Premiere Pro	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0412	设计、图像、视频、音频创作	Adobe After Effects	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0413	设计、图像、视频、音频创作	Adobe Lightroom	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0414	设计、图像、视频、音频创作	Adobe Audition	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0415	设计、图像、视频、音频创作	DaVinci Resolve	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0416	设计、图像、视频、音频创作	Final Cut Pro	D（macOS）+M	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0417	设计、图像、视频、音频创作	剪映 (CapCut)	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0418	设计、图像、视频、音频创作	快影	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0419	设计、图像、视频、音频创作	必剪	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0420	设计、图像、视频、音频创作	Filmora 万兴喵影	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0421	设计、图像、视频、音频创作	Canva	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0422	设计、图像、视频、音频创作	稿定设计	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0423	设计、图像、视频、音频创作	创客贴	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0424	设计、图像、视频、音频创作	Figma	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	OFFICIAL_DOC	https://developers.figma.com/docs/rest-api/authentication/	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0425	设计、图像、视频、音频创作	Sketch	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0426	设计、图像、视频、音频创作	Affinity Designer	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0427	设计、图像、视频、音频创作	Affinity Photo	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0428	设计、图像、视频、音频创作	Affinity Publisher	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0429	设计、图像、视频、音频创作	CorelDRAW	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0430	设计、图像、视频、音频创作	Krita	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0431	设计、图像、视频、音频创作	GIMP	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0432	设计、图像、视频、音频创作	Inkscape	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0433	设计、图像、视频、音频创作	Blender	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0434	设计、图像、视频、音频创作	Cinema 4D	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0435	设计、图像、视频、音频创作	Maya	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0436	设计、图像、视频、音频创作	3ds Max	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0437	设计、图像、视频、音频创作	Houdini	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0438	设计、图像、视频、音频创作	Unreal Engine	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0439	设计、图像、视频、音频创作	Unity	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0440	设计、图像、视频、音频创作	OBS Studio	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	PROJECT_REFERENCE	https://github.com/luckui/dsh-livestream	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0441	设计、图像、视频、音频创作	Audacity	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0442	设计、图像、视频、音频创作	REAPER	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0443	设计、图像、视频、音频创作	Ableton Live	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0444	设计、图像、视频、音频创作	FL Studio	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0445	设计、图像、视频、音频创作	Logic Pro	D（macOS）+M	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0446	设计、图像、视频、音频创作	Cubase	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0447	设计、图像、视频、音频创作	GarageBand	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0448	设计、图像、视频、音频创作	Sound Forge	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0449	设计、图像、视频、音频创作	HandBrake	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0450	设计、图像、视频、音频创作	FFmpeg	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	GENERIC_ROUTE_REFERENCE	https://github.com/FFmpeg/FFmpeg	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0451	设计、图像、视频、音频创作	ImageMagick	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0452	设计、图像、视频、音频创作	Paint.NET	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0453	设计、图像、视频、音频创作	美图秀秀	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0454	设计、图像、视频、音频创作	醒图	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0455	设计、图像、视频、音频创作	ComfyUI	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0456	设计、图像、视频、音频创作	AUTOMATIC1111 Stable Diffusion WebUI	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0457	设计、图像、视频、音频创作	InvokeAI	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0458	设计、图像、视频、音频创作	Kdenlive	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0459	设计、图像、视频、音频创作	Shotcut	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0460	设计、图像、视频、音频创作	OpenShot	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0461	设计、图像、视频、音频创作	LosslessCut	D+W+M（分类候选端，非已核端）	FILE_API;CLI;APP_PROTOCOL;OFFICIAL_API_CHECK;DESKTOP_UI;BROWSER	素材读取/编辑、渲染导出、流程编排；优先脚本/文件格式支持	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0462	音乐、播客与播放器	网易云音乐	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK;MEDIA_SESSION	搜索与播放控制、歌单/收藏候选；只在支持授权内容上操作	PROJECT_REFERENCE	https://github.com/WindustH/atp ; https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L233	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0463	音乐、播客与播放器	QQ音乐	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK;MEDIA_SESSION	搜索与播放控制、歌单/收藏候选；只在支持授权内容上操作	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0464	音乐、播客与播放器	酷狗音乐	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK;MEDIA_SESSION	搜索与播放控制、歌单/收藏候选；只在支持授权内容上操作	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0465	音乐、播客与播放器	酷我音乐	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK;MEDIA_SESSION	搜索与播放控制、歌单/收藏候选；只在支持授权内容上操作	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0466	音乐、播客与播放器	汽水音乐	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK;MEDIA_SESSION	搜索与播放控制、歌单/收藏候选；只在支持授权内容上操作	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0467	音乐、播客与播放器	千千音乐	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK;MEDIA_SESSION	搜索与播放控制、歌单/收藏候选；只在支持授权内容上操作	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0468	音乐、播客与播放器	咪咕音乐	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK;MEDIA_SESSION	搜索与播放控制、歌单/收藏候选；只在支持授权内容上操作	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0469	音乐、播客与播放器	Spotify	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK;MEDIA_SESSION	搜索与播放控制、歌单/收藏候选；只在支持授权内容上操作	OFFICIAL_DOC	https://developer.spotify.com/personal/documentation/web-api	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0470	音乐、播客与播放器	Apple Music	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK;MEDIA_SESSION	搜索与播放控制、歌单/收藏候选；只在支持授权内容上操作	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0471	音乐、播客与播放器	YouTube Music	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK;MEDIA_SESSION	搜索与播放控制、歌单/收藏候选；只在支持授权内容上操作	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0472	音乐、播客与播放器	Amazon Music	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK;MEDIA_SESSION	搜索与播放控制、歌单/收藏候选；只在支持授权内容上操作	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0473	音乐、播客与播放器	Deezer	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK;MEDIA_SESSION	搜索与播放控制、歌单/收藏候选；只在支持授权内容上操作	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0474	音乐、播客与播放器	Tidal	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK;MEDIA_SESSION	搜索与播放控制、歌单/收藏候选；只在支持授权内容上操作	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0475	音乐、播客与播放器	SoundCloud	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK;MEDIA_SESSION	搜索与播放控制、歌单/收藏候选；只在支持授权内容上操作	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0476	音乐、播客与播放器	Bandcamp	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK;MEDIA_SESSION	搜索与播放控制、歌单/收藏候选；只在支持授权内容上操作	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0477	音乐、播客与播放器	TuneIn	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK;MEDIA_SESSION	搜索与播放控制、歌单/收藏候选；只在支持授权内容上操作	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0478	音乐、播客与播放器	Podcast Addict	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK;MEDIA_SESSION	搜索与播放控制、歌单/收藏候选；只在支持授权内容上操作	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0479	音乐、播客与播放器	Pocket Casts	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK;MEDIA_SESSION	搜索与播放控制、歌单/收藏候选；只在支持授权内容上操作	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0480	音乐、播客与播放器	Overcast	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK;MEDIA_SESSION	搜索与播放控制、歌单/收藏候选；只在支持授权内容上操作	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0481	音乐、播客与播放器	AntennaPod	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK;MEDIA_SESSION	搜索与播放控制、歌单/收藏候选；只在支持授权内容上操作	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0482	音乐、播客与播放器	VLC	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK;MEDIA_SESSION	搜索与播放控制、歌单/收藏候选；只在支持授权内容上操作	GENERIC_ROUTE_REFERENCE	https://github.com/videolan/vlc	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0483	音乐、播客与播放器	PotPlayer	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK;MEDIA_SESSION	搜索与播放控制、歌单/收藏候选；只在支持授权内容上操作	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0484	音乐、播客与播放器	foobar2000	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK;MEDIA_SESSION	搜索与播放控制、歌单/收藏候选；只在支持授权内容上操作	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0485	音乐、播客与播放器	AIMP	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK;MEDIA_SESSION	搜索与播放控制、歌单/收藏候选；只在支持授权内容上操作	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0486	音乐、播客与播放器	MusicBee	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK;MEDIA_SESSION	搜索与播放控制、歌单/收藏候选；只在支持授权内容上操作	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0487	音乐、播客与播放器	mpv	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK;MEDIA_SESSION	搜索与播放控制、歌单/收藏候选；只在支持授权内容上操作	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0488	音乐、播客与播放器	Dopamine	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK;MEDIA_SESSION	搜索与播放控制、歌单/收藏候选；只在支持授权内容上操作	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0489	音乐、播客与播放器	Strawberry	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK;MEDIA_SESSION	搜索与播放控制、歌单/收藏候选；只在支持授权内容上操作	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0490	音乐、播客与播放器	Winamp	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK;MEDIA_SESSION	搜索与播放控制、歌单/收藏候选；只在支持授权内容上操作	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0491	音乐、播客与播放器	Doppler	W+D+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;MOBILE_UI;OFFICIAL_API_CHECK;MEDIA_SESSION	搜索与播放控制、歌单/收藏候选；只在支持授权内容上操作	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0492	电商、二手、外卖与本地生活	淘宝	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0493	电商、二手、外卖与本地生活	天猫	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0494	电商、二手、外卖与本地生活	京东	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0495	电商、二手、外卖与本地生活	拼多多	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0496	电商、二手、外卖与本地生活	闲鱼	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	PROJECT_REFERENCE	https://github.com/Subwoofer91/xianyu-mcp ; https://github.com/cv-cat/catbus	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0497	电商、二手、外卖与本地生活	转转	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0498	电商、二手、外卖与本地生活	得物	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0499	电商、二手、外卖与本地生活	唯品会	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0500	电商、二手、外卖与本地生活	苏宁易购	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0501	电商、二手、外卖与本地生活	当当	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0502	电商、二手、外卖与本地生活	小米商城	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0503	电商、二手、外卖与本地生活	华为商城	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0504	电商、二手、外卖与本地生活	盒马	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0505	电商、二手、外卖与本地生活	叮咚买菜	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0506	电商、二手、外卖与本地生活	朴朴	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0507	电商、二手、外卖与本地生活	美团	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0508	电商、二手、外卖与本地生活	饿了么	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0509	电商、二手、外卖与本地生活	大众点评	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0510	电商、二手、外卖与本地生活	抖音电商	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0511	电商、二手、外卖与本地生活	快手小店	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0512	电商、二手、外卖与本地生活	1688	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L125	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0513	电商、二手、外卖与本地生活	阿里巴巴国际站	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0514	电商、二手、外卖与本地生活	Amazon	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0515	电商、二手、外卖与本地生活	eBay	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0516	电商、二手、外卖与本地生活	Etsy	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0517	电商、二手、外卖与本地生活	Walmart	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0518	电商、二手、外卖与本地生活	Target	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0519	电商、二手、外卖与本地生活	AliExpress	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0520	电商、二手、外卖与本地生活	Temu	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0521	电商、二手、外卖与本地生活	SHEIN	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0522	电商、二手、外卖与本地生活	Shopify	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0523	电商、二手、外卖与本地生活	Shopify POS	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0524	电商、二手、外卖与本地生活	WooCommerce	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0525	电商、二手、外卖与本地生活	Mercado Libre	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0526	电商、二手、外卖与本地生活	Shopee	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0527	电商、二手、外卖与本地生活	Lazada	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0528	电商、二手、外卖与本地生活	Rakuten	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0529	电商、二手、外卖与本地生活	DoorDash	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0530	电商、二手、外卖与本地生活	Uber Eats	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0531	电商、二手、外卖与本地生活	Instacart	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0532	电商、二手、外卖与本地生活	Deliveroo	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0533	电商、二手、外卖与本地生活	Grailed	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0534	电商、二手、外卖与本地生活	StockX	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0535	电商、二手、外卖与本地生活	Carousell	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	授权商品浏览/比价/购物车/售后及商家工具；交易及付款独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0536	地图、出行、酒店与票务	高德地图	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	地点/路线/交通与订单信息；下单、改签、支付独立确认	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L84	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0537	地图、出行、酒店与票务	百度地图	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	地点/路线/交通与订单信息；下单、改签、支付独立确认	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L85	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0538	地图、出行、酒店与票务	腾讯地图	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	地点/路线/交通与订单信息；下单、改签、支付独立确认	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L86	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0539	地图、出行、酒店与票务	Google Maps	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	地点/路线/交通与订单信息；下单、改签、支付独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0540	地图、出行、酒店与票务	Apple Maps	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	地点/路线/交通与订单信息；下单、改签、支付独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0541	地图、出行、酒店与票务	HERE WeGo	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	地点/路线/交通与订单信息；下单、改签、支付独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0542	地图、出行、酒店与票务	Waze	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	地点/路线/交通与订单信息；下单、改签、支付独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0543	地图、出行、酒店与票务	OpenStreetMap	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	地点/路线/交通与订单信息；下单、改签、支付独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0544	地图、出行、酒店与票务	滴滴出行	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	地点/路线/交通与订单信息；下单、改签、支付独立确认	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L87 ; https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L133	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0545	地图、出行、酒店与票务	曹操出行	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	地点/路线/交通与订单信息；下单、改签、支付独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0546	地图、出行、酒店与票务	T3出行	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	地点/路线/交通与订单信息；下单、改签、支付独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0547	地图、出行、酒店与票务	Uber	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	地点/路线/交通与订单信息；下单、改签、支付独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0548	地图、出行、酒店与票务	Lyft	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	地点/路线/交通与订单信息；下单、改签、支付独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0549	地图、出行、酒店与票务	铁路12306	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	地点/路线/交通与订单信息；下单、改签、支付独立确认	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L89	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0550	地图、出行、酒店与票务	携程	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	地点/路线/交通与订单信息；下单、改签、支付独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0551	地图、出行、酒店与票务	飞猪	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	地点/路线/交通与订单信息；下单、改签、支付独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0552	地图、出行、酒店与票务	去哪儿	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	地点/路线/交通与订单信息；下单、改签、支付独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0553	地图、出行、酒店与票务	同程旅行	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	地点/路线/交通与订单信息；下单、改签、支付独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0554	地图、出行、酒店与票务	Booking.com	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	地点/路线/交通与订单信息；下单、改签、支付独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0555	地图、出行、酒店与票务	Airbnb	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	地点/路线/交通与订单信息；下单、改签、支付独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0556	地图、出行、酒店与票务	Expedia	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	地点/路线/交通与订单信息；下单、改签、支付独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0557	地图、出行、酒店与票务	Trip.com	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	地点/路线/交通与订单信息；下单、改签、支付独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0558	地图、出行、酒店与票务	Agoda	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	地点/路线/交通与订单信息；下单、改签、支付独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0559	地图、出行、酒店与票务	Klook	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	地点/路线/交通与订单信息；下单、改签、支付独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0560	地图、出行、酒店与票务	航旅纵横	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	地点/路线/交通与订单信息；下单、改签、支付独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0561	地图、出行、酒店与票务	FlightAware	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	地点/路线/交通与订单信息；下单、改签、支付独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0562	地图、出行、酒店与票务	Flightradar24	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	地点/路线/交通与订单信息；下单、改签、支付独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0563	地图、出行、酒店与票务	Skyscanner	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	地点/路线/交通与订单信息；下单、改签、支付独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0564	地图、出行、酒店与票务	Kayak	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	地点/路线/交通与订单信息；下单、改签、支付独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0565	地图、出行、酒店与票务	小猪民宿	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	地点/路线/交通与订单信息；下单、改签、支付独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0566	地图、出行、酒店与票务	马蜂窝	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	地点/路线/交通与订单信息；下单、改签、支付独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0567	地图、出行、酒店与票务	穷游	W+M（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK	地点/路线/交通与订单信息；下单、改签、支付独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0568	系统、文件管理、远程控制与设备	Windows 文件资源管理器	D	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	GENERIC_ROUTE_REFERENCE	https://github.com/FlaUI/FlaUI ; https://github.com/pywinauto/pywinauto	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0569	系统、文件管理、远程控制与设备	Windows 设置	D	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0570	系统、文件管理、远程控制与设备	Windows 任务管理器	D	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0571	系统、文件管理、远程控制与设备	Windows 记事本	D	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	GENERIC_ROUTE_REFERENCE	https://github.com/FlaUI/FlaUI ; https://github.com/pywinauto/pywinauto	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0572	系统、文件管理、远程控制与设备	Windows 计算器	D	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0573	系统、文件管理、远程控制与设备	Windows 截图工具	D	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0574	系统、文件管理、远程控制与设备	Windows 照片	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0575	系统、文件管理、远程控制与设备	Windows 媒体播放器	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0576	系统、文件管理、远程控制与设备	Windows 资源监视器	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0577	系统、文件管理、远程控制与设备	Windows 设备管理器	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0578	系统、文件管理、远程控制与设备	Windows 磁盘管理	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0579	系统、文件管理、远程控制与设备	Total Commander	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0580	系统、文件管理、远程控制与设备	Directory Opus	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0581	系统、文件管理、远程控制与设备	FreeCommander	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0582	系统、文件管理、远程控制与设备	OneCommander	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0583	系统、文件管理、远程控制与设备	7-Zip	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0584	系统、文件管理、远程控制与设备	WinRAR	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0585	系统、文件管理、远程控制与设备	Bandizip	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0586	系统、文件管理、远程控制与设备	PeaZip	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0587	系统、文件管理、远程控制与设备	AnyDesk	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0588	系统、文件管理、远程控制与设备	TeamViewer	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0589	系统、文件管理、远程控制与设备	RustDesk	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0590	系统、文件管理、远程控制与设备	向日葵远程控制	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0591	系统、文件管理、远程控制与设备	ToDesk	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0592	系统、文件管理、远程控制与设备	网易UU远程	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		只观察/状态/用户授权操作；严禁切走当前 Windows 登录会话导致断线。
+APP-0593	系统、文件管理、远程控制与设备	Parsec	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0594	系统、文件管理、远程控制与设备	Moonlight	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0595	系统、文件管理、远程控制与设备	Sunshine	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0596	系统、文件管理、远程控制与设备	Microsoft Remote Desktop/Windows App	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0597	系统、文件管理、远程控制与设备	RealVNC Viewer	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0598	系统、文件管理、远程控制与设备	TigerVNC	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0599	系统、文件管理、远程控制与设备	Termius	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0600	系统、文件管理、远程控制与设备	MobaXterm	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0601	系统、文件管理、远程控制与设备	PuTTY	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0602	系统、文件管理、远程控制与设备	SecureCRT	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0603	系统、文件管理、远程控制与设备	WinMerge	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0604	系统、文件管理、远程控制与设备	Beyond Compare	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0605	系统、文件管理、远程控制与设备	CrystalDiskInfo	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0606	系统、文件管理、远程控制与设备	HWiNFO	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0607	系统、文件管理、远程控制与设备	CPU-Z	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0608	系统、文件管理、远程控制与设备	GPU-Z	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0609	系统、文件管理、远程控制与设备	Process Explorer	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0610	系统、文件管理、远程控制与设备	Autoruns	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0611	系统、文件管理、远程控制与设备	NVIDIA App	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0612	系统、文件管理、远程控制与设备	AMD Software: Adrenalin Edition	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0613	系统、文件管理、远程控制与设备	MSI Afterburner	D+CLI（分类候选端，非已核端）	OS_API;CLI;DESKTOP_UI;REMOTE_SESSION	窗口、文件、进程、授权远程会话、状态监控；不得切断用户主会话	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0614	游戏平台、游戏库与非游戏内管理	Steam	D+W+M	BROWSER;DESKTOP_UI;OFFICIAL_API_CHECK;CLI	库管理、安装、启动、更新、截图等；不做自动竞技、作弊或反作弊规避	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0615	游戏平台、游戏库与非游戏内管理	Epic Games Launcher	D+W+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;OFFICIAL_API_CHECK;CLI	库管理、安装、启动、更新、截图等；不做自动竞技、作弊或反作弊规避	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0616	游戏平台、游戏库与非游戏内管理	Xbox App	D+W+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;OFFICIAL_API_CHECK;CLI	库管理、安装、启动、更新、截图等；不做自动竞技、作弊或反作弊规避	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0617	游戏平台、游戏库与非游戏内管理	EA app	D+W+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;OFFICIAL_API_CHECK;CLI	库管理、安装、启动、更新、截图等；不做自动竞技、作弊或反作弊规避	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0618	游戏平台、游戏库与非游戏内管理	Ubisoft Connect	D+W+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;OFFICIAL_API_CHECK;CLI	库管理、安装、启动、更新、截图等；不做自动竞技、作弊或反作弊规避	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0619	游戏平台、游戏库与非游戏内管理	Battle.net	D+W+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;OFFICIAL_API_CHECK;CLI	库管理、安装、启动、更新、截图等；不做自动竞技、作弊或反作弊规避	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0620	游戏平台、游戏库与非游戏内管理	GOG Galaxy	D+W+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;OFFICIAL_API_CHECK;CLI	库管理、安装、启动、更新、截图等；不做自动竞技、作弊或反作弊规避	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0621	游戏平台、游戏库与非游戏内管理	itch.io	D+W+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;OFFICIAL_API_CHECK;CLI	库管理、安装、启动、更新、截图等；不做自动竞技、作弊或反作弊规避	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0622	游戏平台、游戏库与非游戏内管理	WeGame	D+W+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;OFFICIAL_API_CHECK;CLI	库管理、安装、启动、更新、截图等；不做自动竞技、作弊或反作弊规避	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0623	游戏平台、游戏库与非游戏内管理	米哈游启动器 (HoYoPlay)	D+W+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;OFFICIAL_API_CHECK;CLI	库管理、安装、启动、更新、截图等；不做自动竞技、作弊或反作弊规避	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0624	游戏平台、游戏库与非游戏内管理	战网国服	D+W+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;OFFICIAL_API_CHECK;CLI	库管理、安装、启动、更新、截图等；不做自动竞技、作弊或反作弊规避	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0625	游戏平台、游戏库与非游戏内管理	PlayStation App	D+W+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;OFFICIAL_API_CHECK;CLI	库管理、安装、启动、更新、截图等；不做自动竞技、作弊或反作弊规避	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0626	游戏平台、游戏库与非游戏内管理	Nintendo Switch App	D+W+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;OFFICIAL_API_CHECK;CLI	库管理、安装、启动、更新、截图等；不做自动竞技、作弊或反作弊规避	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0627	游戏平台、游戏库与非游戏内管理	Rockstar Games Launcher	D+W+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;OFFICIAL_API_CHECK;CLI	库管理、安装、启动、更新、截图等；不做自动竞技、作弊或反作弊规避	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0628	游戏平台、游戏库与非游戏内管理	Riot Client	D+W+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;OFFICIAL_API_CHECK;CLI	库管理、安装、启动、更新、截图等；不做自动竞技、作弊或反作弊规避	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0629	游戏平台、游戏库与非游戏内管理	网易游戏平台	D+W+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;OFFICIAL_API_CHECK;CLI	库管理、安装、启动、更新、截图等；不做自动竞技、作弊或反作弊规避	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0630	游戏平台、游戏库与非游戏内管理	雷电模拟器	D+W+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;OFFICIAL_API_CHECK;CLI	库管理、安装、启动、更新、截图等；不做自动竞技、作弊或反作弊规避	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0631	游戏平台、游戏库与非游戏内管理	BlueStacks	D+W+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;OFFICIAL_API_CHECK;CLI	库管理、安装、启动、更新、截图等；不做自动竞技、作弊或反作弊规避	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0632	游戏平台、游戏库与非游戏内管理	MuMu模拟器	D+W+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;OFFICIAL_API_CHECK;CLI	库管理、安装、启动、更新、截图等；不做自动竞技、作弊或反作弊规避	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0633	游戏平台、游戏库与非游戏内管理	夜神模拟器	D+W+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;OFFICIAL_API_CHECK;CLI	库管理、安装、启动、更新、截图等；不做自动竞技、作弊或反作弊规避	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0634	游戏平台、游戏库与非游戏内管理	逍遥模拟器	D+W+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;OFFICIAL_API_CHECK;CLI	库管理、安装、启动、更新、截图等；不做自动竞技、作弊或反作弊规避	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0635	游戏平台、游戏库与非游戏内管理	RetroArch	D+W+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;OFFICIAL_API_CHECK;CLI	库管理、安装、启动、更新、截图等；不做自动竞技、作弊或反作弊规避	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0636	游戏平台、游戏库与非游戏内管理	Playnite	D+W+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;OFFICIAL_API_CHECK;CLI	库管理、安装、启动、更新、截图等；不做自动竞技、作弊或反作弊规避	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0637	游戏平台、游戏库与非游戏内管理	LaunchBox	D+W+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;OFFICIAL_API_CHECK;CLI	库管理、安装、启动、更新、截图等；不做自动竞技、作弊或反作弊规避	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0638	游戏平台、游戏库与非游戏内管理	Heroic Games Launcher	D+W+M（分类候选端，非已核端）	BROWSER;DESKTOP_UI;OFFICIAL_API_CHECK;CLI	库管理、安装、启动、更新、截图等；不做自动竞技、作弊或反作弊规避	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0639	学习、教育、语言与在线课程	中国大学MOOC	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	课程检索、授权资料、学习进度、笔记；不代考	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0640	学习、教育、语言与在线课程	学堂在线	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	课程检索、授权资料、学习进度、笔记；不代考	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0641	学习、教育、语言与在线课程	智慧树	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	课程检索、授权资料、学习进度、笔记；不代考	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0642	学习、教育、语言与在线课程	超星学习通	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	课程检索、授权资料、学习进度、笔记；不代考	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0643	学习、教育、语言与在线课程	雨课堂	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	课程检索、授权资料、学习进度、笔记；不代考	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0644	学习、教育、语言与在线课程	Coursera	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	课程检索、授权资料、学习进度、笔记；不代考	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0645	学习、教育、语言与在线课程	edX	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	课程检索、授权资料、学习进度、笔记；不代考	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0646	学习、教育、语言与在线课程	Udemy	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	课程检索、授权资料、学习进度、笔记；不代考	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0647	学习、教育、语言与在线课程	Khan Academy	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	课程检索、授权资料、学习进度、笔记；不代考	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0648	学习、教育、语言与在线课程	FutureLearn	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	课程检索、授权资料、学习进度、笔记；不代考	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0649	学习、教育、语言与在线课程	Skillshare	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	课程检索、授权资料、学习进度、笔记；不代考	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0650	学习、教育、语言与在线课程	Duolingo	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	课程检索、授权资料、学习进度、笔记；不代考	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0651	学习、教育、语言与在线课程	Memrise	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	课程检索、授权资料、学习进度、笔记；不代考	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0652	学习、教育、语言与在线课程	Busuu	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	课程检索、授权资料、学习进度、笔记；不代考	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0653	学习、教育、语言与在线课程	HelloTalk	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	课程检索、授权资料、学习进度、笔记；不代考	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0654	学习、教育、语言与在线课程	Tandem	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	课程检索、授权资料、学习进度、笔记；不代考	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0655	学习、教育、语言与在线课程	Anki	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	课程检索、授权资料、学习进度、笔记；不代考	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0656	学习、教育、语言与在线课程	Quizlet	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	课程检索、授权资料、学习进度、笔记；不代考	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0657	学习、教育、语言与在线课程	Brainscape	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	课程检索、授权资料、学习进度、笔记；不代考	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0658	学习、教育、语言与在线课程	WolframAlpha	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	课程检索、授权资料、学习进度、笔记；不代考	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0659	学习、教育、语言与在线课程	Desmos	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	课程检索、授权资料、学习进度、笔记；不代考	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0660	学习、教育、语言与在线课程	GeoGebra	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	课程检索、授权资料、学习进度、笔记；不代考	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0661	学习、教育、语言与在线课程	Mathway	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	课程检索、授权资料、学习进度、笔记；不代考	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0662	学习、教育、语言与在线课程	Moodle	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	课程检索、授权资料、学习进度、笔记；不代考	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0663	学习、教育、语言与在线课程	Canvas LMS	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	课程检索、授权资料、学习进度、笔记；不代考	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0664	学习、教育、语言与在线课程	Google Classroom	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	课程检索、授权资料、学习进度、笔记；不代考	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0665	学习、教育、语言与在线课程	Blackboard Learn	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	课程检索、授权资料、学习进度、笔记；不代考	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0666	企业服务、CRM、客服、数据与营销	Salesforce	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0667	企业服务、CRM、客服、数据与营销	HubSpot	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0668	企业服务、CRM、客服、数据与营销	Zendesk	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0669	企业服务、CRM、客服、数据与营销	Intercom	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0670	企业服务、CRM、客服、数据与营销	Freshdesk	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0671	企业服务、CRM、客服、数据与营销	Freshsales	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0672	企业服务、CRM、客服、数据与营销	Zoho CRM	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0673	企业服务、CRM、客服、数据与营销	Dynamics 365	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0674	企业服务、CRM、客服、数据与营销	ServiceNow	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0675	企业服务、CRM、客服、数据与营销	SAP	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0676	企业服务、CRM、客服、数据与营销	Oracle NetSuite	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0677	企业服务、CRM、客服、数据与营销	Odoo	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0678	企业服务、CRM、客服、数据与营销	ERPNext	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0679	企业服务、CRM、客服、数据与营销	金蝶云	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0680	企业服务、CRM、客服、数据与营销	用友畅捷通	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0681	企业服务、CRM、客服、数据与营销	简道云	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L150	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0682	企业服务、CRM、客服、数据与营销	明道云	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L391 ; https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L538	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0683	企业服务、CRM、客服、数据与营销	有赞	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0684	企业服务、CRM、客服、数据与营销	微盟	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0685	企业服务、CRM、客服、数据与营销	纷享销客	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L412	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0686	企业服务、CRM、客服、数据与营销	北森	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0687	企业服务、CRM、客服、数据与营销	BambooHR	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0688	企业服务、CRM、客服、数据与营销	Workday	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0689	企业服务、CRM、客服、数据与营销	Google Analytics	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0690	企业服务、CRM、客服、数据与营销	Google Ads	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0691	企业服务、CRM、客服、数据与营销	Meta Business Suite	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0692	企业服务、CRM、客服、数据与营销	腾讯广告	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0693	企业服务、CRM、客服、数据与营销	巨量引擎	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0694	企业服务、CRM、客服、数据与营销	百度营销	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0695	企业服务、CRM、客服、数据与营销	Tableau	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0696	企业服务、CRM、客服、数据与营销	Power BI	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0697	企业服务、CRM、客服、数据与营销	Looker Studio	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0698	企业服务、CRM、客服、数据与营销	Metabase	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0699	企业服务、CRM、客服、数据与营销	Grafana	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0700	企业服务、CRM、客服、数据与营销	Kibana	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0701	企业服务、CRM、客服、数据与营销	Superset	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0702	企业服务、CRM、客服、数据与营销	Sentry	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0703	企业服务、CRM、客服、数据与营销	Datadog	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0704	企业服务、CRM、客服、数据与营销	PagerDuty	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0705	企业服务、CRM、客服、数据与营销	Statuspage	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0706	企业服务、CRM、客服、数据与营销	YouTrack	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0707	企业服务、CRM、客服、数据与营销	Confluence	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0708	企业服务、CRM、客服、数据与营销	GitBook	W+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;CLI;DESKTOP_UI	授权数据查询、工单与业务记录；组织权限和 API 审查	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0709	智能家居、NAS、IoT 与设备管理	Home Assistant	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;LOCAL_API;BROWSER;MOBILE_UI	设备状态、场景与明确授权控制；安全相关动作由用户确认	OFFICIAL_DOC	https://github.com/home-assistant/developers.home-assistant/blob/master/docs/api/rest.md	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0710	智能家居、NAS、IoT 与设备管理	米家	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;LOCAL_API;BROWSER;MOBILE_UI	设备状态、场景与明确授权控制；安全相关动作由用户确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0711	智能家居、NAS、IoT 与设备管理	Apple Home	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;LOCAL_API;BROWSER;MOBILE_UI	设备状态、场景与明确授权控制；安全相关动作由用户确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0712	智能家居、NAS、IoT 与设备管理	Google Home	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;LOCAL_API;BROWSER;MOBILE_UI	设备状态、场景与明确授权控制；安全相关动作由用户确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0713	智能家居、NAS、IoT 与设备管理	Amazon Alexa	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;LOCAL_API;BROWSER;MOBILE_UI	设备状态、场景与明确授权控制；安全相关动作由用户确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0714	智能家居、NAS、IoT 与设备管理	Samsung SmartThings	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;LOCAL_API;BROWSER;MOBILE_UI	设备状态、场景与明确授权控制；安全相关动作由用户确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0715	智能家居、NAS、IoT 与设备管理	Tuya Smart	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;LOCAL_API;BROWSER;MOBILE_UI	设备状态、场景与明确授权控制；安全相关动作由用户确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0716	智能家居、NAS、IoT 与设备管理	Philips Hue	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;LOCAL_API;BROWSER;MOBILE_UI	设备状态、场景与明确授权控制；安全相关动作由用户确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0717	智能家居、NAS、IoT 与设备管理	Aqara Home	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;LOCAL_API;BROWSER;MOBILE_UI	设备状态、场景与明确授权控制；安全相关动作由用户确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0718	智能家居、NAS、IoT 与设备管理	华为智慧生活	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;LOCAL_API;BROWSER;MOBILE_UI	设备状态、场景与明确授权控制；安全相关动作由用户确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0719	智能家居、NAS、IoT 与设备管理	小米路由器	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;LOCAL_API;BROWSER;MOBILE_UI	设备状态、场景与明确授权控制；安全相关动作由用户确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0720	智能家居、NAS、IoT 与设备管理	TP-Link Tapo	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;LOCAL_API;BROWSER;MOBILE_UI	设备状态、场景与明确授权控制；安全相关动作由用户确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0721	智能家居、NAS、IoT 与设备管理	TP-Link Deco	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;LOCAL_API;BROWSER;MOBILE_UI	设备状态、场景与明确授权控制；安全相关动作由用户确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0722	智能家居、NAS、IoT 与设备管理	UniFi Network	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;LOCAL_API;BROWSER;MOBILE_UI	设备状态、场景与明确授权控制；安全相关动作由用户确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0723	智能家居、NAS、IoT 与设备管理	OpenWrt LuCI	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;LOCAL_API;BROWSER;MOBILE_UI	设备状态、场景与明确授权控制；安全相关动作由用户确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0724	智能家居、NAS、IoT 与设备管理	群晖 DSM	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;LOCAL_API;BROWSER;MOBILE_UI	设备状态、场景与明确授权控制；安全相关动作由用户确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0725	智能家居、NAS、IoT 与设备管理	QNAP QTS	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;LOCAL_API;BROWSER;MOBILE_UI	设备状态、场景与明确授权控制；安全相关动作由用户确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0726	智能家居、NAS、IoT 与设备管理	TrueNAS	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;LOCAL_API;BROWSER;MOBILE_UI	设备状态、场景与明确授权控制；安全相关动作由用户确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0727	智能家居、NAS、IoT 与设备管理	OpenMediaVault	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;LOCAL_API;BROWSER;MOBILE_UI	设备状态、场景与明确授权控制；安全相关动作由用户确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0728	智能家居、NAS、IoT 与设备管理	OctoPrint	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;LOCAL_API;BROWSER;MOBILE_UI	设备状态、场景与明确授权控制；安全相关动作由用户确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0729	智能家居、NAS、IoT 与设备管理	PrusaSlicer	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;LOCAL_API;BROWSER;MOBILE_UI	设备状态、场景与明确授权控制；安全相关动作由用户确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0730	智能家居、NAS、IoT 与设备管理	Bambu Studio	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;LOCAL_API;BROWSER;MOBILE_UI	设备状态、场景与明确授权控制；安全相关动作由用户确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0731	智能家居、NAS、IoT 与设备管理	OrcaSlicer	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;LOCAL_API;BROWSER;MOBILE_UI	设备状态、场景与明确授权控制；安全相关动作由用户确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0732	智能家居、NAS、IoT 与设备管理	Homebridge	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;LOCAL_API;BROWSER;MOBILE_UI	设备状态、场景与明确授权控制；安全相关动作由用户确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0733	智能家居、NAS、IoT 与设备管理	Node-RED	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;LOCAL_API;BROWSER;MOBILE_UI	设备状态、场景与明确授权控制；安全相关动作由用户确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0734	金融、行情、记账与支付	支付宝	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;MOBILE_UI;FILE_API	仅候选查看账单、公开行情、整理凭证、导出；不自动转账、交易或支付	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L99 ; https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L100	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0735	金融、行情、记账与支付	微信支付	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;MOBILE_UI;FILE_API	仅候选查看账单、公开行情、整理凭证、导出；不自动转账、交易或支付	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L311	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0736	金融、行情、记账与支付	云闪付	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;MOBILE_UI;FILE_API	仅候选查看账单、公开行情、整理凭证、导出；不自动转账、交易或支付	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0737	金融、行情、记账与支付	招商银行App	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;MOBILE_UI;FILE_API	仅候选查看账单、公开行情、整理凭证、导出；不自动转账、交易或支付	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0738	金融、行情、记账与支付	工商银行App	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;MOBILE_UI;FILE_API	仅候选查看账单、公开行情、整理凭证、导出；不自动转账、交易或支付	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0739	金融、行情、记账与支付	建设银行App	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;MOBILE_UI;FILE_API	仅候选查看账单、公开行情、整理凭证、导出；不自动转账、交易或支付	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0740	金融、行情、记账与支付	中国银行App	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;MOBILE_UI;FILE_API	仅候选查看账单、公开行情、整理凭证、导出；不自动转账、交易或支付	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0741	金融、行情、记账与支付	农业银行App	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;MOBILE_UI;FILE_API	仅候选查看账单、公开行情、整理凭证、导出；不自动转账、交易或支付	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0742	金融、行情、记账与支付	交通银行App	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;MOBILE_UI;FILE_API	仅候选查看账单、公开行情、整理凭证、导出；不自动转账、交易或支付	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0743	金融、行情、记账与支付	同花顺	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;MOBILE_UI;FILE_API	仅候选查看账单、公开行情、整理凭证、导出；不自动转账、交易或支付	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0744	金融、行情、记账与支付	东方财富	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;MOBILE_UI;FILE_API	仅候选查看账单、公开行情、整理凭证、导出；不自动转账、交易或支付	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L192	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0745	金融、行情、记账与支付	雪球	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;MOBILE_UI;FILE_API	仅候选查看账单、公开行情、整理凭证、导出；不自动转账、交易或支付	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0746	金融、行情、记账与支付	富途牛牛	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;MOBILE_UI;FILE_API	仅候选查看账单、公开行情、整理凭证、导出；不自动转账、交易或支付	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0747	金融、行情、记账与支付	老虎证券	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;MOBILE_UI;FILE_API	仅候选查看账单、公开行情、整理凭证、导出；不自动转账、交易或支付	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L439	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0748	金融、行情、记账与支付	TradingView	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;MOBILE_UI;FILE_API	仅候选查看账单、公开行情、整理凭证、导出；不自动转账、交易或支付	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0749	金融、行情、记账与支付	Yahoo Finance	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;MOBILE_UI;FILE_API	仅候选查看账单、公开行情、整理凭证、导出；不自动转账、交易或支付	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0750	金融、行情、记账与支付	Google Finance	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;MOBILE_UI;FILE_API	仅候选查看账单、公开行情、整理凭证、导出；不自动转账、交易或支付	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0751	金融、行情、记账与支付	PayPal	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;MOBILE_UI;FILE_API	仅候选查看账单、公开行情、整理凭证、导出；不自动转账、交易或支付	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0752	金融、行情、记账与支付	Wise	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;MOBILE_UI;FILE_API	仅候选查看账单、公开行情、整理凭证、导出；不自动转账、交易或支付	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0753	金融、行情、记账与支付	Revolut	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;MOBILE_UI;FILE_API	仅候选查看账单、公开行情、整理凭证、导出；不自动转账、交易或支付	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0754	金融、行情、记账与支付	Stripe Dashboard	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;MOBILE_UI;FILE_API	仅候选查看账单、公开行情、整理凭证、导出；不自动转账、交易或支付	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0755	金融、行情、记账与支付	QuickBooks	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;MOBILE_UI;FILE_API	仅候选查看账单、公开行情、整理凭证、导出；不自动转账、交易或支付	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0756	金融、行情、记账与支付	Xero	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;MOBILE_UI;FILE_API	仅候选查看账单、公开行情、整理凭证、导出；不自动转账、交易或支付	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0757	金融、行情、记账与支付	Money Manager	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;MOBILE_UI;FILE_API	仅候选查看账单、公开行情、整理凭证、导出；不自动转账、交易或支付	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0758	金融、行情、记账与支付	MoneyWiz	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;MOBILE_UI;FILE_API	仅候选查看账单、公开行情、整理凭证、导出；不自动转账、交易或支付	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0759	金融、行情、记账与支付	YNAB	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;MOBILE_UI;FILE_API	仅候选查看账单、公开行情、整理凭证、导出；不自动转账、交易或支付	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0760	金融、行情、记账与支付	GnuCash	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;MOBILE_UI;FILE_API	仅候选查看账单、公开行情、整理凭证、导出；不自动转账、交易或支付	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0761	金融、行情、记账与支付	Actual Budget	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;MOBILE_UI;FILE_API	仅候选查看账单、公开行情、整理凭证、导出；不自动转账、交易或支付	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0762	金融、行情、记账与支付	Firefly III	W+M+D（分类候选端，非已核端）	OFFICIAL_API_CHECK;BROWSER;MOBILE_UI;FILE_API	仅候选查看账单、公开行情、整理凭证、导出；不自动转账、交易或支付	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0763	服务器与云端工作台	阿里云	W+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER	授权资源列表、日志和明确任务；危险变更需独立确认	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L60 ; https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L61	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0764	服务器与云端工作台	腾讯云	W+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER	授权资源列表、日志和明确任务；危险变更需独立确认	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L70 ; https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L71	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0765	服务器与云端工作台	华为云	W+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER	授权资源列表、日志和明确任务；危险变更需独立确认	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L75	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0766	服务器与云端工作台	百度智能云	W+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER	授权资源列表、日志和明确任务；危险变更需独立确认	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L78	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0767	服务器与云端工作台	火山引擎	W+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER	授权资源列表、日志和明确任务；危险变更需独立确认	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L72 ; https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L73	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0768	服务器与云端工作台	七牛云	W+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER	授权资源列表、日志和明确任务；危险变更需独立确认	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L74	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0769	服务器与云端工作台	又拍云	W+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER	授权资源列表、日志和明确任务；危险变更需独立确认	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L479	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0770	服务器与云端工作台	UCloud	W+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER	授权资源列表、日志和明确任务；危险变更需独立确认	DIRECTORY_LEAD	https://github.com/zackchewa/awesome-china-mcp/blob/HEAD/README.md#L478	该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0771	服务器与云端工作台	AWS Management Console	W+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER	授权资源列表、日志和明确任务；危险变更需独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0772	服务器与云端工作台	Microsoft Azure Portal	W+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER	授权资源列表、日志和明确任务；危险变更需独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0773	服务器与云端工作台	Google Cloud Console	W+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER	授权资源列表、日志和明确任务；危险变更需独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0774	服务器与云端工作台	Cloudflare	W+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER	授权资源列表、日志和明确任务；危险变更需独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0775	服务器与云端工作台	DigitalOcean	W+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER	授权资源列表、日志和明确任务；危险变更需独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0776	服务器与云端工作台	Linode/Akamai Cloud	W+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER	授权资源列表、日志和明确任务；危险变更需独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0777	服务器与云端工作台	Hetzner Cloud	W+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER	授权资源列表、日志和明确任务；危险变更需独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0778	服务器与云端工作台	Vercel	W+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER	授权资源列表、日志和明确任务；危险变更需独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0779	服务器与云端工作台	Netlify	W+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER	授权资源列表、日志和明确任务；危险变更需独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0780	服务器与云端工作台	Railway	W+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER	授权资源列表、日志和明确任务；危险变更需独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0781	服务器与云端工作台	Render	W+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER	授权资源列表、日志和明确任务；危险变更需独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0782	服务器与云端工作台	Fly.io	W+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER	授权资源列表、日志和明确任务；危险变更需独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0783	服务器与云端工作台	Supabase	W+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER	授权资源列表、日志和明确任务；危险变更需独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0784	服务器与云端工作台	Firebase	W+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER	授权资源列表、日志和明确任务；危险变更需独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0785	服务器与云端工作台	MongoDB Atlas	W+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER	授权资源列表、日志和明确任务；危险变更需独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0786	服务器与云端工作台	Neon	W+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER	授权资源列表、日志和明确任务；危险变更需独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0787	服务器与云端工作台	PlanetScale	W+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER	授权资源列表、日志和明确任务；危险变更需独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0788	服务器与云端工作台	Backblaze B2	W+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER	授权资源列表、日志和明确任务；危险变更需独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0789	服务器与云端工作台	MinIO	W+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER	授权资源列表、日志和明确任务；危险变更需独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0790	服务器与云端工作台	S3-compatible Storage	W+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER	授权资源列表、日志和明确任务；危险变更需独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0791	服务器与云端工作台	Koyeb	W+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER	授权资源列表、日志和明确任务；危险变更需独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0792	服务器与云端工作台	Hugging Face Hub	W+CLI（分类候选端，非已核端）	OFFICIAL_API_CHECK;CLI;BROWSER	授权资源列表、日志和明确任务；危险变更需独立确认	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0793	书籍、新闻与信息聚合	人民日报客户端	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	公开与已授权内容查询、阅读、书签；尊重访问限制	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0794	书籍、新闻与信息聚合	新华社客户端	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	公开与已授权内容查询、阅读、书签；尊重访问限制	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0795	书籍、新闻与信息聚合	澎湃新闻	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	公开与已授权内容查询、阅读、书签；尊重访问限制	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0796	书籍、新闻与信息聚合	界面新闻	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	公开与已授权内容查询、阅读、书签；尊重访问限制	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0797	书籍、新闻与信息聚合	财新	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	公开与已授权内容查询、阅读、书签；尊重访问限制	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0798	书籍、新闻与信息聚合	虎嗅	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	公开与已授权内容查询、阅读、书签；尊重访问限制	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0799	书籍、新闻与信息聚合	36氪	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	公开与已授权内容查询、阅读、书签；尊重访问限制	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0800	书籍、新闻与信息聚合	钛媒体	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	公开与已授权内容查询、阅读、书签；尊重访问限制	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0801	书籍、新闻与信息聚合	新浪新闻	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	公开与已授权内容查询、阅读、书签；尊重访问限制	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0802	书籍、新闻与信息聚合	腾讯新闻	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	公开与已授权内容查询、阅读、书签；尊重访问限制	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0803	书籍、新闻与信息聚合	网易新闻	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	公开与已授权内容查询、阅读、书签；尊重访问限制	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0804	书籍、新闻与信息聚合	Google News	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	公开与已授权内容查询、阅读、书签；尊重访问限制	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0805	书籍、新闻与信息聚合	Apple News	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	公开与已授权内容查询、阅读、书签；尊重访问限制	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0806	书籍、新闻与信息聚合	BBC News	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	公开与已授权内容查询、阅读、书签；尊重访问限制	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0807	书籍、新闻与信息聚合	Reuters	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	公开与已授权内容查询、阅读、书签；尊重访问限制	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0808	书籍、新闻与信息聚合	The New York Times	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	公开与已授权内容查询、阅读、书签；尊重访问限制	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0809	书籍、新闻与信息聚合	The Guardian	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	公开与已授权内容查询、阅读、书签；尊重访问限制	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0810	书籍、新闻与信息聚合	Financial Times	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	公开与已授权内容查询、阅读、书签；尊重访问限制	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0811	书籍、新闻与信息聚合	Feedbro	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	公开与已授权内容查询、阅读、书签；尊重访问限制	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0812	书籍、新闻与信息聚合	FreshRSS	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	公开与已授权内容查询、阅读、书签；尊重访问限制	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0813	书籍、新闻与信息聚合	Miniflux	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	公开与已授权内容查询、阅读、书签；尊重访问限制	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0814	书籍、新闻与信息聚合	NewsNow	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	公开与已授权内容查询、阅读、书签；尊重访问限制	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0815	书籍、新闻与信息聚合	NHK News	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	公开与已授权内容查询、阅读、书签；尊重访问限制	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
+APP-0816	书籍、新闻与信息聚合	Flipboard	W+M+D（分类候选端，非已核端）	BROWSER;MOBILE_UI;OFFICIAL_API_CHECK;FILE_API	公开与已授权内容查询、阅读、书签；尊重访问限制	TARGET_CANDIDATE		该条为候选；账号权限、端、具体读写动作和原生接入可行性尚需逐项核实。
