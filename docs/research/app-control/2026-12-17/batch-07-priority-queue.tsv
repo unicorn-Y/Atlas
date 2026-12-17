@@ -1,0 +1,259 @@
+app_id	app	category	source_status	new_records	direct_records	adjacent_records	lead_records	next_step
+APP-0001	QQ	即时通信与群组	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0002	微信	即时通信与群组	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0003	企业微信	即时通信与群组	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0004	飞书	即时通信与群组	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0005	钉钉	即时通信与群组	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0008	Discord	即时通信与群组	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0009	Slack	即时通信与群组	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0010	Telegram	即时通信与群组	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0011	WhatsApp	即时通信与群组	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0015	Microsoft Teams	即时通信与群组	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0034	小红书	社交、图文社区与论坛	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0035	微博	社交、图文社区与论坛	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0036	知乎	社交、图文社区与论坛	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0037	豆瓣	社交、图文社区与论坛	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0038	百度贴吧	社交、图文社区与论坛	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0041	微信公众号	社交、图文社区与论坛	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0042	微信视频号	社交、图文社区与论坛	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0043	今日头条	社交、图文社区与论坛	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0049	掘金	社交、图文社区与论坛	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0053	X (Twitter)	社交、图文社区与论坛	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0054	Facebook	社交、图文社区与论坛	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0055	Instagram	社交、图文社区与论坛	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0057	Reddit	社交、图文社区与论坛	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0058	LinkedIn	社交、图文社区与论坛	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0074	抖音	短视频、视频、直播与内容管理	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0075	哔哩哔哩 (B站)	短视频、视频、直播与内容管理	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0076	快手	短视频、视频、直播与内容管理	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0091	YouTube	短视频、视频、直播与内容管理	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0092	TikTok	短视频、视频、直播与内容管理	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0109	夸克网盘	网盘、文件、下载与相册	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0110	百度网盘	网盘、文件、下载与相册	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0111	阿里云盘	网盘、文件、下载与相册	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0112	115网盘	网盘、文件、下载与相册	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0113	迅雷云盘	网盘、文件、下载与相册	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0114	天翼云盘	网盘、文件、下载与相册	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0116	微云	网盘、文件、下载与相册	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0118	蓝奏云	网盘、文件、下载与相册	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0120	123云盘	网盘、文件、下载与相册	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0121	Google Drive	网盘、文件、下载与相册	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0122	OneDrive	网盘、文件、下载与相册	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0123	Dropbox	网盘、文件、下载与相册	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0125	iCloud Drive	网盘、文件、下载与相册	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0136	rclone	网盘、文件、下载与相册	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0137	OpenList	网盘、文件、下载与相册	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0141	qBittorrent	网盘、文件、下载与相册	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0142	Transmission	网盘、文件、下载与相册	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0155	Gmail	邮箱	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0156	Outlook.com	邮箱	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0157	Microsoft Outlook	邮箱	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0169	Microsoft Word	办公、文件编辑与文档协作	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0170	Microsoft Excel	办公、文件编辑与文档协作	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0171	Microsoft PowerPoint	办公、文件编辑与文档协作	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0172	Microsoft Access	办公、文件编辑与文档协作	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0173	Microsoft Visio	办公、文件编辑与文档协作	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0175	微软 OneNote	办公、文件编辑与文档协作	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0176	WPS Office	办公、文件编辑与文档协作	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0179	金山文档	办公、文件编辑与文档协作	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0180	飞书文档	办公、文件编辑与文档协作	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0181	Google Docs	办公、文件编辑与文档协作	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0182	Google Sheets	办公、文件编辑与文档协作	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0183	Google Slides	办公、文件编辑与文档协作	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0204	Obsidian	笔记、知识管理、阅读与研究	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0205	Notion	笔记、知识管理、阅读与研究	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0206	Logseq	笔记、知识管理、阅读与研究	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0207	Joplin	笔记、知识管理、阅读与研究	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0212	思源笔记	笔记、知识管理、阅读与研究	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0213	幕布	笔记、知识管理、阅读与研究	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0229	微信读书	笔记、知识管理、阅读与研究	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0243	Microsoft To Do	日程、待办、项目与协作	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0247	Google Calendar	日程、待办、项目与协作	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0249	Outlook Calendar	日程、待办、项目与协作	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0257	Jira	日程、待办、项目与协作	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0275	Lark Base (飞书多维表格)	日程、待办、项目与协作	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0278	ChatGPT	AI 对话、模型、Agent 与本地推理	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0279	Claude	AI 对话、模型、Agent 与本地推理	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0280	Gemini	AI 对话、模型、Agent 与本地推理	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0281	DeepSeek	AI 对话、模型、Agent 与本地推理	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0282	豆包	AI 对话、模型、Agent 与本地推理	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0283	Kimi	AI 对话、模型、Agent 与本地推理	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0284	通义千问 (Qwen)	AI 对话、模型、Agent 与本地推理	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0285	腾讯元宝	AI 对话、模型、Agent 与本地推理	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0291	MiniMax	AI 对话、模型、Agent 与本地推理	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0294	Grok	AI 对话、模型、Agent 与本地推理	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0299	NotebookLM	AI 对话、模型、Agent 与本地推理	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0315	Ollama	AI 对话、模型、Agent 与本地推理	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0331	GitHub	开发工具、代码、终端与基础设施	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0333	Gitee	开发工具、代码、终端与基础设施	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0353	Windows Terminal	开发工具、代码、终端与基础设施	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0354	PowerShell	开发工具、代码、终端与基础设施	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0360	Docker Desktop	开发工具、代码、终端与基础设施	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0389	Microsoft Edge	浏览器及网页环境	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0411	Adobe Premiere Pro	设计、图像、视频、音频创作	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0450	FFmpeg	设计、图像、视频、音频创作	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0462	网易云音乐	音乐、播客与播放器	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0463	QQ音乐	音乐、播客与播放器	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0469	Spotify	音乐、播客与播放器	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0487	mpv	音乐、播客与播放器	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0492	淘宝	电商、二手、外卖与本地生活	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0494	京东	电商、二手、外卖与本地生活	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0495	拼多多	电商、二手、外卖与本地生活	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0496	闲鱼	电商、二手、外卖与本地生活	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0498	得物	电商、二手、外卖与本地生活	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0507	美团	电商、二手、外卖与本地生活	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0509	大众点评	电商、二手、外卖与本地生活	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0514	Amazon	电商、二手、外卖与本地生活	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0536	高德地图	地图、出行、酒店与票务	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0537	百度地图	地图、出行、酒店与票务	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0538	腾讯地图	地图、出行、酒店与票务	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0539	Google Maps	地图、出行、酒店与票务	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0549	铁路12306	地图、出行、酒店与票务	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0550	携程	地图、出行、酒店与票务	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0568	Windows 文件资源管理器	系统、文件管理、远程控制与设备	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0614	Steam	游戏平台、游戏库与非游戏内管理	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0642	超星学习通	学习、教育、语言与在线课程	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0743	同花顺	金融、行情、记账与支付	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0744	东方财富	金融、行情、记账与支付	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0745	雪球	金融、行情、记账与支付	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0763	阿里云	服务器与云端工作台	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0764	腾讯云	服务器与云端工作台	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0771	AWS Management Console	服务器与云端工作台	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0772	Microsoft Azure Portal	服务器与云端工作台	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0788	Backblaze B2	服务器与云端工作台	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0789	MinIO	服务器与云端工作台	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0792	Hugging Face Hub	服务器与云端工作台	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0799	36氪	书籍、新闻与信息聚合	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0006	TIM	即时通信与群组	LEAD_ONLY	1	0	0	1	继续找专用正式接口/可定位实现，必要时通用语义路线待实机
+APP-0007	腾讯会议	即时通信与群组	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0016	Zoom	即时通信与群组	NEW_DIRECT_SOURCE	2	2	0	0	补全其他机制并读源码；未实机
+APP-0079	腾讯视频	短视频、视频、直播与内容管理	LEAD_ONLY	1	0	0	1	继续找专用正式接口/可定位实现，必要时通用语义路线待实机
+APP-0080	爱奇艺	短视频、视频、直播与内容管理	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0081	优酷	短视频、视频、直播与内容管理	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0082	芒果TV	短视频、视频、直播与内容管理	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0086	虎牙直播	短视频、视频、直播与内容管理	NEW_DIRECT_SOURCE	2	2	0	0	补全其他机制并读源码；未实机
+APP-0087	斗鱼直播	短视频、视频、直播与内容管理	NEW_DIRECT_SOURCE	2	1	0	1	补全其他机制并读源码；未实机
+APP-0117	坚果云	网盘、文件、下载与相册	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0138	Free Download Manager	网盘、文件、下载与相册	LEAD_ONLY	1	0	0	1	继续找专用正式接口/可定位实现，必要时通用语义路线待实机
+APP-0139	IDM	网盘、文件、下载与相册	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0144	WinSCP	网盘、文件、下载与相册	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0149	QQ邮箱	邮箱	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0150	163网易邮箱	邮箱	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0151	126邮箱	邮箱	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0158	Thunderbird	邮箱	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0165	Foxmail	邮箱	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0177	腾讯文档	办公、文件编辑与文档协作	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0191	Adobe Acrobat	办公、文件编辑与文档协作	NEW_DIRECT_SOURCE	2	2	0	0	补全其他机制并读源码；未实机
+APP-0192	福昕 PDF	办公、文件编辑与文档协作	ADJACENT_ONLY	1	0	1	0	继续找专用正式接口/可定位实现，必要时通用语义路线待实机
+APP-0196	Draw.io (diagrams.net)	办公、文件编辑与文档协作	NEW_DIRECT_SOURCE	3	3	0	0	补全其他机制并读源码；未实机
+APP-0209	印象笔记	笔记、知识管理、阅读与研究	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0211	语雀	笔记、知识管理、阅读与研究	NEW_DIRECT_SOURCE	2	2	0	0	补全其他机制并读源码；未实机
+APP-0220	Zotero	笔记、知识管理、阅读与研究	NEW_DIRECT_SOURCE	2	2	0	0	补全其他机制并读源码；未实机
+APP-0242	滴答清单 (TickTick)	日程、待办、项目与协作	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0244	Todoist	日程、待办、项目与协作	NEW_DIRECT_SOURCE	2	2	0	0	补全其他机制并读源码；未实机
+APP-0253	Trello	日程、待办、项目与协作	NEW_DIRECT_SOURCE	2	2	0	0	补全其他机制并读源码；未实机
+APP-0286	文心一言	AI 对话、模型、Agent 与本地推理	ADJACENT_ONLY	1	0	1	0	继续找专用正式接口/可定位实现，必要时通用语义路线待实机
+APP-0287	讯飞星火	AI 对话、模型、Agent 与本地推理	ADJACENT_ONLY	1	0	1	0	继续找专用正式接口/可定位实现，必要时通用语义路线待实机
+APP-0288	智谱清言	AI 对话、模型、Agent 与本地推理	NEW_DIRECT_SOURCE	2	2	0	0	补全其他机制并读源码；未实机
+APP-0289	海螺AI	AI 对话、模型、Agent 与本地推理	ADJACENT_ONLY	1	0	1	0	继续找专用正式接口/可定位实现，必要时通用语义路线待实机
+APP-0292	Perplexity	AI 对话、模型、Agent 与本地推理	ADJACENT_ONLY	1	0	1	0	继续找专用正式接口/可定位实现，必要时通用语义路线待实机
+APP-0293	Poe	AI 对话、模型、Agent 与本地推理	NEW_DIRECT_SOURCE	2	2	0	0	补全其他机制并读源码；未实机
+APP-0295	Microsoft Copilot	AI 对话、模型、Agent 与本地推理	ADJACENT_ONLY	1	0	1	0	继续找专用正式接口/可定位实现，必要时通用语义路线待实机
+APP-0300	OpenAI Codex	AI 对话、模型、Agent 与本地推理	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0301	Claude Code	AI 对话、模型、Agent 与本地推理	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0302	Google Antigravity	AI 对话、模型、Agent 与本地推理	NEW_DIRECT_SOURCE	2	2	0	0	补全其他机制并读源码；未实机
+APP-0303	ZCode	AI 对话、模型、Agent 与本地推理	NEW_DIRECT_SOURCE	2	2	0	0	补全其他机制并读源码；未实机
+APP-0304	DeepSeek Harness	AI 对话、模型、Agent 与本地推理	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0305	Hermes Agent	AI 对话、模型、Agent 与本地推理	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0306	OpenClaw	AI 对话、模型、Agent 与本地推理	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0307	OpenCode	AI 对话、模型、Agent 与本地推理	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0308	Cursor	AI 对话、模型、Agent 与本地推理	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0309	Windsurf	AI 对话、模型、Agent 与本地推理	NEW_DIRECT_SOURCE	2	2	0	0	补全其他机制并读源码；未实机
+APP-0310	Cline	AI 对话、模型、Agent 与本地推理	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0312	Aider	AI 对话、模型、Agent 与本地推理	NEW_DIRECT_SOURCE	2	2	0	0	补全其他机制并读源码；未实机
+APP-0316	LM Studio	AI 对话、模型、Agent 与本地推理	NEW_DIRECT_SOURCE	2	2	0	0	补全其他机制并读源码；未实机
+APP-0317	Open WebUI	AI 对话、模型、Agent 与本地推理	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0320	Dify	AI 对话、模型、Agent 与本地推理	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0321	Coze (扣子)	AI 对话、模型、Agent 与本地推理	NEW_DIRECT_SOURCE	2	2	0	0	补全其他机制并读源码；未实机
+APP-0324	n8n	AI 对话、模型、Agent 与本地推理	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0330	Cherry Studio	AI 对话、模型、Agent 与本地推理	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0332	GitLab	开发工具、代码、终端与基础设施	NEW_DIRECT_SOURCE	2	2	0	0	补全其他机制并读源码；未实机
+APP-0336	VS Code	开发工具、代码、终端与基础设施	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0337	Visual Studio	开发工具、代码、终端与基础设施	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0339	PyCharm	开发工具、代码、终端与基础设施	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0343	Android Studio	开发工具、代码、终端与基础设施	NEW_DIRECT_SOURCE	2	2	0	0	补全其他机制并读源码；未实机
+APP-0349	Notepad++	开发工具、代码、终端与基础设施	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0355	CMD	开发工具、代码、终端与基础设施	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0356	WSL	开发工具、代码、终端与基础设施	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0365	Postman	开发工具、代码、终端与基础设施	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0382	PowerToys	开发工具、代码、终端与基础设施	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0383	Everything	开发工具、代码、终端与基础设施	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0386	GitHub Desktop	开发工具、代码、终端与基础设施	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0388	Google Chrome	浏览器及网页环境	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0390	Firefox	浏览器及网页环境	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0391	Brave	浏览器及网页环境	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0399	夸克浏览器	浏览器及网页环境	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0400	360安全浏览器	浏览器及网页环境	LEAD_ONLY	1	0	0	1	继续找专用正式接口/可定位实现，必要时通用语义路线待实机
+APP-0401	QQ浏览器	浏览器及网页环境	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0408	Adobe Photoshop	设计、图像、视频、音频创作	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0409	Adobe Illustrator	设计、图像、视频、音频创作	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0412	Adobe After Effects	设计、图像、视频、音频创作	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0413	Adobe Lightroom	设计、图像、视频、音频创作	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0415	DaVinci Resolve	设计、图像、视频、音频创作	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0417	剪映 (CapCut)	设计、图像、视频、音频创作	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0421	Canva	设计、图像、视频、音频创作	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0424	Figma	设计、图像、视频、音频创作	NEW_DIRECT_SOURCE	2	2	0	0	补全其他机制并读源码；未实机
+APP-0433	Blender	设计、图像、视频、音频创作	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0440	OBS Studio	设计、图像、视频、音频创作	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0449	HandBrake	设计、图像、视频、音频创作	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0464	酷狗音乐	音乐、播客与播放器	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0465	酷我音乐	音乐、播客与播放器	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0466	汽水音乐	音乐、播客与播放器	LEAD_ONLY	1	0	0	1	继续找专用正式接口/可定位实现，必要时通用语义路线待实机
+APP-0470	Apple Music	音乐、播客与播放器	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0482	VLC	音乐、播客与播放器	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0483	PotPlayer	音乐、播客与播放器	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0493	天猫	电商、二手、外卖与本地生活	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0508	饿了么	电商、二手、外卖与本地生活	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0544	滴滴出行	地图、出行、酒店与票务	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0569	Windows 设置	系统、文件管理、远程控制与设备	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0570	Windows 任务管理器	系统、文件管理、远程控制与设备	NEW_DIRECT_SOURCE	2	2	0	0	补全其他机制并读源码；未实机
+APP-0571	Windows 记事本	系统、文件管理、远程控制与设备	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0572	Windows 计算器	系统、文件管理、远程控制与设备	ADJACENT_ONLY	1	0	1	0	继续找专用正式接口/可定位实现，必要时通用语义路线待实机
+APP-0573	Windows 截图工具	系统、文件管理、远程控制与设备	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0574	Windows 照片	系统、文件管理、远程控制与设备	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0575	Windows 媒体播放器	系统、文件管理、远程控制与设备	ADJACENT_ONLY	1	0	1	0	继续找专用正式接口/可定位实现，必要时通用语义路线待实机
+APP-0579	Total Commander	系统、文件管理、远程控制与设备	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0583	7-Zip	系统、文件管理、远程控制与设备	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0584	WinRAR	系统、文件管理、远程控制与设备	PRIOR_SOURCE	0	0	0	0	补全其他机制并读源码；未实机
+APP-0587	AnyDesk	系统、文件管理、远程控制与设备	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0588	TeamViewer	系统、文件管理、远程控制与设备	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0589	RustDesk	系统、文件管理、远程控制与设备	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0590	向日葵远程控制	系统、文件管理、远程控制与设备	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0591	ToDesk	系统、文件管理、远程控制与设备	LEAD_ONLY	1	0	0	1	继续找专用正式接口/可定位实现，必要时通用语义路线待实机
+APP-0592	网易UU远程	系统、文件管理、远程控制与设备	LEAD_ONLY	1	0	0	1	继续找专用正式接口/可定位实现，必要时通用语义路线待实机
+APP-0593	Parsec	系统、文件管理、远程控制与设备	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0615	Epic Games Launcher	游戏平台、游戏库与非游戏内管理	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0616	Xbox App	游戏平台、游戏库与非游戏内管理	LEAD_ONLY	1	0	0	1	继续找专用正式接口/可定位实现，必要时通用语义路线待实机
+APP-0617	EA app	游戏平台、游戏库与非游戏内管理	LEAD_ONLY	1	0	0	1	继续找专用正式接口/可定位实现，必要时通用语义路线待实机
+APP-0619	Battle.net	游戏平台、游戏库与非游戏内管理	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0622	WeGame	游戏平台、游戏库与非游戏内管理	ADJACENT_ONLY	1	0	1	0	继续找专用正式接口/可定位实现，必要时通用语义路线待实机
+APP-0623	米哈游启动器 (HoYoPlay)	游戏平台、游戏库与非游戏内管理	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0630	雷电模拟器	游戏平台、游戏库与非游戏内管理	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0631	BlueStacks	游戏平台、游戏库与非游戏内管理	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0632	MuMu模拟器	游戏平台、游戏库与非游戏内管理	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0633	夜神模拟器	游戏平台、游戏库与非游戏内管理	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0643	雨课堂	学习、教育、语言与在线课程	LEAD_ONLY	1	0	0	1	继续找专用正式接口/可定位实现，必要时通用语义路线待实机
+APP-0650	Duolingo	学习、教育、语言与在线课程	LEAD_ONLY	1	0	0	1	继续找专用正式接口/可定位实现，必要时通用语义路线待实机
+APP-0655	Anki	学习、教育、语言与在线课程	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0709	Home Assistant	智能家居、NAS、IoT 与设备管理	NEW_DIRECT_SOURCE	2	2	0	0	补全其他机制并读源码；未实机
+APP-0710	米家	智能家居、NAS、IoT 与设备管理	NEW_DIRECT_SOURCE	2	1	1	0	补全其他机制并读源码；未实机
+APP-0724	群晖 DSM	智能家居、NAS、IoT 与设备管理	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0734	支付宝	金融、行情、记账与支付	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0735	微信支付	金融、行情、记账与支付	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0748	TradingView	金融、行情、记账与支付	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0765	华为云	服务器与云端工作台	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0767	火山引擎	服务器与云端工作台	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0773	Google Cloud Console	服务器与云端工作台	NEW_DIRECT_SOURCE	1	1	0	0	补全其他机制并读源码；未实机
+APP-0774	Cloudflare	服务器与云端工作台	NEW_DIRECT_SOURCE	2	2	0	0	补全其他机制并读源码；未实机
+APP-0802	腾讯新闻	书籍、新闻与信息聚合	LEAD_ONLY	1	0	0	1	继续找专用正式接口/可定位实现，必要时通用语义路线待实机
+APP-0803	网易新闻	书籍、新闻与信息聚合	LEAD_ONLY	1	0	0	1	继续找专用正式接口/可定位实现，必要时通用语义路线待实机
