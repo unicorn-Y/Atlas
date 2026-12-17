@@ -1,0 +1,451 @@
+repo	index_repo_line_refs	section_hints	keyword_matched	existing_search	previous_batch	metadata_checked	status
+Alex-Yanggg/awesome-DSH-plugin	kejixiaoliang/awesome-dsh-plugins:L650@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+HenryZ838978/deepseek-harness	kejixiaoliang/awesome-dsh-plugins:L651@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+vvlife/whalehub-dsh	kejixiaoliang/awesome-dsh-plugins:L652@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/plugin-template	kejixiaoliang/awesome-dsh-plugins:L653@3ced909b5ddb	📚 Browse All Plugins	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zhu1090093659/dsh-web	dshworks/awesome-dsh-plugins:L106@031bf93f6995;dshworks/awesome-dsh-plugins:L128@031bf93f6995;dshworks/awesome-dsh-plugins:L603@031bf93f6995	Editor's picks;Web UI;Developer tools	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-browser	dshworks/awesome-dsh-plugins:L110@031bf93f6995	Editor's picks	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+lanlandeli/dsh-usage-stats	dshworks/awesome-dsh-plugins:L113@031bf93f6995	Editor's picks	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+DayuanJiang/next-ai-draw-io	dshworks/awesome-dsh-plugins:L127@031bf93f6995	Web UI	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+QingYunA/answer-me-with-html	dshworks/awesome-dsh-plugins:L129@031bf93f6995	Web UI	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+TencentCloudBase/CloudBase-AI-Toolkit	dshworks/awesome-dsh-plugins:L131@031bf93f6995;zackchewa/awesome-china-mcp:L76@88eca5886965	Web UI;☁️ 云服务与基础设施 · Cloud & Infra	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+superdesigndev/superdesign-skill	dshworks/awesome-dsh-plugins:L132@031bf93f6995	Web UI	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Nwflower/dsh-claude-style	dshworks/awesome-dsh-plugins:L134@031bf93f6995	Web UI	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+mnemon-dev/mnemon	dshworks/awesome-dsh-plugins:L135@031bf93f6995	Web UI	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+FSMargoo/dsh-at-file	dshworks/awesome-dsh-plugins:L136@031bf93f6995	Web UI	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+imsai-sh/fish-pocket	dshworks/awesome-dsh-plugins:L137@031bf93f6995	Web UI	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+FeatherHunter/dsh-mattpocock-skills-deck	dshworks/awesome-dsh-plugins:L138@031bf93f6995	Web UI	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+xing-shuyin/keel	dshworks/awesome-dsh-plugins:L139@031bf93f6995	Web UI	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+lxj5820/dsh-boot-animation	dshworks/awesome-dsh-plugins:L140@031bf93f6995	Web UI	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+OrderG-X/dsh-design-studio	dshworks/awesome-dsh-plugins:L142@031bf93f6995	Web UI	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Fishquito7/dsh-skill-mcp-panel	dshworks/awesome-dsh-plugins:L143@031bf93f6995	Web UI	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+huzhengcai471-crypto/dsh-startup-secret	dshworks/awesome-dsh-plugins:L145@031bf93f6995	Web UI	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+lire1131/dsh-undo-savepoint	dshworks/awesome-dsh-plugins:L147@031bf93f6995	Web UI	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+e2mcc/dsh-popout-sidebar	dshworks/awesome-dsh-plugins:L148@031bf93f6995	Web UI	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+mexiaosqwq/dsh-web-mobile	dshworks/awesome-dsh-plugins:L149@031bf93f6995	Web UI	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dphmoblie/deepseek-harness-android	dshworks/awesome-dsh-plugins:L150@031bf93f6995	Web UI	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+anywhere-labs/dsh-desktop	dshworks/awesome-dsh-plugins:L161@031bf93f6995;dshworks/awesome-dsh-plugins:L162@031bf93f6995;dshworks/awesome-dsh-plugins:L163@031bf93f6995	Terminals & desktop	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+kunkundi/crossdesk	dshworks/awesome-dsh-plugins:L165@031bf93f6995	Terminals & desktop	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Devin-AXIS/iPolloWork	dshworks/awesome-dsh-plugins:L166@031bf93f6995	Terminals & desktop	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dsh-tauri/deepseek-harness-desktop	dshworks/awesome-dsh-plugins:L167@031bf93f6995	Terminals & desktop	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+corrinehu/dsh-workbuddy-connect	dshworks/awesome-dsh-plugins:L168@031bf93f6995	Terminals & desktop	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Ebony-Vinyl/EAC-Pack	dshworks/awesome-dsh-plugins:L169@031bf93f6995	Terminals & desktop	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Yu-tao-Li/dsh-computer-use-win	dshworks/awesome-dsh-plugins:L170@031bf93f6995	Terminals & desktop	true	false	false	true	DIRECTORY_LINK_UNVERIFIED
+ningbainb/deepseek-harness-desktop	dshworks/awesome-dsh-plugins:L171@031bf93f6995	Terminals & desktop	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+jingyunstudio/jingyun-dsh	dshworks/awesome-dsh-plugins:L172@031bf93f6995	Terminals & desktop	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+myYangyunfan/dsh_desktop	dshworks/awesome-dsh-plugins:L173@031bf93f6995	Terminals & desktop	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+fufankeji/deepseek-harness-studio	dshworks/awesome-dsh-plugins:L174@031bf93f6995	Terminals & desktop	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+whitelonng/dshcode	dshworks/awesome-dsh-plugins:L175@031bf93f6995	Terminals & desktop	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ccch1mneyyy/working-activity	dshworks/awesome-dsh-plugins:L176@031bf93f6995	Terminals & desktop	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+uumit-ai/dsh-uumit-remote	dshworks/awesome-dsh-plugins:L177@031bf93f6995	Terminals & desktop	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+qiz029/dscode	dshworks/awesome-dsh-plugins:L178@031bf93f6995	Terminals & desktop	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Primordial-Order/dsh-tianshu-tui	dshworks/awesome-dsh-plugins:L179@031bf93f6995	Terminals & desktop	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+op7418/pilot-harness	dshworks/awesome-dsh-plugins:L181@031bf93f6995	Terminals & desktop	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zuorn/Tydora	dshworks/awesome-dsh-plugins:L182@031bf93f6995	Terminals & desktop	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ChisaAlter/Wisle	dshworks/awesome-dsh-plugins:L183@031bf93f6995	Terminals & desktop	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ximizhou/convenient_window_free	dshworks/awesome-dsh-plugins:L185@031bf93f6995	Terminals & desktop	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+nexu-io/open-design	dshworks/awesome-dsh-plugins:L195@031bf93f6995	Tools & capabilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ccch1mneyyy/dsh-Go	dshworks/awesome-dsh-plugins:L197@031bf93f6995	Tools & capabilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+CherryHQ/cherry-studio	dshworks/awesome-dsh-plugins:L198@031bf93f6995;zackchewa/awesome-china-mcp:L577@88eca5886965	Tools & capabilities;🖥️ 客户端与开发平台 · Clients & Dev Platforms	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+reactive-resume/reactive-resume	dshworks/awesome-dsh-plugins:L199@031bf93f6995	Tools & capabilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+alchaincyf/nuwa-skill	dshworks/awesome-dsh-plugins:L200@031bf93f6995	Tools & capabilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+alchaincyf/huashu-design	dshworks/awesome-dsh-plugins:L201@031bf93f6995	Tools & capabilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+backnotprop/plannotator	dshworks/awesome-dsh-plugins:L202@031bf93f6995	Tools & capabilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Tencent/BrowserSkill	dshworks/awesome-dsh-plugins:L203@031bf93f6995	Tools & capabilities	true	false	false	true	DIRECTORY_LINK_UNVERIFIED
+ranxianglei/billion-context	dshworks/awesome-dsh-plugins:L204@031bf93f6995	Tools & capabilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+vinvcn/mattpocock-skills-zh-CN	dshworks/awesome-dsh-plugins:L205@031bf93f6995	Tools & capabilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Hithink-Tech-Org/Financial-API	dshworks/awesome-dsh-plugins:L206@031bf93f6995	Tools & capabilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+iflytek/skillhub	dshworks/awesome-dsh-plugins:L207@031bf93f6995	Tools & capabilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+liguobao/ds-harness-remote	dshworks/awesome-dsh-plugins:L208@031bf93f6995	Tools & capabilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+DSH-APP/DSHA	dshworks/awesome-dsh-plugins:L210@031bf93f6995;dshworks/awesome-dsh-plugins:L271@031bf93f6995	Tools & capabilities;Agents & orchestration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+EthanYoQ/Pagekin	dshworks/awesome-dsh-plugins:L211@031bf93f6995	Tools & capabilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+shaobeichen/dsh-pocket	dshworks/awesome-dsh-plugins:L212@031bf93f6995	Tools & capabilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+angusdevgo/Seep-Reverse-Lab	dshworks/awesome-dsh-plugins:L213@031bf93f6995	Tools & capabilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dingminhua/dsh-connect-workbuddy	dshworks/awesome-dsh-plugins:L214@031bf93f6995	Tools & capabilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+oceanbase/powercontext	dshworks/awesome-dsh-plugins:L215@031bf93f6995	Tools & capabilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Devin-AXIS/deepseek-design	dshworks/awesome-dsh-plugins:L216@031bf93f6995	Tools & capabilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Ebony-Vinyl/EAC-design-world	dshworks/awesome-dsh-plugins:L217@031bf93f6995	Tools & capabilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+DDDMUC/dsh-free-search	dshworks/awesome-dsh-plugins:L218@031bf93f6995	Tools & capabilities	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+woniuniuniu/dsh-media-desk	dshworks/awesome-dsh-plugins:L219@031bf93f6995;UnderleveledBuilder/awesome-social-media-skills:L1803@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1813@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1815@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1817@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1821@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1831@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1833@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1835@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1837@0bb957772452	Tools & capabilities;相关开源平台（完整应用，不是 skill）;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+tt-a1i/archify	dshworks/awesome-dsh-plugins:L229@031bf93f6995	Vision	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+helloHub1212/dsh-windows-mcp	dshworks/awesome-dsh-plugins:L231@031bf93f6995	Vision	true	false	false	true	DIRECTORY_LINK_UNVERIFIED
+kingcharleslzy-ai/DSH-Spicy	dshworks/awesome-dsh-plugins:L233@031bf93f6995	Vision	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+SAOS-3624/dsh-see-now	dshworks/awesome-dsh-plugins:L235@031bf93f6995	Vision	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+woaiys3/deepseek-harness-android-app	dshworks/awesome-dsh-plugins:L236@031bf93f6995	Vision	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+momasiku/dsh-pilot	dshworks/awesome-dsh-plugins:L237@031bf93f6995	Vision	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dickpy/dsh-imagegen	dshworks/awesome-dsh-plugins:L238@031bf93f6995	Vision	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+q253595422/dsh-imagegen-video	dshworks/awesome-dsh-plugins:L239@031bf93f6995	Vision	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+starsstreaming/beautiCode	dshworks/awesome-dsh-plugins:L240@031bf93f6995	Vision	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dundunhan/dsh-video-lens	dshworks/awesome-dsh-plugins:L241@031bf93f6995	Vision	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+oil-oil/dsh-vision	dshworks/awesome-dsh-plugins:L242@031bf93f6995	Vision	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+chiphoton/DeepSeek-Harness-Video-Director	dshworks/awesome-dsh-plugins:L243@031bf93f6995	Vision	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+orca-zhang/filens	dshworks/awesome-dsh-plugins:L244@031bf93f6995	Vision	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+automagik-si/omni	dshworks/awesome-dsh-plugins:L245@031bf93f6995	Vision	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Fantasality/dsh-origin-plugin	dshworks/awesome-dsh-plugins:L246@031bf93f6995	Vision	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+yanfei0725/dsh-qwen-paint	dshworks/awesome-dsh-plugins:L247@031bf93f6995	Vision	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+liangdabiao/dsh-amazon-image-studio	dshworks/awesome-dsh-plugins:L248@031bf93f6995	Vision	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+jing-hy/picturereader	dshworks/awesome-dsh-plugins:L249@031bf93f6995	Vision	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+canyueY/sense-now	dshworks/awesome-dsh-plugins:L250@031bf93f6995	Vision	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+aa1355721445-lgtm/dsh-image-studio	dshworks/awesome-dsh-plugins:L251@031bf93f6995	Vision	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Yunado/dsh-qwen-local-qol	dshworks/awesome-dsh-plugins:L252@031bf93f6995	Vision	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Mrkennyhungry/dsh-cua	dshworks/awesome-dsh-plugins:L253@031bf93f6995	Vision	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+esengine/DeepSeek-Reasonix	dshworks/awesome-dsh-plugins:L263@031bf93f6995	Agents & orchestration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+citrolabs/ego-lite	dshworks/awesome-dsh-plugins:L264@031bf93f6995	Agents & orchestration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Fei-Craft/DS-Bot	dshworks/awesome-dsh-plugins:L265@031bf93f6995	Agents & orchestration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Q00/ouroboros	dshworks/awesome-dsh-plugins:L266@031bf93f6995	Agents & orchestration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+openBitFun/OpenBitFun	dshworks/awesome-dsh-plugins:L269@031bf93f6995;dshworks/awesome-dsh-plugins:L270@031bf93f6995	Agents & orchestration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+chuspeeism/dashi-taskboard	dshworks/awesome-dsh-plugins:L272@031bf93f6995	Agents & orchestration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+rpamis/comet	dshworks/awesome-dsh-plugins:L274@031bf93f6995	Agents & orchestration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+openartifactsai/open-artifacts	dshworks/awesome-dsh-plugins:L276@031bf93f6995	Agents & orchestration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+tong-io/tongflow	dshworks/awesome-dsh-plugins:L279@031bf93f6995	Agents & orchestration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Aisland-SJL/dsh-worktable	dshworks/awesome-dsh-plugins:L280@031bf93f6995	Agents & orchestration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+wecode-ai/Wegent	dshworks/awesome-dsh-plugins:L281@031bf93f6995	Agents & orchestration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+hovocope135-tech/DSH-projects	dshworks/awesome-dsh-plugins:L282@031bf93f6995	Agents & orchestration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ilyautov/humanizer-ru	dshworks/awesome-dsh-plugins:L284@031bf93f6995	Agents & orchestration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+MichengAI/dsh-skills-manager	dshworks/awesome-dsh-plugins:L286@031bf93f6995	Agents & orchestration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+oxbshw/watch-skill	dshworks/awesome-dsh-plugins:L287@031bf93f6995	Agents & orchestration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+kingcharleslzy-ai/dsh-purge	dshworks/awesome-dsh-plugins:L297@031bf93f6995	Memory & sessions	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+MemTensor/MemOS	dshworks/awesome-dsh-plugins:L298@031bf93f6995	Memory & sessions	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+loopx-project/loopx	dshworks/awesome-dsh-plugins:L299@031bf93f6995	Memory & sessions	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Minglink/dsh-infinite-gen-5	dshworks/awesome-dsh-plugins:L301@031bf93f6995	Memory & sessions	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Ebony-Vinyl/EAC-Desktop	dshworks/awesome-dsh-plugins:L302@031bf93f6995	Memory & sessions	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+agentscope-ai/ReMe	dshworks/awesome-dsh-plugins:L303@031bf93f6995	Memory & sessions	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+sixtysevenlf/dsh-blender-plugin	dshworks/awesome-dsh-plugins:L305@031bf93f6995	Memory & sessions	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+MemTensor/memmy-agent	dshworks/awesome-dsh-plugins:L306@031bf93f6995	Memory & sessions	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+memorax-ai/memorax-code	dshworks/awesome-dsh-plugins:L307@031bf93f6995	Memory & sessions	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+mem9-ai/mem9	dshworks/awesome-dsh-plugins:L310@031bf93f6995	Memory & sessions	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+mindscale-noah/MindMemOS	dshworks/awesome-dsh-plugins:L312@031bf93f6995	Memory & sessions	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+chenxiachan/thoughtdag	dshworks/awesome-dsh-plugins:L313@031bf93f6995	Memory & sessions	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Jestions-dev/dsh-download-server	dshworks/awesome-dsh-plugins:L314@031bf93f6995	Memory & sessions	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+yyh-001/DSH-X	dshworks/awesome-dsh-plugins:L315@031bf93f6995	Memory & sessions	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+FuRongJun-1999/dsh-memory	dshworks/awesome-dsh-plugins:L316@031bf93f6995	Memory & sessions	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+adoresever/graph-memory	dshworks/awesome-dsh-plugins:L317@031bf93f6995	Memory & sessions	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+chenkezhen480/dsh-world	dshworks/awesome-dsh-plugins:L318@031bf93f6995	Memory & sessions	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+QCYTSN/dsh-dafeiyu	dshworks/awesome-dsh-plugins:L319@031bf93f6995	Memory & sessions	true	false	false	true	DIRECTORY_LINK_UNVERIFIED
+firstintent/ccteam	dshworks/awesome-dsh-plugins:L321@031bf93f6995	Memory & sessions	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Ebony-Vinyl/dsh-our-free-model	dshworks/awesome-dsh-plugins:L331@031bf93f6995	Models & providers	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+HunYiSage/dsh-purge	dshworks/awesome-dsh-plugins:L332@031bf93f6995	Models & providers	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+mmparko/dsh-purge	dshworks/awesome-dsh-plugins:L333@031bf93f6995	Models & providers	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+yjh051108/dsh-routing-suite	dshworks/awesome-dsh-plugins:L334@031bf93f6995	Models & providers	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+CallMeGuLab/dsh-purge-safe	dshworks/awesome-dsh-plugins:L336@031bf93f6995	Models & providers	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Alice-Marx/dsh-model-router	dshworks/awesome-dsh-plugins:L337@031bf93f6995	Models & providers	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ZXEB/dsh-purge	dshworks/awesome-dsh-plugins:L338@031bf93f6995	Models & providers	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+WNLUO/dsh-mobile-plugin	dshworks/awesome-dsh-plugins:L339@031bf93f6995	Models & providers	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+keli-wen/agy-staff	dshworks/awesome-dsh-plugins:L340@031bf93f6995	Models & providers	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+toby-bridges/api-relay-audit	dshworks/awesome-dsh-plugins:L341@031bf93f6995	Models & providers	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+theBigGavin/marketingdashboard	dshworks/awesome-dsh-plugins:L342@031bf93f6995	Models & providers	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+JeffKeeping/dsh-purge-plus	dshworks/awesome-dsh-plugins:L343@031bf93f6995	Models & providers	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Mars-Sea/dsh-commandcode-provider	dshworks/awesome-dsh-plugins:L344@031bf93f6995	Models & providers	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+FishBottle7/opencode2dsh	dshworks/awesome-dsh-plugins:L346@031bf93f6995	Models & providers	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+phuryn/grok-build-vscode	dshworks/awesome-dsh-plugins:L347@031bf93f6995	Models & providers	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+oneclickvirt/oneclickvirt	dshworks/awesome-dsh-plugins:L348@031bf93f6995	Models & providers	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zuiho-kai/bothouse	dshworks/awesome-dsh-plugins:L349@031bf93f6995	Models & providers	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+realMisakaMikoto/dsh-purge	dshworks/awesome-dsh-plugins:L351@031bf93f6995	Models & providers	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+savinglighting/dsh-sd-bridge-guard	dshworks/awesome-dsh-plugins:L352@031bf93f6995	Models & providers	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+LIUFelix2004/dsh-workbuddy	dshworks/awesome-dsh-plugins:L353@031bf93f6995	Models & providers	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+iJetLi/dsh-providers-hub	dshworks/awesome-dsh-plugins:L354@031bf93f6995	Models & providers	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dennisyang1986/polymarket-proxy	dshworks/awesome-dsh-plugins:L355@031bf93f6995	Models & providers	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+nexu-io/opengame	dshworks/awesome-dsh-plugins:L367@031bf93f6995	Interop & migration	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+crafter-station/petdex	dshworks/awesome-dsh-plugins:L368@031bf93f6995	Interop & migration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+oneclickvirt/ecs	dshworks/awesome-dsh-plugins:L369@031bf93f6995	Interop & migration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Miaotofu01/Study-Mate	dshworks/awesome-dsh-plugins:L370@031bf93f6995	Interop & migration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+V1ki/dsh-plugin-subscriptions	dshworks/awesome-dsh-plugins:L371@031bf93f6995	Interop & migration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+emo-xiaoyu/harness-mix	dshworks/awesome-dsh-plugins:L372@031bf93f6995	Interop & migration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+text2future/flowix	dshworks/awesome-dsh-plugins:L373@031bf93f6995	Interop & migration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+oil-oil/oil-slide	dshworks/awesome-dsh-plugins:L375@031bf93f6995	Interop & migration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Fanch-hui/codex-bridge	dshworks/awesome-dsh-plugins:L376@031bf93f6995	Interop & migration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+MichengAI/dsh-codex-ui	dshworks/awesome-dsh-plugins:L377@031bf93f6995	Interop & migration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Microqian2th/dsh-codex-effort-slider	dshworks/awesome-dsh-plugins:L378@031bf93f6995	Interop & migration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+JialaoLiu/dsh-baton	dshworks/awesome-dsh-plugins:L379@031bf93f6995	Interop & migration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+HanaAyane/dsh-reasoning-effort	dshworks/awesome-dsh-plugins:L380@031bf93f6995	Interop & migration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+keli-wen/cospan	dshworks/awesome-dsh-plugins:L381@031bf93f6995	Interop & migration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+scarletkc/Hatoba	dshworks/awesome-dsh-plugins:L382@031bf93f6995	Interop & migration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Devin-AXIS/jev-dsh-decision	dshworks/awesome-dsh-plugins:L383@031bf93f6995	Interop & migration	false	true	false	false	DIRECTORY_LINK_UNVERIFIED
+ZSeven-W/dsh-crew	dshworks/awesome-dsh-plugins:L384@031bf93f6995	Interop & migration	false	true	false	false	DIRECTORY_LINK_UNVERIFIED
+weijiafu14/pi2dsh	dshworks/awesome-dsh-plugins:L385@031bf93f6995	Interop & migration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+franksong2702/dsh-codex-connect	dshworks/awesome-dsh-plugins:L386@031bf93f6995	Interop & migration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Yuuyuko-uu/dsh-qq-link	dshworks/awesome-dsh-plugins:L387@031bf93f6995	Interop & migration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Lniosy/grok-bot-relay	dshworks/awesome-dsh-plugins:L388@031bf93f6995	Interop & migration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+xuzhougeng/ScientificFigureLibrary	dshworks/awesome-dsh-plugins:L389@031bf93f6995	Interop & migration	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+deepseek-ai/dsh-superagent-prototype	dshworks/awesome-dsh-plugins:L399@031bf93f6995	Channels & remote	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+doocs/md	dshworks/awesome-dsh-plugins:L400@031bf93f6995	Channels & remote	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+netease-youdao/LobsterAI	dshworks/awesome-dsh-plugins:L401@031bf93f6995	Channels & remote	true	true	false	false	DIRECTORY_LINK_UNVERIFIED
+Derpyu520/qq-bridge	dshworks/awesome-dsh-plugins:L402@031bf93f6995	Channels & remote	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+aureth-labs/dsh-aurabot-qq	dshworks/awesome-dsh-plugins:L403@031bf93f6995	Channels & remote	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+tencent-connect/dsh-qqbot	dshworks/awesome-dsh-plugins:L404@031bf93f6995	Channels & remote	true	false	false	true	DIRECTORY_LINK_UNVERIFIED
+xcisxc29/dsh-wechat	dshworks/awesome-dsh-plugins:L405@031bf93f6995	Channels & remote	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+YUsaltyfish/dsh-onebot-qq	dshworks/awesome-dsh-plugins:L406@031bf93f6995	Channels & remote	true	false	false	true	DIRECTORY_LINK_UNVERIFIED
+rlaope/deepseek-bot	dshworks/awesome-dsh-plugins:L407@031bf93f6995	Channels & remote	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zaofan-make/dsh-qqbot	dshworks/awesome-dsh-plugins:L408@031bf93f6995	Channels & remote	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+wenbin-wb/dsh-bridge	dshworks/awesome-dsh-plugins:L409@031bf93f6995	Channels & remote	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+MichengAI/dsh-im-connect	dshworks/awesome-dsh-plugins:L410@031bf93f6995	Channels & remote	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zhaohongxuan/dsh-weread	dshworks/awesome-dsh-plugins:L411@031bf93f6995	Channels & remote	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+pan17/dsh-wechat	dshworks/awesome-dsh-plugins:L412@031bf93f6995	Channels & remote	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Britneycode/dsh-fish-soul	dshworks/awesome-dsh-plugins:L413@031bf93f6995	Channels & remote	true	false	true	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/dsh-lark	dshworks/awesome-dsh-plugins:L414@031bf93f6995	Channels & remote	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+THEWOLFWALKER/dsh-notifier	dshworks/awesome-dsh-plugins:L415@031bf93f6995	Channels & remote	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+STARDUSTLC666/dsh-email	dshworks/awesome-dsh-plugins:L416@031bf93f6995	Channels & remote	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+hunmer/dsh-team-control	dshworks/awesome-dsh-plugins:L417@031bf93f6995	Channels & remote	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+adj18311/qq-bridge-plus	dshworks/awesome-dsh-plugins:L418@031bf93f6995	Channels & remote	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+AX1202/ax-feishu-bridge	dshworks/awesome-dsh-plugins:L419@031bf93f6995	Channels & remote	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zhuiyueya/dsh-im-gateway	dshworks/awesome-dsh-plugins:L420@031bf93f6995	Channels & remote	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+lqshow/dsh-wechat-studio	dshworks/awesome-dsh-plugins:L421@031bf93f6995;UnderleveledBuilder/awesome-social-media-skills:L131@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1817@0bb957772452	Channels & remote;全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	true	DIRECTORY_LINK_UNVERIFIED
+NoMindSama/qq-dsh-bridge	dshworks/awesome-dsh-plugins:L422@031bf93f6995	Channels & remote	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+amlyczz/dsh-lark-link	dshworks/awesome-dsh-plugins:L423@031bf93f6995	Channels & remote	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+lizi600jin/dsh-ensp	dshworks/awesome-dsh-plugins:L433@031bf93f6995	Notifications	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+chromoany/dsh-notify-me	dshworks/awesome-dsh-plugins:L434@031bf93f6995	Notifications	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Anchorite-no/dsh-zju-assistant	dshworks/awesome-dsh-plugins:L437@031bf93f6995	Notifications	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Dely0/dsh-personal-workbench	dshworks/awesome-dsh-plugins:L438@031bf93f6995	Notifications	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+BillCx330/dsh-plugin-notify-sounds	dshworks/awesome-dsh-plugins:L440@031bf93f6995	Notifications	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Airmetro/dsh-update-checker	dshworks/awesome-dsh-plugins:L442@031bf93f6995	Notifications	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+MarioZZJ/cc-notify-hooks	dshworks/awesome-dsh-plugins:L443@031bf93f6995	Notifications	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+S3K926/dsh-selfwake	dshworks/awesome-dsh-plugins:L444@031bf93f6995	Notifications	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+aishenkiki/dsh-go-exam-helper	dshworks/awesome-dsh-plugins:L445@031bf93f6995	Notifications	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+master1Sun/dsh-prompt-library	dshworks/awesome-dsh-plugins:L446@031bf93f6995	Notifications	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zxmqq1234/dsh-auto-retry	dshworks/awesome-dsh-plugins:L447@031bf93f6995	Notifications	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+610la/dsh-notification-center	dshworks/awesome-dsh-plugins:L448@031bf93f6995	Notifications	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Machine-126/dsh-alert-sound	dshworks/awesome-dsh-plugins:L449@031bf93f6995	Notifications	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ROYLeXJ/dsh-notify-tray	dshworks/awesome-dsh-plugins:L450@031bf93f6995	Notifications	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+xiaozhuyuqing/dsh-repeat-guard	dshworks/awesome-dsh-plugins:L451@031bf93f6995	Notifications	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ai-yukin/dsh-0-tools	dshworks/awesome-dsh-plugins:L453@031bf93f6995	Notifications	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+cryjkd/dsh-clawbot	dshworks/awesome-dsh-plugins:L454@031bf93f6995	Notifications	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+CAOGGL/dsh-ding	dshworks/awesome-dsh-plugins:L455@031bf93f6995	Notifications	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+slowhiring/dsh-github-ops	dshworks/awesome-dsh-plugins:L456@031bf93f6995	Notifications	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ly6170/dsh-messager	dshworks/awesome-dsh-plugins:L457@031bf93f6995	Notifications	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+superdesigndev/treg	dshworks/awesome-dsh-plugins:L467@031bf93f6995	Usage & cost	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+MeteorNOX/DeepSeek-Balance-Whale-Widget	dshworks/awesome-dsh-plugins:L468@031bf93f6995	Usage & cost	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+yzlin286-wq/Deepscient	dshworks/awesome-dsh-plugins:L469@031bf93f6995	Usage & cost	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+SeaOf0/dsh-redteam-model	dshworks/awesome-dsh-plugins:L470@031bf93f6995	Usage & cost	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+agentic-os-org/ANOLISA	dshworks/awesome-dsh-plugins:L472@031bf93f6995	Usage & cost	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dingminhua/dsh-connect-trae	dshworks/awesome-dsh-plugins:L474@031bf93f6995	Usage & cost	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Ychris12138/dsh-usage-stats	dshworks/awesome-dsh-plugins:L476@031bf93f6995	Usage & cost	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Aisland-SJL/dsh-usage	dshworks/awesome-dsh-plugins:L477@031bf93f6995	Usage & cost	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+FNOSP/fnos-dsh	dshworks/awesome-dsh-plugins:L478@031bf93f6995	Usage & cost	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+kenz1117/dsh-ui-usage-billing	dshworks/awesome-dsh-plugins:L479@031bf93f6995	Usage & cost	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+SuLiuCanYing/dsh-billing-statistics	dshworks/awesome-dsh-plugins:L480@031bf93f6995	Usage & cost	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+vibe-any/dsh-plugin-save-token	dshworks/awesome-dsh-plugins:L481@031bf93f6995	Usage & cost	false	true	false	false	DIRECTORY_LINK_UNVERIFIED
+Stormycry-cryp/dsh-AuthInOne	dshworks/awesome-dsh-plugins:L482@031bf93f6995	Usage & cost	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dclichang2022/dsh-green-meter	dshworks/awesome-dsh-plugins:L483@031bf93f6995	Usage & cost	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+regrevia/Oxrail	dshworks/awesome-dsh-plugins:L484@031bf93f6995	Usage & cost	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+feibi-mochi/deepseek-harness-control-center	dshworks/awesome-dsh-plugins:L485@031bf93f6995	Usage & cost	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+songoao25/dsh-bottom-info-bar	dshworks/awesome-dsh-plugins:L486@031bf93f6995	Usage & cost	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+yxxbc/dsh-balance-plugin	dshworks/awesome-dsh-plugins:L487@031bf93f6995	Usage & cost	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Lovenndme/dsh-profile-stats	dshworks/awesome-dsh-plugins:L488@031bf93f6995	Usage & cost	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+songoao25/dsh-chatgpt-sub	dshworks/awesome-dsh-plugins:L489@031bf93f6995	Usage & cost	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+jitianjiyan/dsh-auth-cookie-guard	dshworks/awesome-dsh-plugins:L490@031bf93f6995	Usage & cost	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+KurutoDenzeru/tersio	dshworks/awesome-dsh-plugins:L491@031bf93f6995	Usage & cost	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ZSeven-W/openpencil	dshworks/awesome-dsh-plugins:L501@031bf93f6995	Observability & evidence	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+oil-oil/dsh-oil-ui	dshworks/awesome-dsh-plugins:L502@031bf93f6995	Observability & evidence	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+01Virex/dsh-status-rotator	dshworks/awesome-dsh-plugins:L503@031bf93f6995	Observability & evidence	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+WforEvery/dsh-runtime-log	dshworks/awesome-dsh-plugins:L505@031bf93f6995	Observability & evidence	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+justlovemaki/PrismFlowAgent	dshworks/awesome-dsh-plugins:L506@031bf93f6995	Observability & evidence	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+wang1299/dsh-reforge	dshworks/awesome-dsh-plugins:L507@031bf93f6995	Observability & evidence	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+scarletkc/dsh-no-telemetry	dshworks/awesome-dsh-plugins:L508@031bf93f6995	Observability & evidence	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+thibautrey/multivibe	dshworks/awesome-dsh-plugins:L509@031bf93f6995	Observability & evidence	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+QinpanWan/dsh-harmonyos-pc	dshworks/awesome-dsh-plugins:L510@031bf93f6995	Observability & evidence	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+drscrewdriver/dsh-thinking-levels	dshworks/awesome-dsh-plugins:L511@031bf93f6995	Observability & evidence	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+braintrustdata/braintrust-sdk-javascript	dshworks/awesome-dsh-plugins:L512@031bf93f6995	Observability & evidence	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ZSeven-W/dsh-harbor	dshworks/awesome-dsh-plugins:L513@031bf93f6995	Observability & evidence	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+SenmuuuuW/dsh-whale-report	dshworks/awesome-dsh-plugins:L514@031bf93f6995	Observability & evidence	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+thePlannerIvan/planners-form	dshworks/awesome-dsh-plugins:L515@031bf93f6995	Observability & evidence	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+lizhiyao/oh-my-knowledge	dshworks/awesome-dsh-plugins:L516@031bf93f6995	Observability & evidence	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+klarkxy/dsh-spaces	dshworks/awesome-dsh-plugins:L518@031bf93f6995	Observability & evidence	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zzcyydshhh/comfy-png-inspector	dshworks/awesome-dsh-plugins:L519@031bf93f6995	Observability & evidence	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ryubyte/dsh-a2a	dshworks/awesome-dsh-plugins:L520@031bf93f6995	Observability & evidence	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Electricitysheep/dsh-tool-turbo	dshworks/awesome-dsh-plugins:L521@031bf93f6995	Observability & evidence	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+luxiu666/OmniOps	dshworks/awesome-dsh-plugins:L522@031bf93f6995	Observability & evidence	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Aik358/dsh-anchored-monitor	dshworks/awesome-dsh-plugins:L523@031bf93f6995	Observability & evidence	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ZSeven-W/dsh-browser	dshworks/awesome-dsh-plugins:L524@031bf93f6995	Observability & evidence	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ns-zzj/dsh-hos-scrcpy	dshworks/awesome-dsh-plugins:L525@031bf93f6995	Observability & evidence	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+OthmanAdi/planning-with-files	dshworks/awesome-dsh-plugins:L535@031bf93f6995	Safety & approvals	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Prism-Shadow/penguin-harness	dshworks/awesome-dsh-plugins:L536@031bf93f6995	Safety & approvals	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ADWMC/helm-d	dshworks/awesome-dsh-plugins:L537@031bf93f6995	Safety & approvals	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+GanyuanRan/Aegis	dshworks/awesome-dsh-plugins:L538@031bf93f6995	Safety & approvals	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+jackwener/DSH-Android	dshworks/awesome-dsh-plugins:L539@031bf93f6995	Safety & approvals	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+saya-ch/dsh-mobile	dshworks/awesome-dsh-plugins:L540@031bf93f6995	Safety & approvals	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+EverMind-AI/SkillCorpus	dshworks/awesome-dsh-plugins:L541@031bf93f6995	Safety & approvals	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Unclecheng-li/DeepSec	dshworks/awesome-dsh-plugins:L543@031bf93f6995	Safety & approvals	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+xiaods/k8e	dshworks/awesome-dsh-plugins:L544@031bf93f6995	Safety & approvals	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+superj0107/dsh-pojia	dshworks/awesome-dsh-plugins:L545@031bf93f6995	Safety & approvals	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+lingsmallcode/dshgo-purge	dshworks/awesome-dsh-plugins:L546@031bf93f6995	Safety & approvals	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+NanmiCoder/dsh-auto-mode	dshworks/awesome-dsh-plugins:L548@031bf93f6995	Safety & approvals	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+JingHao-Leon/dsh-alpha-desk	dshworks/awesome-dsh-plugins:L549@031bf93f6995	Safety & approvals	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Akimiya-z/codex-guard	dshworks/awesome-dsh-plugins:L551@031bf93f6995	Safety & approvals	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+moon09300731/dsh-approval-gate	dshworks/awesome-dsh-plugins:L552@031bf93f6995	Safety & approvals	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+fyjgtddco/DSH-SW-and-CAD	dshworks/awesome-dsh-plugins:L553@031bf93f6995	Safety & approvals	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+kanneiren/dsh-network-settings	dshworks/awesome-dsh-plugins:L554@031bf93f6995	Safety & approvals	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PensiveFei/dsh-secure-audit	dshworks/awesome-dsh-plugins:L556@031bf93f6995	Safety & approvals	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+IceApriler/dsh-remote-mobile	dshworks/awesome-dsh-plugins:L559@031bf93f6995	Safety & approvals	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+agentrq/agentrq	dshworks/awesome-dsh-plugins:L570@031bf93f6995	Plugin managers & stores	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+XDTrees/dsh-xdpool	dshworks/awesome-dsh-plugins:L571@031bf93f6995	Plugin managers & stores	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+LivXue/dsh-plugin-shop	dshworks/awesome-dsh-plugins:L572@031bf93f6995;dshworks/awesome-dsh-plugins:L573@031bf93f6995	Plugin managers & stores	false	true	false	false	DIRECTORY_LINK_UNVERIFIED
+bruc3van/awesome-dsh-plugin-pro	dshworks/awesome-dsh-plugins:L575@031bf93f6995	Plugin managers & stores	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+vb2250158/RabiRoute	dshworks/awesome-dsh-plugins:L576@031bf93f6995	Plugin managers & stores	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Dominic789654/awesome-deepseek-harness	dshworks/awesome-dsh-plugins:L577@031bf93f6995	Plugin managers & stores	false	true	false	false	DIRECTORY_LINK_UNVERIFIED
+MichengAI/dsh-archive-manager	dshworks/awesome-dsh-plugins:L578@031bf93f6995	Plugin managers & stores	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+evaldock-account/dsh-top100	dshworks/awesome-dsh-plugins:L579@031bf93f6995	Plugin managers & stores	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+polang233/dsh-plugin-index	dshworks/awesome-dsh-plugins:L580@031bf93f6995	Plugin managers & stores	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+imsai-sh/awesome-deepseek-harness-plugins	dshworks/awesome-dsh-plugins:L581@031bf93f6995	Plugin managers & stores	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zhu1090093659/dsh-trading	dshworks/awesome-dsh-plugins:L582@031bf93f6995	Plugin managers & stores	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ccch1mneyyy/dsh-go-market	dshworks/awesome-dsh-plugins:L583@031bf93f6995	Plugin managers & stores	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+pax-beehive/dsh-hub-cli	dshworks/awesome-dsh-plugins:L584@031bf93f6995	Plugin managers & stores	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+awesome-dsh-plugin/dsh-find-plugin	dshworks/awesome-dsh-plugins:L585@031bf93f6995	Plugin managers & stores	false	true	false	false	DIRECTORY_LINK_UNVERIFIED
+Vladimir-Human/ru-marketplace-mcp	dshworks/awesome-dsh-plugins:L586@031bf93f6995	Plugin managers & stores	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+2BingLing/dsh-market	dshworks/awesome-dsh-plugins:L587@031bf93f6995	Plugin managers & stores	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+jaccen/Awesome-Gaussian-Skills	dshworks/awesome-dsh-plugins:L588@031bf93f6995	Plugin managers & stores	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+bradeGithub/DSH-Plugins-Marketplace	dshworks/awesome-dsh-plugins:L589@031bf93f6995	Plugin managers & stores	false	true	false	false	DIRECTORY_LINK_UNVERIFIED
+duhu2000/dsh-mcp-connector	dshworks/awesome-dsh-plugins:L591@031bf93f6995	Plugin managers & stores	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PKUfudawei/dsh-capability-menu	dshworks/awesome-dsh-plugins:L592@031bf93f6995	Plugin managers & stores	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+alibaba-damo-academy/yugoo-design	dshworks/awesome-dsh-plugins:L593@031bf93f6995	Plugin managers & stores	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ZSeven-W/dsh-ios	dshworks/awesome-dsh-plugins:L606@031bf93f6995	Developer tools	false	true	false	false	DIRECTORY_LINK_UNVERIFIED
+ZSeven-W/dsh-android	dshworks/awesome-dsh-plugins:L607@031bf93f6995	Developer tools	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+FylarOpen/dsh-fylar-office-editor	dshworks/awesome-dsh-plugins:L608@031bf93f6995	Developer tools	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+wm-1688/dsh-workbench	dshworks/awesome-dsh-plugins:L609@031bf93f6995	Developer tools	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+paipiange/gongzuotai	dshworks/awesome-dsh-plugins:L610@031bf93f6995	Developer tools	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+FeatherHunter/dsh-prompt	dshworks/awesome-dsh-plugins:L611@031bf93f6995	Developer tools	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+LayneChai/superpowers-dsh	dshworks/awesome-dsh-plugins:L612@031bf93f6995	Developer tools	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+linhut/gongwen-skill	dshworks/awesome-dsh-plugins:L613@031bf93f6995	Developer tools	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+bugmaker2/dsh-plugin-template	dshworks/awesome-dsh-plugins:L614@031bf93f6995	Developer tools	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+hyzyn/dsh-plugin-kit	dshworks/awesome-dsh-plugins:L615@031bf93f6995	Developer tools	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+fishzjp/qa-skills	dshworks/awesome-dsh-plugins:L616@031bf93f6995	Developer tools	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+everettjf/dsh-ios	dshworks/awesome-dsh-plugins:L618@031bf93f6995	Developer tools	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+huiliyi37/oh-my-tianshu	dshworks/awesome-dsh-plugins:L619@031bf93f6995	Developer tools	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+futrime/webdsh	dshworks/awesome-dsh-plugins:L620@031bf93f6995	Developer tools	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+naodeng/dsh-qa	dshworks/awesome-dsh-plugins:L621@031bf93f6995	Developer tools	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+FeatherHunter/ilife	dshworks/awesome-dsh-plugins:L622@031bf93f6995	Developer tools	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+alpacachen/dsh-kanban	dshworks/awesome-dsh-plugins:L623@031bf93f6995	Developer tools	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+MichaelShii/dsh-plugin-teamflow	dshworks/awesome-dsh-plugins:L625@031bf93f6995	Developer tools	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+TFboy1/dsh-minecraft-ui	dshworks/awesome-dsh-plugins:L626@031bf93f6995	Developer tools	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Tencent/WeKnora	dshworks/awesome-dsh-plugins:L637@031bf93f6995	Knowledge & research	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dataelement/bisheng	dshworks/awesome-dsh-plugins:L638@031bf93f6995	Knowledge & research	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+himovo/movo	dshworks/awesome-dsh-plugins:L639@031bf93f6995	Knowledge & research	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+automagik-si/genie	dshworks/awesome-dsh-plugins:L642@031bf93f6995	Knowledge & research	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+regrevia/Envoy	dshworks/awesome-dsh-plugins:L643@031bf93f6995	Knowledge & research	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Astro-Han/pawwork	dshworks/awesome-dsh-plugins:L644@031bf93f6995	Knowledge & research	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Loping151/dsh-nekowhale-stickers	dshworks/awesome-dsh-plugins:L646@031bf93f6995	Knowledge & research	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+DKKD13/dsh-finance	dshworks/awesome-dsh-plugins:L647@031bf93f6995	Knowledge & research	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Lain-in-coding/dsh-grok-search	dshworks/awesome-dsh-plugins:L648@031bf93f6995	Knowledge & research	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+joeseesun/qiaomu-ui-learn-dsh	dshworks/awesome-dsh-plugins:L649@031bf93f6995	Knowledge & research	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+hancao97/hanai-investment-dsh	dshworks/awesome-dsh-plugins:L650@031bf93f6995	Knowledge & research	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+sysevol-ai/CodeNib	dshworks/awesome-dsh-plugins:L651@031bf93f6995	Knowledge & research	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Derek-Y-JQ/knowledge-galaxy	dshworks/awesome-dsh-plugins:L652@031bf93f6995	Knowledge & research	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+yang0/dsh-handraw-style	dshworks/awesome-dsh-plugins:L653@031bf93f6995	Knowledge & research	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Vncntvx/dsh-zotero	dshworks/awesome-dsh-plugins:L654@031bf93f6995	Knowledge & research	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+STARDUSTLC666/dsh-ppt	dshworks/awesome-dsh-plugins:L656@031bf93f6995	Knowledge & research	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PensiveFei/deep-read-summarize	dshworks/awesome-dsh-plugins:L657@031bf93f6995	Knowledge & research	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+wxkingstar/SpecFusion	dshworks/awesome-dsh-plugins:L658@031bf93f6995	Knowledge & research	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+HTian-qwq/prts-terrarchive	dshworks/awesome-dsh-plugins:L659@031bf93f6995	Knowledge & research	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+HKUSTDial/DeepSeek-Ducktor	dshworks/awesome-dsh-plugins:L660@031bf93f6995	Knowledge & research	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PC2005-cloud/dsh-pet	dshworks/awesome-dsh-plugins:L671@031bf93f6995	Fun	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+flizzywine/dsh-tavern	dshworks/awesome-dsh-plugins:L672@031bf93f6995	Fun	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ZSeven-W/dsh-game-studio	dshworks/awesome-dsh-plugins:L673@031bf93f6995	Fun	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Alterssss/dsh-bili-whale	dshworks/awesome-dsh-plugins:L674@031bf93f6995	Fun	true	false	false	true	DIRECTORY_LINK_UNVERIFIED
+wzc520pyfm/gen-ai-pose-image	dshworks/awesome-dsh-plugins:L675@031bf93f6995	Fun	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+yyh-001/dsh-meme	dshworks/awesome-dsh-plugins:L677@031bf93f6995	Fun	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Fanqi89/dsh-craft-anything	dshworks/awesome-dsh-plugins:L678@031bf93f6995	Fun	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+WYH66666666/DSH-Transparent-UI-Plugin	dshworks/awesome-dsh-plugins:L679@031bf93f6995	Fun	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Ayase34/gal-view	dshworks/awesome-dsh-plugins:L683@031bf93f6995	Fun	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+LeeRolling/dsh-boot-suite	dshworks/awesome-dsh-plugins:L684@031bf93f6995	Fun	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+frostming/dsh-hongguo	dshworks/awesome-dsh-plugins:L685@031bf93f6995	Fun	false	true	false	false	DIRECTORY_LINK_UNVERIFIED
+universe-st/dsh-game-material-master	dshworks/awesome-dsh-plugins:L686@031bf93f6995	Fun	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Rosynb666/dsh-whale-catch	dshworks/awesome-dsh-plugins:L687@031bf93f6995	Fun	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+louke6572/dsh-Dfy	dshworks/awesome-dsh-plugins:L688@031bf93f6995	Fun	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Andersen216/dsh-whale-girl-live2d	dshworks/awesome-dsh-plugins:L689@031bf93f6995	Fun	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Kaalia0912/dsh-whale-musume-persona	dshworks/awesome-dsh-plugins:L690@031bf93f6995	Fun	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+NorthGateChat/dsh-think-game	dshworks/awesome-dsh-plugins:L691@031bf93f6995	Fun	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+cloudoyx/any-audio	dshworks/awesome-dsh-plugins:L692@031bf93f6995	Fun	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+PolinniZhong/dsh-personal-center	dshworks/awesome-dsh-plugins:L693@031bf93f6995	Fun	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+A8Chann/dsh-pet-live2d	dshworks/awesome-dsh-plugins:L694@031bf93f6995	Fun	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+gychen-NJU/dsh-game-daily	dshworks/awesome-dsh-plugins:L695@031bf93f6995	Fun	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+T-Auto/dsh-ops	dshworks/awesome-dsh-plugins:L709@031bf93f6995	Bundles	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+slow-stack/mneme	dshworks/awesome-dsh-plugins:L714@031bf93f6995	Bundles	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+seriousz158/dsh-memory	dshworks/awesome-dsh-plugins:L716@031bf93f6995	Bundles	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Awu12277/dsh-stock-watch	dshworks/awesome-dsh-plugins:L718@031bf93f6995	Bundles	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Tkingxiao/dsh-any-background	dshworks/awesome-dsh-plugins:L719@031bf93f6995	Bundles	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+STARDUSTLC666/dsh-remotion	dshworks/awesome-dsh-plugins:L720@031bf93f6995	Bundles	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+UNLINEARITY/dsh-code	dshworks/awesome-dsh-plugins:L721@031bf93f6995	Bundles	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+STARDUSTLC666/dsh-hyperframes	dshworks/awesome-dsh-plugins:L722@031bf93f6995	Bundles	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+liustack/pptwise	dshworks/awesome-dsh-plugins:L724@031bf93f6995	Bundles	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+YELEBAI/dsh-plugin-marketplace	dshworks/awesome-dsh-plugins:L725@031bf93f6995	Bundles	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+memorax-ai/dsh-harmony	dshworks/awesome-dsh-plugins:L726@031bf93f6995	Bundles	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+huliux/dsh-asr-plugin	dshworks/awesome-dsh-plugins:L727@031bf93f6995	Bundles	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+majiayu000/dsh-desk	dshworks/awesome-dsh-plugins:L728@031bf93f6995	Bundles	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+omdsh-dev/stent	dshworks/awesome-dsh-plugins:L729@031bf93f6995	Bundles	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+morluto/rea	dshworks/awesome-dsh-plugins:L739@031bf93f6995	Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+openclaw/openclaw	dshworks/awesome-dsh-plugins:L740@031bf93f6995	Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+affaan-m/ECC	dshworks/awesome-dsh-plugins:L741@031bf93f6995	Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+paperclipai/paperclip	dshworks/awesome-dsh-plugins:L742@031bf93f6995	Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+mvanhorn/last30days-skill	dshworks/awesome-dsh-plugins:L743@031bf93f6995;UnderleveledBuilder/awesome-social-media-skills:L1281@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1831@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1833@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1835@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1845@0bb957772452	Skills;选题、热点和数据分析;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+ruvnet/ruflo	dshworks/awesome-dsh-plugins:L744@031bf93f6995	Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+rohitg00/ai-engineering-from-scratch	dshworks/awesome-dsh-plugins:L745@031bf93f6995	Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+mem0ai/mem0	dshworks/awesome-dsh-plugins:L746@031bf93f6995	Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+yikart/AiToEarn	dshworks/awesome-dsh-plugins:L747@031bf93f6995;UnderleveledBuilder/awesome-social-media-skills:L1775@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1813@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1815@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1817@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1819@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1821@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1827@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1831@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1833@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1835@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1837@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1839@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1841@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1843@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1847@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1858@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1862@0bb957772452	Skills;相关开源平台（完整应用，不是 skill）;按平台查找;做小红书有哪些好用的 skill？;有写公众号文章、排版和发布的 skill 吗？	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+walkinglabs/learn-harness-engineering	dshworks/awesome-dsh-plugins:L748@031bf93f6995	Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+titanwings/distilly	dshworks/awesome-dsh-plugins:L749@031bf93f6995	Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+EveryInc/compound-engineering-plugin	dshworks/awesome-dsh-plugins:L750@031bf93f6995	Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+nocobase/nocobase	dshworks/awesome-dsh-plugins:L751@031bf93f6995	Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+NVIDIA/NemoClaw	dshworks/awesome-dsh-plugins:L752@031bf93f6995	Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+wanshuiyin/Auto-claude-code-research-in-sleep	dshworks/awesome-dsh-plugins:L753@031bf93f6995	Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+nexu-io/openmotion	dshworks/awesome-dsh-plugins:L754@031bf93f6995;UnderleveledBuilder/awesome-social-media-skills:L495@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1813@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1833@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1835@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1837@0bb957772452	Skills;排版、封面配图和短视频;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+anbeime/skill	dshworks/awesome-dsh-plugins:L755@031bf93f6995	Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+plastic-labs/honcho	dshworks/awesome-dsh-plugins:L756@031bf93f6995	Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+agentscope-ai/agentscope-java	dshworks/awesome-dsh-plugins:L757@031bf93f6995	Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+foryourhealth111-pixel/Vibe-Skills	dshworks/awesome-dsh-plugins:L758@031bf93f6995	Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Alisa0808/vox-director	dshworks/awesome-dsh-plugins:L759@031bf93f6995	Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+sopaco/deepwiki-rs	dshworks/awesome-dsh-plugins:L760@031bf93f6995	Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Tiger3807861189/J-Space-Cognition-Suite	dshworks/awesome-dsh-plugins:L761@031bf93f6995	Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+gridaco/grida	dshworks/awesome-dsh-plugins:L762@031bf93f6995	Skills	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Jesseovo/last30days-skill-cn	dshworks/awesome-dsh-plugins:L763@031bf93f6995;UnderleveledBuilder/awesome-social-media-skills:L1293@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1813@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1815@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1817@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1821@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1823@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1825@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1829@0bb957772452	Skills;选题、热点和数据分析;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dshworks/awesome-dsh-themes	dshworks/awesome-dsh-plugins:L769@031bf93f6995	Themes	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+amplifthq/oh-my-dsh	dshworks/awesome-dsh-plugins:L783@031bf93f6995	Tools	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zhn1100/dsh-forge	dshworks/awesome-dsh-plugins:L784@031bf93f6995	Tools	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+dshworks/howto-dsh	dshworks/awesome-dsh-plugins:L812@031bf93f6995	Field notes	false	false	false	false	DIRECTORY_LINK_UNVERIFIED
+JimLiu/baoyu-skills	UnderleveledBuilder/awesome-social-media-skills:L55@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1813@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1817@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1823@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1831@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1862@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找;有写公众号文章、排版和发布的 skill 吗？	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+imraywang/wewrite	UnderleveledBuilder/awesome-social-media-skills:L57@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1813@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1817@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Jakeschincariol/instagram-agent-skill	UnderleveledBuilder/awesome-social-media-skills:L59@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1837@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Jakeschincariol/youtube-agent-skill	UnderleveledBuilder/awesome-social-media-skills:L61@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1833@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+sergebulaev/linkedin-skills	UnderleveledBuilder/awesome-social-media-skills:L63@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1839@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+mcncarl/yichen-skills	UnderleveledBuilder/awesome-social-media-skills:L65@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1813@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1815@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1817@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1831@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	true	false	false	DIRECTORY_LINK_UNVERIFIED
+charlie947/social-media-skills	UnderleveledBuilder/awesome-social-media-skills:L67@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1837@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1839@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1849@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Jakeschincariol/linkedin-agent-skill	UnderleveledBuilder/awesome-social-media-skills:L69@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1839@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Xiangyu-CAS/xiaohongshu-ops-skill	UnderleveledBuilder/awesome-social-media-skills:L71@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1813@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+SpaceZephyr/creator-buddy	UnderleveledBuilder/awesome-social-media-skills:L73@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1813@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1815@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1817@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1821@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+tsingyuai/growth-lab	UnderleveledBuilder/awesome-social-media-skills:L75@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1813@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1815@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1821@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1823@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1825@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1827@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+sergebulaev/instagram-skills	UnderleveledBuilder/awesome-social-media-skills:L77@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1837@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+AgriciDaniel/claude-youtube	UnderleveledBuilder/awesome-social-media-skills:L79@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1833@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Hao0321/claude-skill-social-post	UnderleveledBuilder/awesome-social-media-skills:L81@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1831@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1837@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1841@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1843@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+aiworkskills/wechat-article-skills	UnderleveledBuilder/awesome-social-media-skills:L83@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1817@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+yanhua1010/self-media-content-workflow	UnderleveledBuilder/awesome-social-media-skills:L85@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1813@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1815@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1817@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1819@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1833@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+blacktwist/social-media-skills	UnderleveledBuilder/awesome-social-media-skills:L87@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1831@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1835@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1837@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1839@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1841@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1843@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1847@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Ootto-AI/claude-content-skills	UnderleveledBuilder/awesome-social-media-skills:L89@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1837@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+social-media-skills/skills	UnderleveledBuilder/awesome-social-media-skills:L91@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1831@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1833@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1835@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1837@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1839@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1841@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1843@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1847@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+imraywang/rayskills	UnderleveledBuilder/awesome-social-media-skills:L93@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1817@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1831@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+BND-1/wechat_article_skills	UnderleveledBuilder/awesome-social-media-skills:L95@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1817@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+jiji262/wechat-publisher	UnderleveledBuilder/awesome-social-media-skills:L97@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1817@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	true	DIRECTORY_LINK_UNVERIFIED
+stevenflanagan1/social-ai-team	UnderleveledBuilder/awesome-social-media-skills:L99@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1831@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1835@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1837@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1839@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1841@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1843@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+OrangeViolin/content-pipeline	UnderleveledBuilder/awesome-social-media-skills:L101@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1813@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1817@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+wenziai/wenzi-xiaohongshu-workflow	UnderleveledBuilder/awesome-social-media-skills:L103@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1813@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+sergebulaev/x-skills	UnderleveledBuilder/awesome-social-media-skills:L105@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1831@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+sergebulaev/tiktok-skills	UnderleveledBuilder/awesome-social-media-skills:L107@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1835@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+sergebulaev/facebook-skills	UnderleveledBuilder/awesome-social-media-skills:L109@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1843@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+adsorgcn/WorkBuddy	UnderleveledBuilder/awesome-social-media-skills:L111@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1817@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1831@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+843645440/wechat-skill	UnderleveledBuilder/awesome-social-media-skills:L113@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1817@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+sergebulaev/youtube-skills	UnderleveledBuilder/awesome-social-media-skills:L115@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1833@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+IanShaw027/wemp-operator	UnderleveledBuilder/awesome-social-media-skills:L117@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1817@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+lukaizj/gzh-article-pipeline	UnderleveledBuilder/awesome-social-media-skills:L119@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1817@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+sergebulaev/threads-skills	UnderleveledBuilder/awesome-social-media-skills:L121@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1841@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+solar-luna/Fully-automatic-article-generation-skill	UnderleveledBuilder/awesome-social-media-skills:L123@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1813@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1817@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+jackbauerxu/workbuddy-xhs-skills	UnderleveledBuilder/awesome-social-media-skills:L125@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1813@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+hekaixin66-sketch/libra-skill	UnderleveledBuilder/awesome-social-media-skills:L127@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1813@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+Upload-Post/upload-post-larry-marketing-skill	UnderleveledBuilder/awesome-social-media-skills:L129@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1835@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1837@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+554022647henry-boop/xhs-ai-workflow	UnderleveledBuilder/awesome-social-media-skills:L133@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1813@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+LDJ-creat/MediaManager	UnderleveledBuilder/awesome-social-media-skills:L135@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1813@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1817@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+jhwreal/wechat-article-pipeline-skill	UnderleveledBuilder/awesome-social-media-skills:L137@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1813@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1817@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1829@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+caodoris471/self-media-content-base	UnderleveledBuilder/awesome-social-media-skills:L139@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1813@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1815@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1819@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1821@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1827@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+annapodobrazhnykh/reels-kit	UnderleveledBuilder/awesome-social-media-skills:L141@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1831@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1833@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1837@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+shiker1996/wechat-editroom	UnderleveledBuilder/awesome-social-media-skills:L143@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1813@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1817@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+social-media-skills/instagram-skill	UnderleveledBuilder/awesome-social-media-skills:L145@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1837@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+zizhanovo/doubaoya-community	UnderleveledBuilder/awesome-social-media-skills:L147@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1813@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1815@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1817@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+matt-j-penny/ai-video-marketing	UnderleveledBuilder/awesome-social-media-skills:L149@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1833@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1835@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1837@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+XuHo-IT/Content-Agent-Kit	UnderleveledBuilder/awesome-social-media-skills:L151@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1833@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1835@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1837@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1843@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
+vincentventalon/my-claude-skills	UnderleveledBuilder/awesome-social-media-skills:L153@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1835@0bb957772452;UnderleveledBuilder/awesome-social-media-skills:L1837@0bb957772452	全流程运营：选题 → 创作 → 发布 → 复盘;按平台查找	true	false	false	false	DIRECTORY_LINK_UNVERIFIED
