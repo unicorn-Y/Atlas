@@ -43,3 +43,11 @@
 - 当前没有开展第三方账号实际操作、Windows/Android 端到端验收、Atlas 源码修改、第三方代码合并。
 - 优先复用成熟开源机制和官方授权接口；适配器、目录和 fork 去重，保留功能差异；导入代码前核对许可。记录公开项目，不包含账号、密钥、对话数据或其他私人信息。
 - 不把 mock、声明、导入成功或开发者演示算作 Atlas 已具备的能力。研究完成后按真实 target、operation、backend、验证证据记账。
+
+## 持续更新：第二批
+
+- [batch-02-findings.md](batch-02-findings.md)：OpenCLI、ATP、Catbus 的深入源码核验与 Atlas 吸收建议。
+- [batch-02-source-evidence.tsv](batch-02-source-evidence.tsv)：22 个读取区间、21 个文件、2975 行返回内容。
+- [batch-02-new-candidates.tsv](batch-02-new-candidates.tsv)：新增 11 条候选（AC-083—AC-093）。
+
+截至第二批累计 93 条研究记录。初始归档的 82 条统计保持不变，第二批另附，避免混淆文档级线索与源码证据。
