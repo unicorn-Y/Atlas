@@ -1,0 +1,23 @@
+repo	path	requested_start_line	requested_end_line	returned_lines	blob_sha	evidence_type	finding	source_url
+jackwener/opencli	src/registry.ts	1	240	240	125165f959915bd8080fd776a943bdc6d0a1f003	SOURCE	策略枚举、命令注册、读写描述、来源优先级、会话和运行模式。	https://github.com/jackwener/opencli/blob/HEAD/src/registry.ts#L1
+jackwener/opencli	src/adapter-loader.ts	1	180	60	dc034a1d7b0a9ea546ac1e93c0f251ccae998997	SOURCE	延迟加载及模块版本管理；按 manifest 对照加载。	https://github.com/jackwener/opencli/blob/HEAD/src/adapter-loader.ts#L1
+jackwener/opencli	src/execution.ts	1	220	220	25ccbe2be22bb8038b2ac6bcf460b6c65c4e9f82	SOURCE	执行入口、浏览器依赖、运行设置及会话选择；区分直接执行和浏览器路径。	https://github.com/jackwener/opencli/blob/HEAD/src/execution.ts#L1
+jackwener/opencli	src/browser/bridge.ts	1	150	69	6f9443474f0f110fce25f22a2cfe96a4b15d5db2	SOURCE	浏览器扩展桥接与 daemon 调用接口。	https://github.com/jackwener/opencli/blob/HEAD/src/browser/bridge.ts#L1
+jackwener/opencli	src/commands/adapter.ts	1	160	160	02b077a7fad3cf81bf4ac01fbb3611ea4bef00d4	SOURCE	用户 adapter 的管理、依赖扫描与覆盖入口。	https://github.com/jackwener/opencli/blob/HEAD/src/commands/adapter.ts#L1
+jackwener/opencli	docs/developer/yaml-adapter.md	1	80	5	d3f76f41609824041c38303cecd0ac165d0eca4c	DOC	当前上游明确标为 deprecated，推荐 TypeScript cli() API。	https://github.com/jackwener/opencli/blob/HEAD/docs/developer/yaml-adapter.md#L1
+jackwener/opencli	docs/design/browser-agent-runtime.md	1	180	179	f0618ec2d3843765f8a78dfecfe9bb089207e917	DOC	设计文档描述浏览器 runtime、AX 引用与真实 CDP 输入；不是运行验收。	https://github.com/jackwener/opencli/blob/HEAD/docs/design/browser-agent-runtime.md#L1
+cv-cat/catbus	src/core/vocab.ts	1	190	190	65f9fce41718c66835600dadef0a2d96a2ccab53	SOURCE	规范资源/操作词汇及输出结构。	https://github.com/cv-cat/catbus/blob/HEAD/src/core/vocab.ts#L1
+cv-cat/catbus	src/cli/commands/platforms.ts	1	130	25	2e7b05eb384749b37692a62962da8025cce5a415	SOURCE	输出平台、终端、操作支持状态及 upstream。	https://github.com/cv-cat/catbus/blob/HEAD/src/cli/commands/platforms.ts#L1
+WindustH/atp	crates/atp-core/src/lib.rs	1	140	64	2f4af3532f645432068fba2b6824fa23b3b6b6c9	SOURCE	核心 crate 模块边界及导出。	https://github.com/WindustH/atp/blob/HEAD/crates/atp-core/src/lib.rs#L1
+jackwener/opencli	src/capabilityRouting.ts	1	150	55	c98e5093fa0427e5c828d151e84d34e03a5f45c5	SOURCE	根据策略和浏览器依赖决定是否需要浏览器。	https://github.com/jackwener/opencli/blob/HEAD/src/capabilityRouting.ts#L1
+jackwener/opencli	src/site-slots.ts	1	180	180	9a67a1ef99c64fb7cb9d1fe98d693f69c1c22ac8	SOURCE	以 contextId/site 分配站点槽位，单槽队列、热 tab、租约。	https://github.com/jackwener/opencli/blob/HEAD/src/site-slots.ts#L1
+jackwener/opencli	src/execution.ts	221	480	260	25ccbe2be22bb8038b2ac6bcf460b6c65c4e9f82	SOURCE	会话租约、运行超时、错误处理、trace；动作超时可能已发生，不能盲目重试。	https://github.com/jackwener/opencli/blob/HEAD/src/execution.ts#L221
+jackwener/opencli	src/browser/profile.ts	1	110	110	9d8f92dee85e56bec247039d827c5de8e3b620f5	SOURCE	浏览器 profile 选择和配置策略。	https://github.com/jackwener/opencli/blob/HEAD/src/browser/profile.ts#L1
+jackwener/opencli	src/browser/base-page.ts	1	170	170	5e6fa128fd0ba9da2c1d3400acd4cea0153550f8	SOURCE	IPage 共用抽象、AX 引用、真实输入；原生输入显式要求可见浏览器页面。	https://github.com/jackwener/opencli/blob/HEAD/src/browser/base-page.ts#L1
+WindustH/atp	crates/atp-core/src/platform/mod.rs	1	200	200	3a3949465f440cd04e03ebc89f3e748525f1903d	SOURCE	统一 Platform trait、默认 unsupported、EXTRA_READS。	https://github.com/WindustH/atp/blob/HEAD/crates/atp-core/src/platform/mod.rs#L1
+WindustH/atp	crates/atp-core/src/mcp/mod.rs	1	150	124	a5137e4d0300a0b0807fac5e186c32dfff66b7cb	SOURCE	MCP JSON-RPC 入口、按序处理、四工具文档、协议版本列表。	https://github.com/WindustH/atp/blob/HEAD/crates/atp-core/src/mcp/mod.rs#L1
+WindustH/atp	crates/atp-core/src/model/mod.rs	1	100	46	faeac4a70762144fa5527b7cbd2cbbfe1c08ebe7	SOURCE	核心数据模型导出。	https://github.com/WindustH/atp/blob/HEAD/crates/atp-core/src/model/mod.rs#L1
+cv-cat/catbus	src/platforms/bilibili/index.ts	1	160	160	6337d33842fdac9282b13e500dc12eb25a6fded2	SOURCE	Bilibili 分端能力表，部分操作 none；不能推断全量支持。	https://github.com/cv-cat/catbus/blob/HEAD/src/platforms/bilibili/index.ts#L1
+cv-cat/catbus	src/platforms/xhs/index.ts	1	160	118	8464e4e7014ea99a67ed6458d0bfefa7699fe771	SOURCE	小红书 web 发布及消息有映射，部分点赞/评论/收藏操作 none，app/pc 计划态。	https://github.com/cv-cat/catbus/blob/HEAD/src/platforms/xhs/index.ts#L1
+cv-cat/catbus	src/cli/dispatch.ts	1	170	170	39bb7d1e5709b03c12fe6beb36324f3978357dff	SOURCE	统一 CLI 分发、结果及错误处理。	https://github.com/cv-cat/catbus/blob/HEAD/src/cli/dispatch.ts#L1
+WindustH/atp	crates/atp-core/src/mcp/tools.rs	1	170	170	4e3966ab53ae2f47e49203113b3d644579eca21b	SOURCE	实际注册 platforms/help/read/run；read-only 移除 run，read 校验访问分类；限时命令处理。	https://github.com/WindustH/atp/blob/HEAD/crates/atp-core/src/mcp/tools.rs#L1
