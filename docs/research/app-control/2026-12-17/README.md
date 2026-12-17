@@ -69,3 +69,9 @@
 - [常用软件接入路线表](batch-05-common-app-routes.tsv)：按软件 ID 连接实际源文件、上游项目、官方文档，52 条源码区间关联、2 条项目文档、30 条官方文档、188 条文件树线索。
 - [816 项优先队列](batch-05-priority-queue.tsv)：258 个常用优先目标，其中 125 个已有本批路线记录；其余继续查。
 - [源码证据](batch-05-source-evidence.tsv)、[仓库清单](batch-05-repository-inventory.tsv)。候选来源与真实运行支持严格区分；后续使用 Atlas 最新代码判断原生吸收方式。
+
+## 第六批：补充日常办公、邮件、媒体、文件与浏览器
+
+- [第六批总览](batch-06-overview.md)；[常用软件缺口表](batch-06-common-app-gap-fill.tsv)；[源码证据](batch-06-source-evidence.tsv)；[仓库核验](batch-06-repository-inventory.tsv)。
+- 64 条记录、46 项软件，新增 33 个第五批未定位来源的目标；第五、六批软件 ID 并集 202（含待核线索），258 个常用优先目标中 150 个已有两批记录。
+- 33 份实际读取区间、5,843 返回行；补充 WPS 桌面、腾讯会议、QQ/网易邮箱、剪映、Everything、WinSCP、VLC、Photoshop、Firefox BiDi 等。证据仍非实机可用率。
