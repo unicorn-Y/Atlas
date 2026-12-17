@@ -1,0 +1,33 @@
+repo	path	blob_sha	url	status	inspection_boundary
+RooCodeInc/Roo-Code	LICENSE	302fa51c8a6e47ad20ae0092cc302a3af9f59107	https://github.com/RooCodeInc/Roo-Code/blob/main/LICENSE	Apache-2.0 字样；保留声明，逐文件核	仅读取根文件前35行；不代表所有文件/素材许可
+onlyliu1001/BaiJiaHaoSdk	LICENSE	261eeb9e9f8b2b4b0d119366dda99c6fd7d35c64	https://github.com/onlyliu1001/BaiJiaHaoSdk/blob/main/LICENSE	Apache-2.0 字样；保留声明，逐文件核	仅读取根文件前35行；不代表所有文件/素材许可
+janhq/jan	LICENSE	d614b967f4b5b3634dee1e659d9d2f076f458ae8	https://github.com/janhq/jan/blob/main/LICENSE	Apache-2.0 字样；保留声明，逐文件核	仅读取根文件前35行；不代表所有文件/素材许可
+immich-app/immich	LICENSE	94ae15a0fcbd45872c6d01efe11b6ed2a5746b37	https://github.com/immich-app/immich/blob/main/LICENSE	AGPL-3.0 字样；源码整合义务需核	仅读取根文件前35行；不代表所有文件/素材许可
+zulip/zulip	LICENSE	d645695673349e3947e8e5ae42332d0ac3164cd7	https://github.com/zulip/zulip/blob/main/LICENSE	Apache-2.0 字样；保留声明，逐文件核	仅读取根文件前35行；不代表所有文件/素材许可
+uuyc-team/uuremote-integration-guide	LICENSE	ee65daac0c563f470d6d7aa42f863be4169b4274	https://github.com/uuyc-team/uuremote-integration-guide/blob/main/LICENSE	MIT 字样；保留声明，逐文件核	仅读取根文件前35行；不代表所有文件/素材许可
+langflow-ai/langflow	LICENSE	ee3d6be71bdd1b5e4cc5b85da4a4aabc7bfe3347	https://github.com/langflow-ai/langflow/blob/main/LICENSE	MIT 字样；保留声明，逐文件核	仅读取根文件前35行；不代表所有文件/素材许可
+site-speed/M365-Copilot-Chat-Export-extension	LICENSE	7e9f48b1b1738f8ced1ac79821efe7d932483978	https://github.com/site-speed/M365-Copilot-Chat-Export-extension/blob/main/LICENSE	MIT 字样；保留声明，逐文件核	仅读取根文件前35行；不代表所有文件/素材许可
+AsamK/signal-cli	LICENSE	94a9ed024d3859793618152ea559a168bbcbb5e2	https://github.com/AsamK/signal-cli/blob/master/LICENSE	GPL-3.0 字样；源码整合义务需核	仅读取根文件前35行；不代表所有文件/素材许可
+huggingface/chat-ui	LICENSE	e44d8f5b79a0643c99977835611e1da9d08fc3cf	https://github.com/huggingface/chat-ui/blob/main/LICENSE	Apache-2.0 字样；保留声明，逐文件核	仅读取根文件前35行；不代表所有文件/素材许可
+Mintplex-Labs/anything-llm	LICENSE	cc42d1d080250fb38c47b81ed8f9fb1d64dc2965	https://github.com/Mintplex-Labs/anything-llm/blob/master/LICENSE	MIT 字样；保留声明，逐文件核	仅读取根文件前35行；不代表所有文件/素材许可
+kovidgoyal/calibre	LICENSE	f288702d2fa16d3cdf0035b15a9fcbc552cd88e7	https://github.com/kovidgoyal/calibre/blob/master/LICENSE	GPL-3.0 字样；源码整合义务需核	仅读取根文件前35行；不代表所有文件/素材许可
+excalidraw/excalidraw	LICENSE	8a844bc750a313db95d147bea9e4c9537b2cebc0	https://github.com/excalidraw/excalidraw/blob/master/LICENSE	MIT 字样；保留声明，逐文件核	仅读取根文件前35行；不代表所有文件/素材许可
+wzgrx/PureLive	LICENSE	29ebfa545f5580919a4e884d7014d7a3eb2df762	https://github.com/wzgrx/PureLive/blob/master/LICENSE	AGPL-3.0 字样；源码整合义务需核	仅读取根文件前35行；不代表所有文件/素材许可
+helitra/koreader-remote	LICENSE	f288702d2fa16d3cdf0035b15a9fcbc552cd88e7	https://github.com/helitra/koreader-remote/blob/main/LICENSE	GPL-3.0 字样；源码整合义务需核	仅读取根文件前35行；不代表所有文件/素材许可
+jitsi/handbook	LICENSE	0876215ce7226f601f3000a2a6e7be13ef8d2b41	https://github.com/jitsi/handbook/blob/master/LICENSE	Apache-2.0 字样；保留声明，逐文件核	仅读取根文件前35行；不代表所有文件/素材许可
+anyproto/docs	LICENSE	9238c8f9388066fe7cb3b308de35104bb3c9596b	https://github.com/anyproto/docs/blob/main/LICENSE	CC BY 4.0 文档；非软件许可	仅读取根文件前35行；不代表所有文件/素材许可
+photoprism/photoprism	LICENSE	aec49a5f5893be510eb31f1b31cd831988f66223	https://github.com/photoprism/photoprism/blob/develop/LICENSE	AGPL-3.0 字样；源码整合义务需核	仅读取根文件前35行；不代表所有文件/素材许可
+FlowiseAI/Flowise	LICENSE.md	68314426eaf58acf21727cdada2d8047797058e7	https://github.com/FlowiseAI/Flowise/blob/main/LICENSE.md	分区许可；具体目标文件需核	仅读取根文件前35行；不代表所有文件/素材许可
+xbmc/xbmc	LICENSE.md	645d86044a4f9030c15028385f7f942ea2f5b002	https://github.com/xbmc/xbmc/blob/master/LICENSE.md	GPL-2.0 字样；源码整合义务需核	仅读取根文件前35行；不代表所有文件/素材许可
+VKCOM/vk-api-schema	LICENSE	1afd517a7b23a7ff61c765ffce12f86af9200bbf	https://github.com/VKCOM/vk-api-schema/blob/master/LICENSE	MIT 字样；保留声明，逐文件核	仅读取根文件前35行；不代表所有文件/素材许可
+ACFUN-FOSS/ACLiveFrame				根许可未取到；不得直接复制	尝试 LICENSE/LICENSE.md/COPYING 未取到；不是无许可结论
+kuloutoussssss/social-auto-upload				根许可未取到；不得直接复制	尝试 LICENSE/LICENSE.md/COPYING 未取到；不是无许可结论
+doxxx/fdm-bridge				根许可未取到；不得直接复制	尝试 LICENSE/LICENSE.md/COPYING 未取到；不是无许可结论
+gantrol/Bing-Chat-Saver				根许可未取到；不得直接复制	尝试 LICENSE/LICENSE.md/COPYING 未取到；不是无许可结论
+yangyongzhen/dsh-article-publish				根许可未取到；不得直接复制	尝试 LICENSE/LICENSE.md/COPYING 未取到；不是无许可结论
+localsend/protocol				根许可未取到；不得直接复制	尝试 LICENSE/LICENSE.md/COPYING 未取到；不是无许可结论
+liuxucai/qq-publish-skill				根许可未取到；不得直接复制	尝试 LICENSE/LICENSE.md/COPYING 未取到；不是无许可结论
+duckmartians/HailuoAI_Automation				根许可未取到；不得直接复制	尝试 LICENSE/LICENSE.md/COPYING 未取到；不是无许可结论
+basecamp/bc-api				根许可未取到；不得直接复制	尝试 LICENSE/LICENSE.md/COPYING 未取到；不是无许可结论
+teambition/openapi-sdk-golang				根许可未取到；不得直接复制	尝试 LICENSE/LICENSE.md/COPYING 未取到；不是无许可结论
+startuga/game-manager				根许可未取到；不得直接复制	尝试 LICENSE/LICENSE.md/COPYING 未取到；不是无许可结论
