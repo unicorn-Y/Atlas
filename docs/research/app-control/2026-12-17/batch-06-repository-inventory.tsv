@@ -1,0 +1,41 @@
+repo	branch	license_metadata	tree_sha	returned_blobs	truncated	error
+microsoft/winget-cli	master	MIT	6fbe43b96503c669dbc4640806d6ef0067f65754	2951	false	
+microsoft/PowerToys	main	MIT	fbf2433428819b5f9b6f847b7161d95c2397332c	10076	false	
+GuanYixuan/pyJianYingDraft	main	Apache-2.0	1e228479dda361e312e85f6037002346cf6dca9a	77	false	
+voidtools/ES	main	MIT	8a88033f72bff11c1eebd35e51d6ed5c3caf8c22	59	false	
+mhammond/pywin32	main		04f8b126963061604db8023bb655f8e4f0c43b21	1778	false	
+GuanYixuan/pyCapCut	main		ec61408d9f039c4045f946370bb35746b89b2479	66	false	
+ip7z/7zip	main		d3296e39e1f1f92c7b41c0c3848e65640428d42d	1295	false	
+microsoft/Windows-driver-samples	main	MS-PL	bc620750290b6bd463a8168ade5e54255ab9cac7	3679	false	
+videolan/vlc	master	GPL-2.0	869d101b81cf53e07131acd1113e25ea4d16b5bd	5833	false	
+microsoft/Windows-classic-samples	main	NOASSERTION		0		
+obsproject/obs-websocket	master	GPL-2.0	920bef75e5f280ab8072e1b410ab75e7f4fd743d	182	false	
+aria2/aria2	master	GPL-2.0	9e7273583f83e881e3ec067b523ba88724088d2f	1393	false	
+AdobeDocs/uxp-premiere-pro	main	Apache-2.0	a377cbc1933d1fc4cdea10cc301ce86f6253d779	599	false	
+agalwood/Motrix	main	NOASSERTION	e3af54136a61c5ca9e7b88a615f7619e96c70c35	3298	false	
+AdobeDocs/uxp-photoshop	main	Apache-2.0	dcbb39cb372db3df55b48049386a34f64b5e65c4	666	false	
+notepad-plus-plus/notepad-plus-plus	master	NOASSERTION	4cd56911a064c2c96c14ceb65dc89bdf01b4611f	2497	false	
+obsproject/obs-studio	master	GPL-2.0	c7d09b945cc7dd2d7484a806ee3868b22cb9ab73	5272	false	
+microsoft/vscode	main	MIT		0		
+Stremio/stremio-shell	master	GPL-3.0	c3a8bcbf857d5569b6ae7444ead0dc0a0814888b	126	false	
+apache/openoffice	trunk	Apache-2.0		0		
+Tencent/BrowserSkill	main	MIT	dc2214ca02a1ca1bc9cd9bc5655b0904b7a99b20	1412	false	
+chromedp/chromedp	main	MIT	1c8f47d55984f286b06f754ecfa7775933c4dbe4	238	false	
+browser-use/browser-use	main	MIT	68dd14f0b5203a086dac0f50acee6b3322e4bd7f	149	false	
+jlesage/docker-handbrake	master	MIT	593e43af35a2a3430602527aea92d774b76b6484	43	false	
+spotipy-dev/spotipy	master	MIT	351d4223d0aa2f8417fb2d51c529f3564ecdc4dc	44	false	
+koush/scrypted	main	NOASSERTION	e5fe3d1d28dac6fddab3dd86584af85ac75ac800	1251	false	
+music-assistant/server	dev	Apache-2.0	730c7e0a7f26a924774d6834960602d011ce18cf	4147	false	
+wechaty/wechaty	main	Apache-2.0	fcfbf724cb9aba80d3aac2561db88134406f7a4a	739	false	
+mozilla/geckodriver	master	MPL-2.0	53fea8f49e6d34b752022a3bb4f3d5cedfbf7f73	6	false	
+foobnix/LibreraReader	master	NOASSERTION	8c3e2508f20bd06e0a47e565df29bcd1c023e6ca	3779	false	
+mailkit/MailKit						Error: metadata unavailable
+mscdex/node-imap	master	MIT	9918f08bc0bf5e3b0ed0e154fe98b3396e108606	19	false	
+nodemailer/nodemailer	master	NOASSERTION	392639b188d0a1a61cca58226b67f766bffc8ea0	186	false	
+OfflineIMAP/offlineimap3	master	NOASSERTION	0eac4e88b4e508eb815190f8e47c7289bbd32acd	177	false	
+anthropics/claude-code	main		6ddcb4a94cd8e65f335fa2f595f687e28b5d2922	3480	false	
+openai/codex	main	Apache-2.0	ad154261c00d36014c6224c2ccedfca0832681e0	11322	false	
+NousResearch/hermes-agent	main	NOASSERTION		0		
+anomalyco/opencode	dev	MIT		0		
+python/cpython	main	NOASSERTION	ce751b05b32efc405b355ab4a1d72e87abdbc8f3	5642	false	
+openclaw/openclaw	main	MIT		0		
