@@ -1,0 +1,8 @@
+requested_repo	group	error
+open-interpreter/open-interpreter	openapi-tools	GitHub API error 404: {"message":"Not Found","documentation_url":"https://docs.github.com/rest/repos/repos#get-a-repository","status":"404"}
+AgentDeskAI/agentdesk	cross-platform	GitHub API error 404: {"message":"Not Found","documentation_url":"https://docs.github.com/rest","status":"404"}
+dsh-external/dsh-browser	index-priority	Action completed.
+dsh-external/qqbot	index-priority	GitHub API error 404: {"message":"Not Found","documentation_url":"https://docs.github.com/rest/repos/repos#get-a-repository","status":"404"}
+dsh-external/dsh-weixin-bot	index-priority	GitHub API error 404: {"message":"Not Found","documentation_url":"https://docs.github.com/rest/repos/repos#get-a-repository","status":"404"}
+aureth-labs/dsh-aurabot-qq	index-priority	Action completed.
+PerryLink/dsh-wechat	index-priority	GitHub API error 404: {"message":"Not Found","documentation_url":"https://docs.github.com/rest/repos/repos#get-a-repository","status":"404"}
