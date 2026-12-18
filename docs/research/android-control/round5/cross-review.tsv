@@ -1,0 +1,5 @@
+方向	对象	发现/证据	处理	状态
+A→B	Freefall 与 py-scrcpy-client	固定七段：schema 7–26、MediaFrame.swift 3–20、session.py 452–490/729–768、platforms.py 12–27、scrcpy/core.py 142–163/229–249	改为 JPEG 后同 seq 元数据、Android 不冒充桌面；2.4/BGR24 不混配	已接受，静态复核
+B→C	四工具批准、回读与取消	四项退修：仅机主签发、竞态原子消耗、派发后采集、遮挡画面禁止出站	已写桥规范；验收 08–13 包括重放/切窗/断链/遮挡	已接受，设计复核
+C→A	许可与系统兼容	独立核 lamda LICENSE 1–7/DISCLAIMER 13–26、30–34，ZygiskNext 版权 33–45、LSPosed 59–63、acc 673–679、scrcpy virtual_display 52–76	MIT 与服务条款分开；真旁路与 ROM 未证；敏感组选仅许可或版权信息	通过，非真机结论
+B→整合	DeskDive 许可和 ddlx 子树	Cargo.toml 9 双许可；ddlx 内置 3.3.4 的 Apache 子树	纠正 metadata 单一 Apache 标签；不把版本同号当协议兼容	已修订
