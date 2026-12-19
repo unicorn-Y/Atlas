@@ -150,9 +150,11 @@ def sync_health(request: Request):
             since = row.get("hub_error_since")
             if row.get("hub_last_error") and since and time.time() - since > 600:
                 notices.append({"key": "hub:" + agent, "reason": "主脑超过 10 分钟未确认增量，仍有数据待补推", "action": "sync"})
-        db.conn.execute("CREATE TABLE IF NOT EXISTS cortex_journal_failures(day TEXT PRIMARY KEY)")
         yesterday = (datetime.now(TZ_CN).date() - timedelta(days=1)).isoformat()
-        if db.conn.execute("SELECT 1 FROM cortex_journal_failures WHERE day=?", (yesterday,)).fetchone():
+        has_jf = db.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='cortex_journal_failures'"
+        ).fetchone()
+        if has_jf and db.conn.execute("SELECT 1 FROM cortex_journal_failures WHERE day=?", (yesterday,)).fetchone():
             notices.append({"key": "journal:" + yesterday, "reason": "昨日日记生成失败", "action": "journal", "day": yesterday})
         return {"ok": True, **health, "notices": notices}
 

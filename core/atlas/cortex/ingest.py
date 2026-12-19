@@ -57,9 +57,8 @@ def run_sync(
                     added += 1
                     ev_total += ec
                     redacted_total += rc
-                    if added % 20 == 0:
-                        db.conn.commit()
-                        committed = (added, ev_total, redacted_total)
+                    db.conn.commit()
+                    committed = (added, ev_total, redacted_total)
                 db.conn.commit()
                 committed = (added, ev_total, redacted_total)
                 db.update_watermark(agent_name, source_path=source_path, status="ok")
