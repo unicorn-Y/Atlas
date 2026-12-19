@@ -28,6 +28,7 @@ import { HabitsView } from '../components/cortex/HabitsView';
 import { CortexSearchModal } from '../components/cortex/CortexSearchModal';
 import { WorldStateView } from '../components/cortex/WorldStateView';
 import { QuietNoticeBar } from '../components/cortex/QuietNoticeBar';
+import { SyncStatusDrawer, SyncStatusTrigger, useSyncStatus } from '../components/cortex/SyncStatusPanel';
 import '../components/cortex/cortex.css';
 
 type CortexTab = 'projects' | 'experience' | 'journal' | 'daily' | 'sessions' | 'habits' | 'legacy' | 'world';
@@ -52,6 +53,8 @@ export default function MemoryPage({
   const [health, setHealth] = useState<LiveHealthResponse | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [refreshNonce, setRefreshNonce] = useState(0);
+  const [statusOpen, setStatusOpen] = useState(false);
+  const syncStatus = useSyncStatus(connected, refreshNonce, apiBaseUrl);
   const [selectedSessionId, setSelectedSessionId] = useState('');
   const [highlightedSeq, setHighlightedSeq] = useState<number | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
@@ -174,6 +177,13 @@ export default function MemoryPage({
                 {health.totals.sessions} 场 · {health.totals.events.toLocaleString()} 条 · 脱敏 {health.totals.redactions}
               </span>
             )}
+            {connected && (
+              <SyncStatusTrigger
+                data={syncStatus.data}
+                open={statusOpen}
+                onToggle={() => setStatusOpen((v) => !v)}
+              />
+            )}
             <button
               type="button"
               className="btn btn-sm"
@@ -195,6 +205,17 @@ export default function MemoryPage({
             </button>
           </div>
         </header>
+        {connected && (
+          <SyncStatusDrawer
+            data={syncStatus.data}
+            open={statusOpen}
+            onNotify={onToast}
+            onRefresh={() => {
+              syncStatus.reload();
+              setRefreshNonce((n) => n + 1);
+            }}
+          />
+        )}
         {connected && <QuietNoticeBar key={apiBaseUrl} base={apiBaseUrl} refreshNonce={refreshNonce} onNotify={onToast} />}
 
         {!connected ? (

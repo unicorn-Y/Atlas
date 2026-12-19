@@ -51,7 +51,12 @@ def run_sync(
                     max_sessions=max_per_agent,
                 )
                 for sess in gen:
-                    ec, rc = db.upsert_session(sess, enqueue_push=bool(os.environ.get("ATLAS_CORTEX_HUB_URL")))
+                    try:
+                        ec, rc = db.upsert_session(sess, enqueue_push=bool(os.environ.get("ATLAS_CORTEX_HUB_URL")))
+                    except ValueError as exc:
+                        if "another device" in str(exc):
+                            continue
+                        raise
                     if not ec:
                         continue
                     added += 1

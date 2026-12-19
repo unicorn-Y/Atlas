@@ -156,7 +156,36 @@ def sync_health(request: Request):
         ).fetchone()
         if has_jf and db.conn.execute("SELECT 1 FROM cortex_journal_failures WHERE day=?", (yesterday,)).fetchone():
             notices.append({"key": "journal:" + yesterday, "reason": "昨日日记生成失败", "action": "journal", "day": yesterday})
-        return {"ok": True, **health, "notices": notices}
+        daemon = getattr(request.app.state, "cortex_sync_daemon", None)
+        daemon_running = bool(daemon and getattr(daemon, "thread", None) and daemon.thread.is_alive())
+        autostart_entries = _detect_autostart_entries()
+        runtime = {
+            "mode": "spoke" if os.environ.get("ATLAS_CORTEX_HUB_URL") else "hub",
+            "daemon_running": daemon_running,
+            "interval_sec": int(getattr(daemon, "interval", 60)) if daemon else 60,
+            "autostart_configured": len(autostart_entries) > 0,
+            "autostart_entries": autostart_entries,
+        }
+        return {"ok": True, **health, "notices": notices, "runtime": runtime}
+
+
+def _detect_autostart_entries() -> list[str]:
+    try:
+        import winreg
+        found: list[str] = []
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run") as key:
+            idx = 0
+            while True:
+                try:
+                    name, _, _ = winreg.EnumValue(key, idx)
+                    if str(name).startswith("AtlasCortex"):
+                        found.append(str(name))
+                    idx += 1
+                except OSError:
+                    break
+        return sorted(found)
+    except Exception:
+        return []
 
 
 def _journal_health(day: str, failed: bool):
