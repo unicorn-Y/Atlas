@@ -208,6 +208,12 @@ def run_nightly(db, local_time=None):
     from .living_profile import synthesize_living_profile
     generate_dream(db)
     synthesize_living_profile(db)
+    if os.getenv("ATLAS_CORTEX_AUTO_BACKUP") == "1":
+        try:
+            from .cold_backup import create_cold_backup
+            create_cold_backup(db.db_path)
+        except Exception:
+            pass
     with db.conn:
         db.conn.execute("UPDATE cortex_nightly SET complete=1 WHERE day=?",(day,))
     return True

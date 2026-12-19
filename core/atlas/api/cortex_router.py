@@ -229,8 +229,9 @@ def put_profile(body: Section):
 
 
 @router.post("/api/cortex/profile/synthesize")
-def synthesize_profile():
-    return _invoke(living_profile.synthesize_living_profile)
+def synthesize_profile(body: dict[str, Any] = Body(default_factory=dict)):
+    llm_cfg = body.get("llm_config") if isinstance(body, dict) else None
+    return _invoke(living_profile.synthesize_living_profile, llm_config=llm_cfg)
 
 
 @router.get("/api/cortex/open-loops")
@@ -254,8 +255,9 @@ def list_dreams(status: str | None = None):
 
 
 @router.post("/api/cortex/dreams")
-def dream():
-    return {"item": _invoke(dream_engine.generate_dream)}
+def dream(body: dict[str, Any] = Body(default_factory=dict)):
+    llm_cfg = body.get("llm_config") if isinstance(body, dict) else None
+    return {"item": _invoke(dream_engine.generate_dream, llm_config=llm_cfg)}
 
 
 @router.patch("/api/cortex/dreams")
@@ -279,6 +281,16 @@ def restore(id: int = Query(ge=1)):
     if not _invoke(CortexDB.restore_tombstone, id):
         raise HTTPException(404, "记录不存在")
     return {"ok": True}
+
+
+@router.post("/api/cortex/backup")
+def cortex_cold_backup(body: dict[str, Any] = Body(default_factory=dict)) -> dict[str, Any]:
+    from atlas.cortex.cold_backup import create_cold_backup
+    keep = int(body.get("keep_local", 14)) if isinstance(body, dict) else 14
+    dry_run = bool(body.get("dry_run", False)) if isinstance(body, dict) else False
+    with _DB_LOCK:
+        db = get_cortex_db()
+        return create_cold_backup(db.db_path, keep_local=keep, dry_run=dry_run)
 
 
 # ------------------------------------------------------------------ REST API (/api/cortex/*)

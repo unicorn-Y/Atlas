@@ -60,13 +60,39 @@ def _literal_judge(recent, old):
     return "NONE"
 
 
-def generate_dream(db, judge=None):
+def _llm_judge(prompt, evidence, llm_config=None):
+    from .llm_client import chat_completion
+    reply = chat_completion(
+        prompt,
+        json.dumps(evidence, ensure_ascii=False)[:12000],
+        llm_config=llm_config,
+        temperature=0.2,
+        max_tokens=800,
+    )
+    if not reply:
+        return "NONE"
+    text = reply.strip()
+    if text.upper() == "NONE":
+        return "NONE"
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.S).strip()
+    return text
+
+
+def generate_dream(db, judge=None, llm_config=None):
     """judge is an optional in-process local callback (prompt, structured evidence)."""
     with connection(db,SCHEMA) as con:
         recent, past = _sample(con, random.SystemRandom())
     if not recent or not past:
         return None
-    answer = judge(PROMPT,{"recent":recent,"past":past}) if judge else _literal_judge(recent,past)
+    if judge is not None:
+        answer = judge(PROMPT, {"recent": recent, "past": past})
+    else:
+        from .llm_client import resolve_llm_config
+        if resolve_llm_config(llm_config):
+            answer = _llm_judge(PROMPT, {"recent": recent, "past": past}, llm_config=llm_config)
+        else:
+            answer = _literal_judge(recent, past)
     if not answer or answer == "NONE":
         return None
     if isinstance(answer,str):

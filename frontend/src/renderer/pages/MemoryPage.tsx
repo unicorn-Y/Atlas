@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
   Archive,
+  Compass,
   GitBranch,
   BookOpenCheck,
   BookText,
@@ -142,6 +143,14 @@ export default function MemoryPage({
               </button>
               <button
                 type="button"
+                className={tab === 'world' ? 'is-active' : ''}
+                onClick={() => setTab('world')}
+              >
+                <Compass size={13} />
+                <span>现实档案</span>
+              </button>
+              <button
+                type="button"
                 className={tab === 'habits' ? 'is-active' : ''}
                 onClick={() => setTab('habits')}
               >
@@ -155,9 +164,6 @@ export default function MemoryPage({
               >
                 <Archive size={13} />
                 <span>旧版档案</span>
-              </button>
-              <button type="button" className={tab === 'world' ? 'is-active' : ''} onClick={() => setTab('world')}>
-                <BookText size={14}/><span>现实档案</span>
               </button>
             </nav>
           </div>

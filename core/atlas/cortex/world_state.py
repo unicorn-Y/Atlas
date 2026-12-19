@@ -26,8 +26,12 @@ CREATE TABLE IF NOT EXISTS world_entity_history (
  PRIMARY KEY(key,version));
 """
 GROUPS = (
-    ("笔记本", "另一台电脑", "便携电脑", "随身电脑", "便携机", "notebook", "laptop"),
-    ("台式机", "主机", "台式电脑", "desktop", "workstation"),
+    ("笔记本", "另一台电脑", "便携电脑", "随身电脑", "便携机", "主脑", "远端电脑", "notebook", "laptop"),
+    ("台式机", "主机", "台式电脑", "本机", "desktop", "workstation"),
+    ("手机", "魅族", "安卓", "备用机", "控台", "meizu", "android", "phone"),
+    ("网盘", "夸克", "冷归档", "云盘", "冷备", "备份", "quark", "rclone", "backup"),
+    ("代理", "节点", "梯子", "科学上网", "分流", "clash", "proxy", "vpn"),
+    ("派活", "子代理", "任务书", "调度", "dot", "astra", "subagent"),
     ("代码仓", "仓库", "源码", "repository", "repo"),
     ("入口", "服务地址", "endpoint", "service"),
     ("日志", "运行记录", "log", "诊断记录"),
@@ -245,6 +249,46 @@ def _vec_scores(con, query, cards):
         return {}
 
 
+def _embed_scores(con, query, cards):
+    """Optional real OpenAI-compatible /embeddings cosine similarity with SQLite cache."""
+    from .llm_client import fetch_embedding, resolve_embed_config
+    cfg = resolve_embed_config()
+    if not cfg:
+        return {}
+    q_vec = fetch_embedding(query, embed_config=cfg)
+    if not q_vec:
+        return {}
+    con.execute("""CREATE TABLE IF NOT EXISTS world_entity_embeddings(
+                key TEXT PRIMARY KEY, version INTEGER NOT NULL, model TEXT NOT NULL, vec_json TEXT NOT NULL)""")
+    scores = {}
+    q_norm = math.sqrt(sum(x * x for x in q_vec))
+    if not q_norm:
+        return {}
+    for c in cards:
+        row = con.execute(
+            "SELECT version, model, vec_json FROM world_entity_embeddings WHERE key=?", (c["key"],)
+        ).fetchone()
+        vec = None
+        if row and row[0] == c["version"] and row[1] == cfg["model"]:
+            try:
+                vec = json.loads(row[2])
+            except ValueError:
+                vec = None
+        if vec is None:
+            doc = " ".join([c["name"], *c["aliases"], c["kind"], c["summary"]])
+            vec = fetch_embedding(doc, embed_config=cfg)
+            if vec:
+                con.execute(
+                    "INSERT OR REPLACE INTO world_entity_embeddings VALUES(?,?,?,?)",
+                    (c["key"], c["version"], cfg["model"], json.dumps(vec)),
+                )
+        if vec and len(vec) == len(q_vec):
+            v_norm = math.sqrt(sum(x * x for x in vec))
+            if v_norm:
+                scores[c["key"]] = sum(a * b for a, b in zip(q_vec, vec)) / (q_norm * v_norm)
+    return scores
+
+
 def query_world_entities(db, query, limit=8):
     q = norm(clean(query, 2000))
     if not q:
@@ -252,6 +296,7 @@ def query_world_entities(db, query, limit=8):
     with connection(db, SCHEMA, write=True) as con:
         cards = _active(con)
         vec = _vec_scores(con, q, cards)
+        emb = _embed_scores(con, q, cards)
         grams = _grams(q)
         scores = []
         for c in cards:
@@ -259,7 +304,7 @@ def query_world_entities(db, query, limit=8):
             doc = " ".join([*labels, c["kind"], c["summary"]])
             lexical = max([4 if x == q else 3 if x in q else 2 if q in x else 0 for x in labels] or [0])
             sim = _cos(grams, _grams(doc))
-            score = lexical + (1.3 if q in norm(doc) else 0) + sim + 0.3 * vec.get(c["key"], 0)
+            score = lexical + (1.3 if q in norm(doc) else 0) + sim + 0.3 * vec.get(c["key"], 0) + 2.2 * max(0.0, emb.get(c["key"], 0))
             if score > .07:
                 scores.append((score + min(.065, _rank(c) / 100), c))
         scores.sort(key=lambda item: (-item[0], item[1]["key"]))
