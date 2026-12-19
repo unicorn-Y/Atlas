@@ -190,35 +190,49 @@ class CortexDB:
             self.conn.row_factory = sqlite3.Row
             return
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self.conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        self.conn = sqlite3.connect(str(self.db_path), timeout=30.0, check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
+        self.conn.execute("PRAGMA busy_timeout = 30000")
         from .experience import SCHEMA as experience_schema
 
-        self.conn.executescript(SCHEMA_SQL + experience_schema)
+        # Skip DDL write lock if core tables already exist on an initialized DB.
+        existing_tables = {
+            r[0] for r in self.conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
+        }
+        required = {"sessions", "events", "journals", "habits", "cortex_migrations", "memory_tombstones", "sync_health", "cortex_outbox", "cortex_scan_clock"}
+        if not required.issubset(existing_tables):
+            self.conn.executescript(SCHEMA_SQL + experience_schema)
+        else:
+            self.conn.execute("PRAGMA journal_mode = WAL")
+            self.conn.execute("PRAGMA synchronous = NORMAL")
+            self.conn.execute("PRAGMA foreign_keys = ON")
+
         # 兼容平滑迁移：为已有 journals 表补充 detailed_narrative 列
         jcols = {r[1] for r in self.conn.execute("PRAGMA table_info(journals)").fetchall()}
         if "detailed_narrative" not in jcols:
             self.conn.execute("ALTER TABLE journals ADD COLUMN detailed_narrative TEXT NOT NULL DEFAULT ''")
         from .seed_initial import repair_seed_metadata
 
-        with self.conn:
-            applied = self.conn.execute(
-                "INSERT OR IGNORE INTO cortex_migrations(name) VALUES ('message-origin-v1')"
-            )
-            if applied.rowcount:
-                repair_zcode_events(self.conn)
-                repair_seed_metadata(self.conn)
-            applied = self.conn.execute(
-                "INSERT OR IGNORE INTO cortex_migrations(name) VALUES ('zcode-delegation-v1')"
-            )
-            if applied.rowcount:
-                self.conn.execute("""
-                    UPDATE events SET role='agent'
-                    WHERE session_id GLOB 'zcode:sess_subagent_*' AND role='user' AND event_type='message'
-                """)
-                self.conn.execute("""
-                    UPDATE sessions SET turn_count=0 WHERE session_id GLOB 'zcode:sess_subagent_*'
-                """)
+        done_migs = {r[0] for r in self.conn.execute("SELECT name FROM cortex_migrations").fetchall()}
+        if "message-origin-v1" not in done_migs or "zcode-delegation-v1" not in done_migs:
+            with self.conn:
+                applied = self.conn.execute(
+                    "INSERT OR IGNORE INTO cortex_migrations(name) VALUES ('message-origin-v1')"
+                )
+                if applied.rowcount:
+                    repair_zcode_events(self.conn)
+                    repair_seed_metadata(self.conn)
+                applied = self.conn.execute(
+                    "INSERT OR IGNORE INTO cortex_migrations(name) VALUES ('zcode-delegation-v1')"
+                )
+                if applied.rowcount:
+                    self.conn.execute("""
+                        UPDATE events SET role='agent'
+                        WHERE session_id GLOB 'zcode:sess_subagent_*' AND role='user' AND event_type='message'
+                    """)
+                    self.conn.execute("""
+                        UPDATE sessions SET turn_count=0 WHERE session_id GLOB 'zcode:sess_subagent_*'
+                    """)
 
     def close(self) -> None:
         self.conn.close()
