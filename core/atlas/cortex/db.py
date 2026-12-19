@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .dlp import sanitize_text
+from .dlp import fold_output, redact_text, redact_value, sanitize_text
 from .models import UnifiedSession
 from .quality import is_machine_message, repair_zcode_events
 
@@ -89,6 +89,23 @@ CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
     tool_output,
     tokenize = 'trigram'
 );
+
+CREATE TABLE IF NOT EXISTS memory_tombstones (
+    id INTEGER PRIMARY KEY, target_type TEXT NOT NULL, target_key TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '', superseded_by TEXT NOT NULL DEFAULT '', created_at REAL NOT NULL,
+    UNIQUE(target_type,target_key)
+);
+CREATE TABLE IF NOT EXISTS sync_health (
+    source_agent TEXT PRIMARY KEY, last_attempt_at REAL DEFAULT 0, last_success_at REAL DEFAULT 0,
+    last_error TEXT DEFAULT '', consecutive_failures INTEGER DEFAULT 0,
+    hub_last_push_at REAL DEFAULT 0, hub_last_error TEXT DEFAULT '', hub_error_since REAL DEFAULT 0,
+    pending_push_count INTEGER DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS cortex_outbox (
+    session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
+    revision TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS cortex_scan_clock (singleton INTEGER PRIMARY KEY, started REAL NOT NULL);
 
 CREATE TABLE IF NOT EXISTS sync_watermarks (
     source_agent TEXT PRIMARY KEY,
@@ -213,18 +230,36 @@ class CortexDB:
         ).fetchall()
         return {r["session_id"]: float(r["updated_at"]) for r in rows}
 
-    def upsert_session(self, s: UnifiedSession) -> tuple[int, int]:
+    def upsert_session(self, s: UnifiedSession, *, enqueue_push: bool = False) -> tuple[int, int]:
         """写入或更新整场会话（带强制 DLP 脱敏与 FTS5 同步）。返回 (写入事件数, 脱敏命中数)。"""
+        # Serialize check+replace across independent API, daemon and stdio connections.
+        if not self.conn.in_transaction:
+            self.conn.execute("BEGIN IMMEDIATE")
+        from dataclasses import replace
+        from hashlib import sha256
+        def identifier(value):
+            clean = redact_text(value)
+            return value if clean == value else clean + ":" + sha256(value.encode()).hexdigest()[:16]
+        s = replace(s, session_id=identifier(s.session_id), native_id=identifier(s.native_id),
+                    source_agent=redact_text(s.source_agent), device_id=identifier(s.device_id))
         # Reject stale remote snapshots before replacing an entire transcript.
         old = self.conn.execute(
-            "SELECT updated_at, event_count FROM sessions WHERE session_id=?", (s.session_id,)
+            "SELECT updated_at, event_count, device_id FROM sessions WHERE session_id=?", (s.session_id,)
         ).fetchone()
+        if old and old["device_id"] != s.device_id:
+            raise ValueError("session identity belongs to another device")
         if not s.events or (old and (old["updated_at"] > s.updated_at or len(s.events) < old["event_count"])):
             return 0, 0
         now = time.time()
         clean_title, title_hits = sanitize_text(s.title or "(未命名会话)", max_chars=240)
         all_hits: dict[str, int] = dict(title_hits)
 
+        def clean_meta(value):
+            cleaned, hits = sanitize_text(str(value or ""), max_chars=0)
+            for k, v in hits.items():
+                all_hits[k] = all_hits.get(k, 0) + v
+            return cleaned
+        workspace, source_path = clean_meta(s.workspace), clean_meta(s.source_path)
         sanitized_events: list[tuple[Any, ...]] = []
         turn_count = 0
         tool_call_count = 0
@@ -235,9 +270,10 @@ class CortexDB:
                 ev.role = ev.event_type = "system"
             elif ev.role == "user" and s.session_id.startswith("zcode:sess_subagent_"):
                 ev.role = "agent"
-            txt, h1 = sanitize_text(ev.text_content, max_chars=0)
+            tool_payload = ev.event_type in ("tool_call", "tool_result")
+            txt, h1 = sanitize_text(fold_output(ev.tool_name, ev.text_content) if tool_payload else ev.text_content, max_chars=0)
             args, h2 = sanitize_text(ev.tool_args, max_chars=0)
-            out, h3 = sanitize_text(ev.tool_output, max_chars=0)
+            out, h3 = sanitize_text(fold_output(ev.tool_name, ev.tool_output), max_chars=0)
             ev_hits = sum(h1.values()) + sum(h2.values()) + sum(h3.values())
             for h in (h1, h2, h3):
                 for k, v in h.items():
@@ -252,15 +288,15 @@ class CortexDB:
                 (
                     s.session_id,
                     ev.seq,
-                    ev.role,
-                    ev.event_type,
+                    redact_text(ev.role),
+                    redact_text(ev.event_type),
                     ev.timestamp or s.updated_at or s.started_at,
                     txt,
-                    ev.tool_name[:120] if ev.tool_name else "",
+                    redact_text(ev.tool_name)[:120] if ev.tool_name else "",
                     args,
                     out,
-                    json.dumps(ev.file_paths[:30], ensure_ascii=False),
-                    ev.model[:100] if ev.model else "",
+                    json.dumps(redact_value(ev.file_paths[:30]), ensure_ascii=False),
+                    redact_text(ev.model)[:100] if ev.model else "",
                     int(ev.tokens or 0),
                     1 if ev.is_error else 0,
                     ev_hits,
@@ -303,8 +339,8 @@ class CortexDB:
                 s.device_id,
                 s.native_id,
                 clean_title,
-                s.workspace or "",
-                s.model or "",
+                workspace,
+                redact_text(s.model),
                 float(s.started_at),
                 float(s.updated_at),
                 turn_count,
@@ -313,8 +349,8 @@ class CortexDB:
                 int(s.tokens_in or 0),
                 int(s.tokens_out or 0),
                 total_redacted,
-                s.source_path or "",
-                json.dumps(s.raw_meta, ensure_ascii=False),
+                source_path,
+                json.dumps(redact_value(s.raw_meta), ensure_ascii=False),
                 now,
             ),
         )
@@ -364,7 +400,10 @@ class CortexDB:
         # Keep examples and their anchors in the same transaction as the transcript.
         from .experience import index_session
 
-        index_session(self, {"session_id": s.session_id, "workspace": s.workspace or "", "ingested_at": now})
+        index_session(self, {"session_id": s.session_id, "workspace": workspace, "ingested_at": now})
+        if enqueue_push:
+            cur.execute("""INSERT INTO cortex_outbox VALUES(?,lower(hex(randomblob(16))))
+                ON CONFLICT(session_id) DO UPDATE SET revision=excluded.revision""", (s.session_id,))
         return len(sanitized_events), total_redacted
 
     def update_watermark(
@@ -405,9 +444,9 @@ class CortexDB:
                 int(stats["sc"]),
                 int(stats["ec"]),
                 int(stats["rc"]),
-                source_path,
+                redact_text(source_path),
                 status,
-                last_error,
+                redact_text(last_error),
             ),
         )
         self.conn.commit()
@@ -526,7 +565,7 @@ class CortexDB:
         }
 
     def get_session_detail(
-        self, session_id: str, event_limit: int = 500, *, offset: int = 0, around_seq: int | None = None,
+        self, session_id: str, event_limit: int = 120, tail: bool = False, offset: int = 0, *, around_seq: int | None = None,
     ) -> dict[str, Any] | None:
         srow = self.conn.execute(
             "SELECT * FROM sessions WHERE session_id = ?", (session_id,)
@@ -539,6 +578,9 @@ class CortexDB:
                 "SELECT COUNT(*) FROM events WHERE session_id=? AND seq<?", (session_id, int(around_seq))
             ).fetchone()[0]
             offset = before - limit // 2
+        elif tail:
+            end = max(0, srow["event_count"] - max(0, int(offset)))
+            offset, limit = max(0, end - limit), min(limit, end)
         offset = max(0, int(offset))
         erows = self.conn.execute(
             """
@@ -573,7 +615,7 @@ class CortexDB:
         return sdict
 
     def search_events(
-        self, query: str, agent: str = "", limit: int = 40, *, messages_only: bool = False,
+        self, query: str, agent: str = "", limit: int = 40, *, messages_only: bool = False, workspace: str = "",
     ) -> dict[str, Any]:
         q = query.strip()
         if not q:
@@ -593,7 +635,7 @@ class CortexDB:
             params: list[Any] = [safe_q]
             if agent and agent != "all":
                 params.append(agent)
-            params.append(limit)
+            params.extend((workspace,limit))
             rows = self.conn.execute(
                 f"""
                 SELECT
@@ -613,7 +655,7 @@ class CortexDB:
                 JOIN sessions s ON s.session_id = f.session_id
                 JOIN events e ON e.id = f.event_id
                 WHERE events_fts MATCH ? AND {visible} {agent_sql}
-                ORDER BY {rank}, e.timestamp DESC, e.id DESC
+                ORDER BY (s.workspace=? AND s.workspace<>'') DESC,{rank}, e.timestamp DESC, e.id DESC
                 LIMIT ?
                 """,
                 params,
@@ -625,7 +667,7 @@ class CortexDB:
             params = [f"%{escaped}%", f"%{escaped}%"]
             if agent and agent != "all":
                 params.append(agent)
-            params.append(limit)
+            params.extend((workspace,limit))
             rows = self.conn.execute(
                 f"""
                 SELECT
@@ -644,7 +686,7 @@ class CortexDB:
                 FROM events e
                 JOIN sessions s ON s.session_id = e.session_id
                 WHERE (e.text_content LIKE ? ESCAPE char(92) OR e.tool_output LIKE ? ESCAPE char(92)) AND {visible} {agent_sql}
-                ORDER BY {rank}, e.timestamp DESC, e.id DESC
+                ORDER BY (s.workspace=? AND s.workspace<>'') DESC,{rank}, e.timestamp DESC, e.id DESC
                 LIMIT ?
                 """,
                 params,
@@ -663,7 +705,7 @@ class CortexDB:
                     break
             topic = re.sub(r"^(?:之前|最近|上次|昨天|帮我|做的|写的|那个|这个|超级|的|\s)+", "", topic)
             if len(topic) >= 3 and topic != q and len(q) <= 256:
-                result = self.search_events(topic, narrowed, limit, messages_only=messages_only)
+                result = self.search_events(topic, narrowed, limit, messages_only=messages_only, workspace=workspace)
                 result.update(query=q, matched_query=topic, elapsed_ms=round((time.perf_counter()-t0)*1000, 1))
                 return result
 
@@ -829,3 +871,74 @@ class CortexDB:
             "calendar": calendar_cells,
             "days": days_list,
         }
+
+    def sanitize_existing_metadata(self) -> int:
+        """Number of changed sessions; synchronize title replicas and derived evidence."""
+        from .experience import index_session
+        n = 0
+        with self.conn:
+            for row in self.conn.execute(
+                "SELECT session_id,title,workspace,source_path,ingested_at FROM sessions"
+            ):
+                old = tuple(row[k] for k in ("title", "workspace", "source_path"))
+                new = tuple(redact_text(x) for x in old)
+                if new != old:
+                    sid = row["session_id"]
+                    self.conn.execute("UPDATE sessions SET title=?,workspace=?,source_path=? WHERE session_id=?", (*new, sid))
+                    self.conn.execute("UPDATE events_fts SET title=? WHERE session_id=?", (new[0], sid))
+                    index_session(self, dict(session_id=sid, workspace=new[1], ingested_at=row["ingested_at"]))
+                    n += 1
+        return n
+
+    def get_recent_sessions(self, hours=24, agent="all", workspace="", limit=15, tail_events=3):
+        where = ["updated_at>=?"]
+        args = [time.time() - max(0, min(float(hours), 8760)) * 3600]
+        for k, v in (("source_agent", agent if agent != "all" else ""), ("workspace", workspace)):
+            if v:
+                where.append(k + "=?")
+                args.append(v)
+        rows = self.conn.execute("SELECT session_id,source_agent,device_id,workspace,title,updated_at FROM sessions WHERE "
+                                 + " AND ".join(where) + " ORDER BY updated_at DESC,session_id LIMIT ?",
+                                 (*args, max(1, min(int(limit), 100))))
+        items = []
+        for r in rows:
+            tail = self.conn.execute("""SELECT seq,role,event_type,is_error,
+                substr(CASE WHEN text_content<>'' THEN text_content ELSE tool_output END,1,1200) text_content
+                FROM events WHERE session_id=? AND ((event_type='message' AND role IN ('user','assistant')) OR is_error)
+                ORDER BY seq DESC,id DESC LIMIT ?""", (r["session_id"], max(0, min(int(tail_events), 20))))
+            items.append({**dict(r), "tail_events": list(reversed([dict(e) for e in tail]))})
+        return {"items": items, "total": len(items)}
+
+    def get_sync_health(self):
+        return {"items": [dict(r) for r in self.conn.execute("SELECT * FROM sync_health ORDER BY source_agent")]}
+
+    def list_tombstones(self):
+        return [dict(r) for r in self.conn.execute("SELECT * FROM memory_tombstones ORDER BY created_at DESC,id")]
+
+    def is_revoked(self, target_type, target_key):
+        return bool(self.conn.execute("SELECT 1 FROM memory_tombstones WHERE target_type=? AND target_key=?",
+                                      (str(target_type).strip(), str(target_key).strip())).fetchone())
+
+    def _refresh_projections(self):
+        from .world_state import refresh_after_revocation
+        refresh_after_revocation(self)
+
+    def add_tombstone(self, target_type, target_key, reason="", superseded_by=""):
+        typ, key, reason, superseded = (redact_text(x).strip() for x in (target_type,target_key,reason,superseded_by))
+        if typ not in {"world_entity","open_loop","journal","habit","fact","profile"} or not key or len(key)>2048:
+            raise ValueError("invalid tombstone type or key")
+        with self.conn:
+            self.conn.execute("""INSERT INTO memory_tombstones(target_type,target_key,reason,superseded_by,created_at)
+                VALUES(?,?,?,?,?) ON CONFLICT(target_type,target_key) DO UPDATE SET
+                reason=excluded.reason,superseded_by=excluded.superseded_by""",
+                (typ,key,reason,superseded,time.time()))
+            row = self.conn.execute("SELECT * FROM memory_tombstones WHERE target_type=? AND target_key=?", (typ,key)).fetchone()
+        self._refresh_projections()
+        return dict(row)
+
+    def restore_tombstone(self, id):
+        with self.conn:
+            changed = self.conn.execute("DELETE FROM memory_tombstones WHERE id=?", (int(id),)).rowcount > 0
+        if changed:
+            self._refresh_projections()
+        return changed

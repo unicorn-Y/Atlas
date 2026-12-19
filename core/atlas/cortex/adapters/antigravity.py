@@ -7,6 +7,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Iterator
 
+from ..dlp import PendingCalls, fold_output
 from ..models import UnifiedEvent, UnifiedSession
 
 _USER_REQ_RE = re.compile(r"<USER_REQUEST>\s*([\s\S]*?)\s*</USER_REQUEST>")
@@ -74,6 +75,7 @@ def collect_antigravity(
         for updated_at, tfile, cid in candidates:
             m = meta_map.get(cid, {})
             events: list[UnifiedEvent] = []
+            pending = PendingCalls()
             seq = 0
             started_at = updated_at
             model_name = ""
@@ -84,13 +86,16 @@ def collect_antigravity(
             try:
                 with open(tfile, "r", encoding="utf-8", errors="ignore") as fh:
                     for raw_line in fh:
+                        complete_line = raw_line.endswith("\n")
                         raw_line = raw_line.strip()
                         if not raw_line:
                             continue
                         try:
                             obj = json.loads(raw_line)
-                        except Exception:
-                            continue
+                        except (TypeError,ValueError):
+                            if complete_line:
+                                raise ValueError("invalid Antigravity transcript record") from None
+                            continue  # a still-open partial final record
                         etype = obj.get("type")
                         ts = _parse_iso_ts(obj.get("created_at"), updated_at)
                         if ts < started_at:
@@ -136,6 +141,7 @@ def collect_antigravity(
 
                             for tc in obj.get("tool_calls") or []:
                                 tname = str(tc.get("name") or tc.get("tool_name") or "tool")
+                                pending.add(tc.get("id") or tc.get("tool_call_id"), tname)
                                 args = tc.get("arguments") or tc.get("args") or {}
                                 fpaths: list[str] = []
                                 if isinstance(args, dict):
@@ -176,22 +182,13 @@ def collect_antigravity(
                             out_txt = str(obj.get("content") or "").strip()
                             if not out_txt or out_txt.endswith(" OK") or len(out_txt) < 12:
                                 continue
-                            # 挂接到上一个 tool_call 上（如果它还没有 output），否则作为 tool_result
-                            if events and events[-1].event_type in ("tool_call", "file_change") and not events[-1].tool_output:
-                                events[-1].tool_output = out_txt
-                            else:
-                                seq += 1
-                                events.append(
-                                    UnifiedEvent(
-                                        seq=seq,
-                                        role="tool",
-                                        event_type="tool_result",
-                                        timestamp=ts,
-                                        tool_output=out_txt,
-                                    )
-                                )
-            except Exception:
-                continue
+                            name = pending.result(obj.get("tool_call_id") or obj.get("call_id"),
+                                                  obj.get("tool_name") or obj.get("name"))
+                            seq += 1
+                            events.append(UnifiedEvent(seq=seq, role="tool", event_type="tool_result",
+                                                       timestamp=ts, tool_name=name, tool_output=fold_output(name,out_txt)))
+            except FileNotFoundError:
+                continue  # removed during scan
 
             if not events:
                 continue

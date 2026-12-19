@@ -1059,3 +1059,19 @@
   color: #fff;
 }
 
+
+.cortex-quiet-notice,.cortex-v2-tools { display:flex;align-items:center;gap:.65rem;flex-wrap:wrap; }
+.cortex-quiet-notice { border-bottom:1px solid var(--line);padding:.3rem 1rem;color:var(--fg-2);font-size:.8rem; }
+.cortex-quiet-notice span { flex:1; }
+.cortex-v2-stack { display:flex;flex-direction:column;min-height:0;flex:1;overflow:auto; }
+.cortex-v2-tools { padding:.5rem 0; }
+.cortex-v2-stack>nav { padding:.55rem 1rem;border-bottom:1px solid var(--line); }
+.cortex-v2-stack>nav button[aria-pressed=true] { color:var(--heading);font-weight:650;text-decoration:underline; }
+.cortex-v2-pane { flex:1;min-width:0;overflow:auto;padding:1rem; }
+.cortex-v2-card,.cortex-v2-form,.cortex-v2-signals details { padding:.75rem;border:1px solid var(--line);border-radius:.5rem;margin:.6rem 0; }
+.cortex-v2-form,.cortex-v2-form label,.cortex-v2-signals label { display:grid;gap:.4rem; }
+.cortex-v2-card p,.cortex-v2-pane pre { white-space:pre-wrap;overflow-wrap:anywhere; }
+.cortex-v2-card small { color:var(--fg-3);font-size:.75em; }
+.cortex-v2-card textarea { display:block;width:100%;resize:vertical; }
+.cortex-v2-pane button,.cortex-quiet-notice button,.cortex-v2-signals button { text-decoration:underline;text-underline-offset:2px; }
+.cortex-v2-signals label { display:block;margin:.25rem 0; }

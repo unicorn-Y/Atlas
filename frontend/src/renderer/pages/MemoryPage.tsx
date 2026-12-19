@@ -25,9 +25,11 @@ import { DailyMemoryView } from '../components/cortex/DailyMemoryView';
 import { LiveSessionsView } from '../components/cortex/LiveSessionsView';
 import { HabitsView } from '../components/cortex/HabitsView';
 import { CortexSearchModal } from '../components/cortex/CortexSearchModal';
+import { WorldStateView } from '../components/cortex/WorldStateView';
+import { QuietNoticeBar } from '../components/cortex/QuietNoticeBar';
 import '../components/cortex/cortex.css';
 
-type CortexTab = 'projects' | 'experience' | 'journal' | 'daily' | 'sessions' | 'habits' | 'legacy';
+type CortexTab = 'projects' | 'experience' | 'journal' | 'daily' | 'sessions' | 'habits' | 'legacy' | 'world';
 
 export default function MemoryPage({
   apiBaseUrl,
@@ -154,6 +156,9 @@ export default function MemoryPage({
                 <Archive size={13} />
                 <span>旧版档案</span>
               </button>
+              <button type="button" className={tab === 'world' ? 'is-active' : ''} onClick={() => setTab('world')}>
+                <BookText size={14}/><span>现实档案</span>
+              </button>
             </nav>
           </div>
 
@@ -184,6 +189,7 @@ export default function MemoryPage({
             </button>
           </div>
         </header>
+        {connected && <QuietNoticeBar key={apiBaseUrl} base={apiBaseUrl} refreshNonce={refreshNonce} onNotify={onToast} />}
 
         {!connected ? (
           <div style={{ padding: 48, textAlign: 'center', color: 'var(--fg-3)', fontSize: 13.5 }}>
@@ -191,6 +197,7 @@ export default function MemoryPage({
           </div>
         ) : (
           <div className="cortex-atlas-body">
+            {tab === 'world' && <WorldStateView onNotify={onToast} />}
             {tab === 'projects' && (
               <ProjectLinesView query={projectQuery} onQuery={setProjectQuery}
                 selected={projectId} onSelect={setProjectId} onOpen={handleEnterSession}

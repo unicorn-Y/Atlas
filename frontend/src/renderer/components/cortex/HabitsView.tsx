@@ -14,6 +14,7 @@ import {
 import {
   LIVE_AGENT_LABEL,
   applyHabitsSync,
+  cortexRequest, type ProfileSection,
   createHabitApi,
   deleteHabitApi,
   fetchHabitHistory,
@@ -56,7 +57,16 @@ const AGENT_SCOPE_OPTIONS = [
   { id: 'dsh', label: 'DSH' },
 ];
 
-export function HabitsView({ onEnterLiveSession, onNotify }: HabitsViewProps) {
+export function HabitsView(props: HabitsViewProps) {
+  const [mode, setMode] = useState('habits');
+  return <div className="cortex-v2-stack"><nav className="cortex-v2-tools" aria-label="习惯与档案">
+    {([['habits','个人习惯'],['profile','活体人物档案 (L2)'],['brief','外部总览同步 (≤1200 tok)']] as const).map(([id,title]) =>
+      <button key={id} aria-pressed={mode === id} onClick={() => setMode(id)}>{title}</button>)}
+  </nav>{mode === 'profile' ? <ProfileEditor onNotify={props.onNotify}/> :
+    mode === 'brief' ? <BriefSync onNotify={props.onNotify}/> : <PersonalHabits {...props}/>}</div>;
+}
+
+function PersonalHabits({ onEnterLiveSession, onNotify }: HabitsViewProps) {
   const [data, setData] = useState<LiveHabitsResponse | null>(null);
   const [catFilter, setCatFilter] = useState<string>('all');
   const [search, setSearch] = useState('');
@@ -721,4 +731,76 @@ export function HabitsView({ onEnterLiveSession, onNotify }: HabitsViewProps) {
       )}
     </div>
   );
+}
+
+function ProfileEditor({ onNotify }: {onNotify: (s: string) => void}) {
+  const [rows, setRows] = useState<ProfileSection[]>([]);
+  const [pending, setPending] = useState(false);
+  const [revision, setRevision] = useState(0);
+  const [error, setError] = useState('');
+  const [drafts, setDrafts] = useState<Record<string, {content: string; locked: boolean}>>({});
+  useEffect(() => {
+    const c = new AbortController();
+    void cortexRequest<{sections: ProfileSection[]}>('/profile', 'GET', undefined, c.signal)
+      .then(d => { if (!c.signal.aborted) {setRows(d.sections); setError('');} })
+      .catch(() => { if (!c.signal.aborted) setError('无法读取档案'); });
+    return () => c.abort();
+  }, [revision]);
+  async function save(key?: string) {
+    if (pending) return;
+    setPending(true);
+    try {
+      if (key) {
+        await cortexRequest('/profile', 'PUT', {key, ...drafts[key]});
+        setDrafts(prev => { const rest = {...prev}; delete rest[key]; return rest; });
+      } else await cortexRequest('/profile/synthesize', 'POST');
+      setRevision(v => v + 1);
+    } catch { onNotify('档案未更新，请重试'); } finally { setPending(false); }
+  }
+  return <section className="cortex-v2-pane">
+    <button disabled={pending || !!Object.keys(drafts).length} onClick={() => void save()}>从近期记忆合成</button>
+    {error && <p role="status">{error}</p>}
+    {rows.map(row => {
+      const current = drafts[row.key] || row;
+      return <article key={row.key} className="cortex-v2-card"><h3>{row.title}</h3>
+        <textarea rows={5} maxLength={16000} aria-label={row.title} disabled={pending} value={current.content}
+          onChange={e => setDrafts({...drafts,[row.key]: {locked: current.locked,content:e.target.value}})}/>
+        <label><input type="checkbox" disabled={pending} checked={current.locked}
+          onChange={e => setDrafts({...drafts,[row.key]:{content: current.content,locked:e.target.checked}})}/> 锁定，自动合成不覆盖</label>{' '}
+        <button disabled={pending || !drafts[row.key]} onClick={() => void save(row.key)}>保存</button>
+      </article>;
+    })}
+  </section>;
+}
+
+function BriefSync({ onNotify }: {onNotify: (s: string) => void}) {
+  const [targets, setTargets] = useState<LiveHabitSyncTarget[]>([]);
+  const [agent, setAgent] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    const c = new AbortController();
+    void cortexRequest<{targets:LiveHabitSyncTarget[]}>('/brief/preview','GET',undefined,c.signal)
+      .then(d => {if (!c.signal.aborted) { setTargets(d.targets); setError(''); }})
+      .catch(() => {if (!c.signal.aborted) setError('无法读取总览预览');});
+    return () => c.abort();
+  }, [revision]);
+  const target = targets.find(t => t.agent === agent) || targets[0];
+  async function apply() {
+    if (!target || busy) return;
+    setBusy(true);
+    try {
+      const r = await cortexRequest<{results: {ok:boolean}[]}>('/brief/apply','POST',{agents:[target.agent]});
+      onNotify(r.results.length === 1 && r.results[0].ok ? '托管区块已同步' : '未能同步，请检查目标');
+      setRevision(v => v + 1);
+    } catch { onNotify('未能同步，请检查目标'); } finally {setBusy(false);}
+  }
+  return <section className="cortex-v2-pane">{error && <p role="status">{error}</p>}
+    {target && <><div className="cortex-v2-tools"><label>目标 <select disabled={busy} value={target.agent} onChange={e => setAgent(e.target.value)}>
+      {targets.map(t => <option key={t.agent} value={t.agent}>{t.label}</option>)}</select></label>
+      <span>{target.est_tokens ?? 0} / 1200 tokens（预算上界）</span></div>
+      <p>{target.path}</p><pre>{target.compiled_markdown}</pre>
+      <button disabled={busy} onClick={() => void apply()}>同步到 {target.label}</button></>}
+  </section>;
 }

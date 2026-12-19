@@ -37,6 +37,7 @@ def collect_powershell(
         ]
         if not lines:
             return
+        # Command history has no tool result channel. Mentions of Cortex are not recall output.
         recent = lines[-400:]
         events = [
             UnifiedEvent(

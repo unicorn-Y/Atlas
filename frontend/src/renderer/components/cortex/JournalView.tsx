@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import {
   LIVE_AGENT_LABEL,
+  cortexRequest, type MemoryItem,
   fetchJournalDetail,
   fetchJournalsOverview,
   generateJournalApi,
@@ -244,6 +245,7 @@ export function JournalView({
 
       {/* 右侧主体：整洁、耐读、有出处可穿透的日记正文 */}
       <main className="journal-reader-pane">
+        <JournalSignals revision={refreshNonce} onNotify={onNotify}/>
         <header className="journal-reader-header">
           <div style={{ minWidth: 0, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
             <span className="pill-brand">{selectedDate || '—'}</span>
@@ -780,4 +782,41 @@ function QuickNoteInline({
       </button>
     </div>
   );
+}
+
+function JournalSignals({ onNotify, revision }: {onNotify: (s: string) => void; revision: number}) {
+  const [loops, setLoops] = useState<MemoryItem[]>([]);
+  const [dreams, setDreams] = useState<MemoryItem[]>([]);
+  const [version, setVersion] = useState(0);
+  const [busy, setBusy] = useState('');
+  useEffect(() => {
+    const c = new AbortController();
+    async function load(path: string, set: (r: MemoryItem[]) => void) {
+      try {
+        const data = await cortexRequest<{items: MemoryItem[]}>(path, 'GET', undefined, c.signal);
+        if (!c.signal.aborted) set(data.items);
+      } catch { if (!c.signal.aborted) set([]); }
+    }
+    void load('/open-loops?status=open', setLoops);
+    void load('/dreams?status=new', setDreams);
+    return () => c.abort();
+  }, [revision, version]);
+  async function change(path: string, id: string, status: string) {
+    setBusy(id);
+    try {
+      await cortexRequest(path, 'PATCH', {id, status});
+      setVersion(v => v + 1);
+    } catch { onNotify('状态未更新，请重试'); }
+    finally { setBusy(''); }
+  }
+  if (!loops.length && !dreams.length) return null;
+  return <div className="cortex-v2-signals">
+    {!!loops.length && <details><summary>未完线头 · {loops.length}</summary>
+      {loops.map(x => <label key={x.id}><input type="checkbox" checked={false} disabled={!!busy}
+        onChange={() => void change('/open-loops', x.id, 'done')} /> {x.text}</label>)}</details>}
+    {!!dreams.length && <details><summary>灵感回响 · {dreams.length}</summary>
+      {dreams.map(x => <article key={x.id}><p>{x.text}</p>
+        <button disabled={!!busy} onClick={() => void change('/dreams',x.id,'pinned')}>收藏</button>{' '}
+        <button disabled={!!busy} onClick={() => void change('/dreams',x.id,'dismissed')}>忽略</button></article>)}</details>}
+  </div>;
 }

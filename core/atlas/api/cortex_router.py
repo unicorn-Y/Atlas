@@ -3,19 +3,28 @@
 from __future__ import annotations
 
 import asyncio
-import json
+import ipaddress
+import os
+import secrets
+import time
+from datetime import datetime, timedelta
 import threading
 from typing import Any
 
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
+from atlas.cortex import dream_engine, living_profile, open_loops, world_state
+from atlas.cortex.mcp_stdio import TOOLS as _MCP_TOOLS, mcp_tool_result
+from atlas.cortex.sync_daemon import ensure_fresh_sync
+from pydantic import BaseModel, ConfigDict, Field
+from typing import Literal
 from atlas.cortex.db import CortexDB, resolve_db_path
 from atlas.cortex.experience import (
-    EXPERIENCE_TOOLS, MCP_INSTRUCTIONS, handle_experience, search_with_experience,
+    MCP_INSTRUCTIONS,
 )
 from atlas.cortex.experience import lookup, refresh_index, review
-from atlas.cortex.projects import HANDOFF_TOOLS, get_handoff, handle_handoff, list_projects, set_focus
+from atlas.cortex.projects import get_handoff, list_projects, set_focus
 from atlas.cortex.habits_sync import (
     apply_sync,
     create_habit,
@@ -27,7 +36,7 @@ from atlas.cortex.habits_sync import (
 )
 from atlas.cortex.ingest import run_sync
 from atlas.cortex.journals import (
-    generate_journal_with_llm,
+    TZ_CN, generate_journal_with_llm,
     get_journal_for_date,
     list_journals_overview,
     upsert_journal,
@@ -46,6 +55,230 @@ def get_cortex_db() -> CortexDB:
     if _DB_INSTANCE is None:
         _DB_INSTANCE = CortexDB(resolve_db_path())
     return _DB_INSTANCE
+
+
+def _allow_hub(request: Request) -> None:
+    # OriginGuard still authenticates the transport. Never infer the peer from
+    # a header or follow a client-provided callback URL.
+    try:
+        local = bool(request.client and ipaddress.ip_address(request.client.host).is_loopback)
+    except ValueError:
+        local = False
+    token = os.environ.get("ATLAS_CORTEX_HUB_TOKEN", "")
+    if local and not token:
+        return
+    expected = ("Bearer " + token).encode()
+    if not token or not secrets.compare_digest(request.headers.get("authorization", "").encode(), expected):
+        raise HTTPException(403, "Hub authentication required")
+
+
+def _invoke(fn, *args, **kwargs):
+    with _DB_LOCK:
+        try:
+            return fn(get_cortex_db(), *args, **kwargs)
+        except KeyError as exc:
+            raise HTTPException(404, "记录不存在") from exc
+        except (ValueError, TypeError) as exc:
+            raise HTTPException(422, "字段或状态无效") from exc
+
+
+class _Body(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class Entity(_Body):
+    key: str = Field(min_length=1, max_length=160)
+    name: str | None = Field(default=None, min_length=1, max_length=160)
+    kind: str = Field(default="other", max_length=80)
+    aliases: list[str] = Field(default_factory=list, max_length=40)
+    summary: str = Field(default="", max_length=2000)
+
+
+class Section(_Body):
+    key: Literal["work_patterns", "life_vignettes", "thinking_style", "active_loops"]
+    content: str | None = Field(default=None, max_length=16000)
+    locked: bool | None = None
+
+
+class Loop(_Body):
+    text: str = Field(min_length=1, max_length=2000)
+    source_date: str = Field(default="", max_length=10)
+
+
+class StateChange(_Body):
+    id: str = Field(min_length=1, max_length=150)
+    status: str = Field(min_length=1, max_length=20)
+
+
+class Revoke(_Body):
+    target_type: str = Field(min_length=1, max_length=60)
+    target_key: str = Field(min_length=1, max_length=300)
+    reason: str = Field(default="", max_length=1000)
+    superseded_by: str = Field(default="", max_length=300)
+
+
+@router.get("/api/cortex/recent")
+def recent(hours: int = Query(24, ge=1, le=8760), agent: str = "all", workspace: str = "",
+           limit: int = Query(15, ge=1, le=100), tail_events: int = Query(3, ge=0, le=30)):
+    with _DB_LOCK:
+        db = get_cortex_db()
+        ensure_fresh_sync(db)
+        return db.get_recent_sessions(hours, agent, workspace, limit, tail_events)
+
+
+@router.get("/api/cortex/sync/health")
+def sync_health(request: Request):
+    with _DB_LOCK:
+        db = get_cortex_db()
+        health = db.get_sync_health()
+        notices = []
+        if getattr(request.app.state, "cortex_sync_start_error", ""):
+            notices.append({"key": "daemon", "reason": "后台同步未能启动", "action": "sync"})
+        for row in health["items"]:
+            agent = row["source_agent"]
+            if row.get("consecutive_failures", 0) >= 2:
+                err = (row.get("last_error") or "").casefold()
+                if "permission" in err:
+                    cause = "无权读取来源"
+                elif "locked" in err:
+                    cause = "来源数据库被占用"
+                elif any(word in err for word in ("json", "expecting", "malformed", "parse")):
+                    cause = "来源记录解析失败"
+                else:
+                    cause = "读取或处理来源记录失败"
+                notices.append({"key": "sync:" + agent, "reason": f"{agent}：{cause}（连续 {row['consecutive_failures']} 次）", "action": "sync"})
+            since = row.get("hub_error_since")
+            if row.get("hub_last_error") and since and time.time() - since > 600:
+                notices.append({"key": "hub:" + agent, "reason": "主脑超过 10 分钟未确认增量，仍有数据待补推", "action": "sync"})
+        db.conn.execute("CREATE TABLE IF NOT EXISTS cortex_journal_failures(day TEXT PRIMARY KEY)")
+        yesterday = (datetime.now(TZ_CN).date() - timedelta(days=1)).isoformat()
+        if db.conn.execute("SELECT 1 FROM cortex_journal_failures WHERE day=?", (yesterday,)).fetchone():
+            notices.append({"key": "journal:" + yesterday, "reason": "昨日日记生成失败", "action": "journal", "day": yesterday})
+        return {"ok": True, **health, "notices": notices}
+
+
+def _journal_health(day: str, failed: bool):
+    if day not in {datetime.now(TZ_CN).date().isoformat(), (datetime.now(TZ_CN).date() - timedelta(days=1)).isoformat()}:
+        return
+    with _DB_LOCK, get_cortex_db().conn as c:
+        c.execute("CREATE TABLE IF NOT EXISTS cortex_journal_failures(day TEXT PRIMARY KEY)")
+        c.execute("DELETE FROM cortex_journal_failures WHERE day < ?", ((datetime.now(TZ_CN).date()-timedelta(days=1)).isoformat(),))
+        c.execute("INSERT OR IGNORE INTO cortex_journal_failures(day) VALUES (?)" if failed
+                  else "DELETE FROM cortex_journal_failures WHERE day=?", (day,))
+
+
+@router.post("/api/cortex/sync/retry")
+def retry_sync(request: Request):
+    state = request.app.state
+    if getattr(state, "cortex_sync_start_error", ""):
+        with _DB_LOCK:
+            if getattr(state, "cortex_sync_start_error", ""):
+                from atlas.cortex.sync_daemon import CortexSyncDaemon
+                try:
+                    state.cortex_sync_daemon = CortexSyncDaemon().start()
+                    state.cortex_sync_start_error = ""
+                except (RuntimeError, OSError) as exc:
+                    raise HTTPException(503, "后台同步未能启动") from exc
+    daemon = getattr(state, "cortex_sync_daemon", None)
+    if daemon is None:
+        raise HTTPException(503, "后台同步未启用")
+    daemon.run_once()
+    return sync_health(request)
+
+
+@router.post("/api/cortex/sync/sanitize-metadata")
+def sanitize_metadata():
+    with _DB_LOCK:
+        return {"ok": True, "sanitized": get_cortex_db().sanitize_existing_metadata()}
+
+
+@router.get("/api/cortex/world-state")
+def list_entities():
+    return {"items": _invoke(world_state.list_world_entities)}
+
+
+@router.put("/api/cortex/world-state")
+@router.post("/api/cortex/world-state")
+def upsert_entity(body: Entity):
+    return _invoke(world_state.upsert_world_entity, body.model_dump(exclude_unset=True))
+
+
+@router.delete("/api/cortex/world-state")
+def revoke_entity(key: str = Query(min_length=1, max_length=160)):
+    return _invoke(world_state.revoke_world_entity, key)
+
+
+@router.get("/api/cortex/world-state/query")
+def search_entities(q: str = Query(max_length=1000), limit: int = Query(8, ge=1, le=100)):
+    return {"items": _invoke(world_state.query_world_entities, q, limit)}
+
+
+@router.get("/api/cortex/world-state/{key:path}/history")
+def entity_history(key: str):
+    return {"items": _invoke(world_state.world_entity_history, key)}
+
+
+@router.get("/api/cortex/profile")
+def get_profile():
+    return _invoke(living_profile.get_living_profile)
+
+
+@router.put("/api/cortex/profile")
+def put_profile(body: Section):
+    return _invoke(living_profile.update_profile_section, body.key, content=body.content, locked=body.locked)
+
+
+@router.post("/api/cortex/profile/synthesize")
+def synthesize_profile():
+    return _invoke(living_profile.synthesize_living_profile)
+
+
+@router.get("/api/cortex/open-loops")
+def list_loops(status: str | None = None):
+    return {"items": _invoke(open_loops.list_open_loops, status=status)}
+
+
+@router.post("/api/cortex/open-loops")
+def add_loop(body: Loop):
+    return _invoke(open_loops.add_open_loop, body.text, source_date=body.source_date)
+
+
+@router.patch("/api/cortex/open-loops")
+def update_loop(body: StateChange):
+    return _invoke(open_loops.update_open_loop, body.id, body.status)
+
+
+@router.get("/api/cortex/dreams")
+def list_dreams(status: str | None = None):
+    return {"items": _invoke(dream_engine.list_dreams, status=status)}
+
+
+@router.post("/api/cortex/dreams")
+def dream():
+    return {"item": _invoke(dream_engine.generate_dream)}
+
+
+@router.patch("/api/cortex/dreams")
+def update_dream(body: StateChange):
+    return _invoke(dream_engine.update_dream, body.id, body.status)
+
+
+@router.get("/api/cortex/tombstones")
+def tombstones():
+    with _DB_LOCK:
+        return {"items": get_cortex_db().list_tombstones()}
+
+
+@router.post("/api/cortex/tombstones")
+def revoke(body: Revoke):
+    return _invoke(CortexDB.add_tombstone, **body.model_dump())
+
+
+@router.delete("/api/cortex/tombstones")
+def restore(id: int = Query(ge=1)):
+    if not _invoke(CortexDB.restore_tombstone, id):
+        raise HTTPException(404, "记录不存在")
+    return {"ok": True}
 
 
 # ------------------------------------------------------------------ REST API (/api/cortex/*)
@@ -136,9 +369,10 @@ def cortex_session_detail(
     limit: int = Query(default=600, ge=1, le=2000),
     offset: int = Query(default=0, ge=0),
     around_seq: int | None = Query(default=None),
+    tail: bool = False,
 ) -> dict[str, Any]:
     with _DB_LOCK:
-        detail = get_cortex_db().get_session_detail(session_id, event_limit=limit, offset=offset, around_seq=around_seq)
+        detail = get_cortex_db().get_session_detail(session_id, event_limit=limit, offset=offset, around_seq=around_seq, tail=tail)
     if not detail:
         raise HTTPException(status_code=404, detail="session not found")
     return {"ok": True, "session": detail}
@@ -151,7 +385,9 @@ def cortex_search(
     limit: int = Query(default=40, ge=1, le=100),
 ) -> dict[str, Any]:
     with _DB_LOCK:
-        res = get_cortex_db().search_events(query=q, agent=agent, limit=limit)
+        db = get_cortex_db()
+        ensure_fresh_sync(db)
+        res = db.search_events(query=q, agent=agent, limit=limit)
     return {"ok": True, **res}
 
 
@@ -180,13 +416,20 @@ async def cortex_sync(body: dict[str, Any] = Body(default_factory=dict)) -> dict
 
 
 @router.post("/api/cortex/ingest/sessions")
-def cortex_ingest_remote_sessions(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
+def cortex_ingest_remote_sessions(request: Request, body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     """接收外部设备（如台式主机）增量推送的标准化会话批次，汇聚进唯一主脑。"""
-    raw_sessions = body.get("sessions") or []
+    _allow_hub(request)
+    raw_sessions = body.get("sessions", [])
     if not isinstance(raw_sessions, list):
         raise HTTPException(status_code=400, detail="sessions must be a list")
 
+    if len(raw_sessions) > 100 or any(not isinstance(x, dict) or
+            not all(isinstance(x.get(k), str) and x[k] for k in ("session_id", "source_agent")) or
+            not isinstance(x.get("events", []), list) or
+            any(not isinstance(e, dict) for e in x.get("events", [])) for x in raw_sessions):
+        raise HTTPException(422, "Invalid session batch")
     ingested = 0
+    receipts = []
     events_total = 0
     redactions_total = 0
     with _DB_LOCK:
@@ -227,11 +470,18 @@ def cortex_ingest_remote_sessions(body: dict[str, Any] = Body(...)) -> dict[str,
                     events=evs,
                 )
                 ec, rc = db.upsert_session(sess)
+                stored = db.conn.execute(
+                    "SELECT session_id,device_id,updated_at,event_count FROM sessions WHERE session_id=?",
+                    (sess.session_id,),
+                ).fetchone()
+                if stored is not None:
+                    receipts.append(dict(stored))
                 ingested += int(ec > 0)
                 events_total += ec
                 redactions_total += rc
     return {
         "ok": True,
+        "receipts": receipts,
         "sessions_ingested": ingested,
         "sessions_skipped": len(raw_sessions) - ingested,
         "events_ingested": events_total,
@@ -276,11 +526,14 @@ async def cortex_journal_generate(date_str: str, body: dict[str, Any] = Body(def
 
     try:
         res = await asyncio.to_thread(_run)
+        _journal_health(date_str, False)
         return {"ok": True, **res}
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        _journal_health(date_str, True)
+        raise HTTPException(400, "无法生成日记，请检查模型配置与日期") from exc
     except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        _journal_health(date_str, True)
+        raise HTTPException(500, "日记生成失败，请检查模型连接") from exc
 
 
 # ------------------------------------------------------------------ Habits
@@ -301,6 +554,7 @@ def cortex_habits_create(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@router.get("/api/cortex/brief/preview")
 @router.get("/api/cortex/habits/sync/preview")
 def cortex_habits_sync_preview() -> dict[str, Any]:
     with _DB_LOCK:
@@ -308,6 +562,7 @@ def cortex_habits_sync_preview() -> dict[str, Any]:
     return {"ok": True, **res}
 
 
+@router.post("/api/cortex/brief/apply")
 @router.post("/api/cortex/habits/sync/apply")
 def cortex_habits_sync_apply(body: dict[str, Any] = Body(...)) -> dict[str, Any]:
     selected = body.get("agents") or []
@@ -354,63 +609,15 @@ def _rpc_err(req_id: Any, code: int, message: str) -> JSONResponse:
     return JSONResponse({"jsonrpc": "2.0", "id": req_id, "error": {"code": code, "message": message}})
 
 
-_MCP_TOOLS = [
-    *HANDOFF_TOOLS,
-    *EXPERIENCE_TOOLS,
-    {
-        "name": "cortex_search",
-        "description": "Search across all ingested multi-agent sessions (Antigravity, Codex, ZCode, Hermes, DSH, PowerShell) with FTS5.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "query": {"type": "string", "description": "Keyword, error text, file name, or topic."},
-                "agent": {"type": "string", "default": "all"},
-                "limit": {"type": "integer", "default": 15},
-            },
-            "required": ["query"],
-        },
-    },
-    {
-        "name": "cortex_get_session",
-        "description": "Fetch full conversation turns and tool traces of a specific session_id returned by cortex_search.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "session_id": {"type": "string"},
-                "limit": {"type": "integer", "default": 120, "minimum": 1, "maximum": 2000},
-                "offset": {"type": "integer", "minimum": 0, "description": "Zero-based event offset."},
-                "around_seq": {"type": "integer", "description": "Center page on a search result, overriding offset."},
-            },
-            "required": ["session_id"],
-        },
-    },
-    {
-        "name": "cortex_get_journals",
-        "description": "Read recent distilled daily memory journals (or a specific YYYY-MM-DD date).",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "date": {"type": "string", "description": "Optional YYYY-MM-DD. Omit to list recent journals."},
-                "detailed": {"type": "boolean", "default": False},
-            },
-        },
-    },
-    {
-        "name": "cortex_get_habits",
-        "description": "Fetch the user's active working habits & hard rules compiled for the calling agent.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "agent": {"type": "string", "default": "all"},
-            },
-        },
-    },
-]
-
-
 @router.post("/mcp/cortex")
 async def cortex_mcp_endpoint(request: Request) -> JSONResponse:
-    payload = await request.json()
+    _allow_hub(request)
+    try:
+        payload = await request.json()
+    except ValueError:
+        return _rpc_err(None, -32700, "Invalid JSON")
+    if not isinstance(payload, dict) or not isinstance(payload.get("params") or {}, dict):
+        return _rpc_err(None, -32600, "Invalid request")
     req_id = payload.get("id")
     method = payload.get("method", "")
     params = payload.get("params") or {}
@@ -435,50 +642,13 @@ async def cortex_mcp_endpoint(request: Request) -> JSONResponse:
     if method == "tools/call":
         name = params.get("name", "")
         args = params.get("arguments") or {}
-        try:
-            with _DB_LOCK:
-                db = get_cortex_db()
-                if name in ("cortex_lookup_experience", "cortex_report_experience"):
-                    res = handle_experience(db, name, args)
-                elif name in ("cortex_list_projects", "cortex_handoff"):
-                    res = handle_handoff(db, name, args)
-                elif name == "cortex_search":
-                    res = search_with_experience(db,
-                        query=str(args.get("query") or ""),
-                        agent=str(args.get("agent") or "all"),
-                        limit=int(args.get("limit") or 15),
-                    )
-                elif name == "cortex_get_session":
-                    res = db.get_session_detail(
-                        str(args.get("session_id") or ""),
-                        event_limit=int(args.get("limit") or 120),
-                        offset=int(args.get("offset") or 0), around_seq=args.get("around_seq"),
-                    )
-                    if not res:
-                        res = {"error": "session not found"}
-                elif name == "cortex_get_journals":
-                    d = str(args.get("date") or "").strip()
-                    if d:
-                        res = get_journal_for_date(db, d)
-                    else:
-                        res = list_journals_overview(db, days_limit=30)
-                elif name == "cortex_get_habits":
-                    from atlas.cortex.habits_sync import compile_habits_markdown
+        if not isinstance(name, str) or not isinstance(args, dict):
+            return _rpc_err(req_id, -32602, "Invalid tool parameters")
 
-                    hdata = list_habits(db)
-                    active = [h for h in hdata["items"] if h["status"] == "active"]
-                    md = compile_habits_markdown(active, target_agent=str(args.get("agent") or "all"))
-                    res = {"active_count": len(active), "compiled_markdown": md}
-                else:
-                    return _rpc_err(req_id, -32601, f"Unknown tool: {name}")
-            return _rpc_ok(
-                req_id,
-                {"content": [{"type": "text", "text": json.dumps(res, ensure_ascii=False)}], "isError": False},
-            )
-        except Exception as exc:
-            return _rpc_ok(
-                req_id,
-                {"content": [{"type": "text", "text": json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)}], "isError": True},
-            )
+        def call():
+            with _DB_LOCK:
+                return mcp_tool_result(get_cortex_db(), name, args, remote=False)
+
+        return _rpc_ok(req_id, await asyncio.to_thread(call))
 
     return _rpc_err(req_id, -32601, f"Method not found: {method}")

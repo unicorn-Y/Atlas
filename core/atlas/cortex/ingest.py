@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import socket
 import threading
 import time
@@ -7,6 +8,7 @@ from typing import Any
 
 from .adapters import ADAPTERS
 from .db import CortexDB
+from .dlp import redact_text
 
 _SYNC_LOCK = threading.Lock()
 
@@ -49,7 +51,7 @@ def run_sync(
                     max_sessions=max_per_agent,
                 )
                 for sess in gen:
-                    ec, rc = db.upsert_session(sess)
+                    ec, rc = db.upsert_session(sess, enqueue_push=bool(os.environ.get("ATLAS_CORTEX_HUB_URL")))
                     if not ec:
                         continue
                     added += 1
@@ -64,9 +66,16 @@ def run_sync(
             except Exception as exc:
                 db.conn.rollback()
                 added, ev_total, redacted_total = committed
-                err_msg = str(exc)
+                err_msg = redact_text(str(exc), 300) or type(exc).__name__
                 db.update_watermark(agent_name, source_path=source_path, status="error", last_error=err_msg)
 
+            now = time.time()
+            with db.conn:
+                db.conn.execute("""INSERT INTO sync_health(source_agent,last_attempt_at,last_success_at,last_error,consecutive_failures)
+                    VALUES(?,?,?,?,?) ON CONFLICT(source_agent) DO UPDATE SET last_attempt_at=excluded.last_attempt_at,
+                    last_success_at=CASE WHEN excluded.last_error='' THEN excluded.last_success_at ELSE sync_health.last_success_at END,
+                    last_error=excluded.last_error,consecutive_failures=CASE WHEN excluded.last_error='' THEN 0
+                        ELSE sync_health.consecutive_failures+1 END""", (agent_name,now,0 if err_msg else now,err_msg,int(bool(err_msg))))
             summary[agent_name] = {
                 "sessions_synced": added,
                 "events_synced": ev_total,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from typing import Any
@@ -149,10 +150,28 @@ def create_app(
             await asyncio.to_thread(resume_existing_submit_jobs, 10)
         except (ImportError, OSError, RuntimeError, ValueError, TypeError):
             pass
+        cortex_daemon = None
         try:
             async with lifespan(app):
+                if os.environ.get("ATLAS_CORTEX_SYNC_ENABLED", "1").lower() not in {"0", "false", "off"}:
+                    try:
+                        from atlas.cortex.sync_daemon import CortexSyncDaemon
+                        cortex_daemon = CortexSyncDaemon()
+                        cortex_daemon.start()
+                    except (ImportError, RuntimeError, OSError) as exc:
+                        app.state.cortex_sync_start_error = type(exc).__name__
+                        cortex_daemon = None
+                app.state.cortex_sync_daemon = cortex_daemon
                 yield
         finally:
+            cortex_daemon = getattr(app.state, "cortex_sync_daemon", cortex_daemon)
+            if cortex_daemon is not None:
+                try:
+                    await asyncio.to_thread(cortex_daemon.stop)
+                except (RuntimeError, OSError):
+                    pass
+                finally:
+                    app.state.cortex_sync_daemon = None
             # ``@router.on_event`` handlers are never executed when the app owns a
             # lifespan, so the memory services (daily dream loop, embedding
             # worker and index handle) and the PTY process trees are closed

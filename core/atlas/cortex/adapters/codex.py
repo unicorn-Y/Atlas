@@ -5,6 +5,7 @@ import sqlite3
 from pathlib import Path
 from typing import Iterator
 
+from ..dlp import fold_output
 from ..models import UnifiedEvent, UnifiedSession
 
 
@@ -191,7 +192,7 @@ def collect_codex(
                                 timestamp=ts,
                                 tool_name=str(tname),
                                 tool_args=args,
-                                tool_output=out,
+                                tool_output=fold_output(str(tname), out),
                                 is_error=str(obj.get("status") or "") == "failed",
                             )
                         )

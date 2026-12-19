@@ -7,6 +7,7 @@ the unified SQLite WAL database (`data/cortex/cortex.sqlite`).
 from __future__ import annotations
 
 import json
+import os
 import sys
 from typing import Any
 
@@ -21,14 +22,13 @@ from atlas.cortex.journals import get_journal_for_date, list_journals_overview
 PROTOCOL_VERSION = "2024-11-05"
 
 TOOLS = [
-    *HANDOFF_TOOLS,
-    *EXPERIENCE_TOOLS,
     {
         "name": "cortex_search",
         "description": "Search across all multi-device, multi-agent sessions (Antigravity, Codex, ZCode, Hermes, DSH, PowerShell) using FTS5.",
         "inputSchema": {
             "type": "object",
             "properties": {
+                "workspace": {"type":"string","description":"Prioritize hits in this workspace."},
                 "query": {"type": "string", "description": "Keyword, error message, file name, or topic (Chinese/English supported)."},
                 "agent": {"type": "string", "default": "all", "description": "Optional filter: all | antigravity | codex | zcode | hermes | dsh | powershell"},
                 "limit": {"type": "integer", "default": 15},
@@ -45,6 +45,7 @@ TOOLS = [
                 "session_id": {"type": "string"},
                 "limit": {"type": "integer", "default": 120, "minimum": 1, "maximum": 2000},
                 "offset": {"type": "integer", "minimum": 0, "description": "Zero-based event offset."},
+                "tail": {"type":"boolean","default":False},
                 "around_seq": {"type": "integer", "description": "Center page on a search result, overriding offset."},
             },
             "required": ["session_id"],
@@ -89,39 +90,86 @@ TOOLS = [
 ]
 
 
+def _tool(name, description, properties, required=()):
+    return dict(name=name, description=description, inputSchema=dict(type="object", properties=properties, required=list(required)))
+
+
+TOOLS += [
+    _tool("cortex_recent","Recent active sessions and last dialogue or errors.", {
+        "hours":{"type":"number","default":24}, "agent":{"type":"string","default":"all"},
+        "workspace":{"type":"string"}, "limit":{"type":"integer","default":15},
+        "tail_events":{"type":"integer","default":3}}),
+    _tool("cortex_world_query","Look up current entities by key, alias or description.", {
+        "query":{"type":"string"}, "limit":{"type":"integer","default":8}}, ["query"]),
+    _tool("cortex_get_profile","Read active profile sections or the compact brief.",{
+        "mode":{"type":"string","enum":["full","brief"],"default":"full"}}),
+    _tool("cortex_revoke_memory","Mark one identified memory as revoked.",{
+        "target_type":{"type":"string","enum":["world_entity","open_loop","journal","habit","fact","profile"]},
+        "target_key":{"type":"string"}, "reason":{"type":"string"}, "superseded_by":{"type":"string"}},
+        ["target_type","target_key"]),
+]
+from atlas.cortex.sync_daemon import HubUnavailable, ensure_fresh_sync, hub_json
+
+
 def _send(obj: dict[str, Any]) -> None:
     sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\n")
     sys.stdout.flush()
 
 
-def _handle_tool(db: CortexDB, name: str, args: dict[str, Any]) -> dict[str, Any]:
+def call_local_tool(db: CortexDB, name: str, args: dict[str, Any]) -> dict[str, Any]:
     if name in ("cortex_lookup_experience", "cortex_report_experience"):
         return handle_experience(db, name, args)
     if name in ("cortex_list_projects", "cortex_handoff"):
         return handle_handoff(db, name, args)
+    if name in {"cortex_search","cortex_recent"}:
+        ensure_fresh_sync(db)
+    if name == "cortex_recent":
+        return db.get_recent_sessions(**args)
+    if name == "cortex_world_query":
+        from .world_state import query_world_entities
+        return {"items":query_world_entities(db,args["query"],limit=int(args.get("limit",8)))}
+    if name == "cortex_get_profile":
+        if args.get("mode") == "brief":
+            from .brief_compiler import compile_brief
+            return compile_brief(db)
+        from .living_profile import get_living_profile
+        return get_living_profile(db)
+    if name == "cortex_revoke_memory":
+        return {"ok":True, "tombstone":db.add_tombstone(**args)}
     if name == "cortex_search":
-        return search_with_experience(db,
-            query=str(args.get("query") or ""),
-            agent=str(args.get("agent") or "all"),
-            limit=int(args.get("limit") or 15),
-        )
+        query, agent = str(args.get("query") or ""), str(args.get("agent") or "all")
+        limit = int(args.get("limit") or 15)
+        if workspace := str(args.get("workspace") or ""):
+            result = db.search_events(query,agent,limit,workspace=workspace)
+            if query.strip() and agent in ("","all"):
+                from .experience import lookup
+                result["experiences"] = lookup(db,query,2,automatic=True)["items"]
+            return result
+        return search_with_experience(db,query,agent,limit)
+
     if name == "cortex_get_session":
         detail = db.get_session_detail(
             str(args.get("session_id") or ""), event_limit=int(args.get("limit") or 120),
-            offset=int(args.get("offset") or 0), around_seq=args.get("around_seq"),
+            offset=int(args.get("offset") or 0), tail=bool(args.get("tail",False)), around_seq=args.get("around_seq"),
         )
         return detail or {"error": "session not found"}
     if name == "cortex_get_journals":
         d = str(args.get("date") or "").strip()
         if d:
+            if db.is_revoked("journal",d):
+                return {"date":d,"journal":None}
             res = get_journal_for_date(db, d)
             if not args.get("detailed") and res.get("journal"):
                 res["journal"] = {k: v for k, v in res["journal"].items() if k != "detailed_narrative"}
             return res
-        return list_journals_overview(db, days_limit=30)
+        result = list_journals_overview(db, days_limit=30)
+        result["entries"] = [e for e in result["entries"] if not db.is_revoked("journal",e["date"])]
+        result["journal_count"] = sum(e["has_journal"] for e in result["entries"])
+        result["active_days"] = len(result["entries"])
+        return result
     if name == "cortex_get_habits":
         hdata = list_habits(db)
-        active = [h for h in hdata["items"] if h["status"] == "active"]
+        active = [h for h in hdata["items"] if h["status"] == "active" and not db.is_revoked("habit",h["id"])]
         md = compile_habits_markdown(active, target_agent=str(args.get("agent") or "codex"))
         return {"active_count": len(active), "compiled_markdown": md}
     if name == "cortex_propose_habit":
@@ -140,6 +188,57 @@ def _handle_tool(db: CortexDB, name: str, args: dict[str, Any]) -> dict[str, Any
         )
         return {"ok": True, "queued_candidate": created}
     raise KeyError(f"Unknown tool: {name}")
+
+
+# Compatibility for callers of the v1 local helper and four unlisted v1 tool names.
+_handle_tool = call_local_tool
+_READ_ONLY = {"cortex_recent","cortex_search","cortex_get_session","cortex_get_journals",
+              "cortex_get_habits","cortex_world_query","cortex_get_profile","cortex_lookup_experience","cortex_list_projects"}
+
+
+def _result(data,error=False):
+    return {"content":[{"type":"text","text":json.dumps(data,ensure_ascii=False)}],"isError":error}
+
+
+def mcp_tool_result(db, name, args, *, remote=False):
+    try:
+        if not isinstance(args,dict):
+            raise ValueError("arguments must be an object")
+        if remote and os.environ.get("ATLAS_CORTEX_HUB_URL"):
+            # With pending local changes, recently interrupted work remains visible before the next push.
+            pending = False
+            if name in {"cortex_recent","cortex_search"}:
+                ensure_fresh_sync(db)
+                pending = bool(db.conn.execute("SELECT 1 FROM cortex_outbox LIMIT 1").fetchone())
+            try:
+                reply = hub_json("/mcp/cortex",{"jsonrpc":"2.0","id":1,"method":"tools/call",
+                    "params":{"name":name,"arguments":args}})
+                result = reply.get("result",{})
+                if reply.get("id") != 1 or not isinstance(result.get("content"),list) or not isinstance(result.get("isError"),bool):
+                    raise ValueError("invalid hub MCP response")
+                if pending and not result["isError"]:
+                    data = json.loads(result["content"][0]["text"])
+                    local = call_local_tool(db,name,args)
+                    key = "items" if name=="cortex_recent" else "hits"
+                    rank = "updated_at" if key=="items" else "timestamp"
+                    merged = {}
+                    for hit in data[key]+local[key]:
+                        k = (hit["session_id"],hit.get("seq"))
+                        if k not in merged or hit.get(rank,0)>=merged[k].get(rank,0):
+                            merged[k] = hit
+                    data[key] = sorted(merged.values(),key=lambda h:
+                        (bool(args.get("workspace")) and args["workspace"]==h.get("workspace"),h.get(rank,0)),
+                        reverse=True)[:max(1,min(100,int(args.get("limit",15))))]
+                    data["total"] = len(data[key])
+                    return _result(data)
+                return result
+            except HubUnavailable:
+                if name not in _READ_ONLY:
+                    raise ValueError("hub write outcome unknown; not retried locally") from None
+        return _result(call_local_tool(db,name,args))
+    except Exception as exc:
+        from .dlp import redact_text
+        return _result({"ok":False,"error":redact_text(str(exc),300)},True)
 
 
 def main() -> None:
@@ -189,29 +288,7 @@ def main() -> None:
             elif method == "tools/call":
                 name = str(params.get("name") or "")
                 args = params.get("arguments") or {}
-                try:
-                    data = _handle_tool(db, name, args)
-                    _send(
-                        {
-                            "jsonrpc": "2.0",
-                            "id": req_id,
-                            "result": {
-                                "content": [{"type": "text", "text": json.dumps(data, ensure_ascii=False)}],
-                                "isError": False,
-                            },
-                        }
-                    )
-                except Exception as exc:
-                    _send(
-                        {
-                            "jsonrpc": "2.0",
-                            "id": req_id,
-                            "result": {
-                                "content": [{"type": "text", "text": json.dumps({"ok": False, "error": str(exc)}, ensure_ascii=False)}],
-                                "isError": True,
-                            },
-                        }
-                    )
+                _send({"jsonrpc":"2.0","id":req_id,"result":mcp_tool_result(db,name,args,remote=True)})
             else:
                 _send(
                     {

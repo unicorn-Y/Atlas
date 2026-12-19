@@ -9,6 +9,7 @@ try:
 except ImportError:
     zstd = None  # type: ignore[assignment]
 
+from ..dlp import PendingCalls, fold_output
 from ..models import UnifiedEvent, UnifiedSession
 
 
@@ -68,7 +69,7 @@ def collect_dsh(
             try:
                 with open(zf, "rb") as fh:
                     raw = dctx.stream_reader(fh).read().decode("utf-8", errors="ignore")
-            except Exception:
+            except FileNotFoundError:
                 continue
 
             nid = native_guess
@@ -81,6 +82,7 @@ def collect_dsh(
             tokens_out = 0
             first_user_title = ""
             events: list[UnifiedEvent] = []
+            pending = PendingCalls()
             seq = 0
 
             for line in raw.splitlines():
@@ -158,6 +160,7 @@ def collect_dsh(
                             )
                         )
                 elif etype == "tool/call":
+                    pending.add(data.get("toolCallId") or data.get("id"), data.get("name") or "tool")
                     seq += 1
                     events.append(
                         UnifiedEvent(
@@ -174,21 +177,12 @@ def collect_dsh(
                     msg = data.get("message") if isinstance(data.get("message"), dict) else {}
                     out_txt, _ = _extract_blocks(msg.get("content"))
                     is_err = bool(msg.get("isError"))
-                    if events and events[-1].event_type == "tool_call" and not events[-1].tool_output:
-                        events[-1].tool_output = out_txt
-                        events[-1].is_error = is_err
-                    else:
-                        seq += 1
-                        events.append(
-                            UnifiedEvent(
-                                seq=seq,
-                                role="tool",
-                                event_type="tool_result",
-                                timestamp=ts,
-                                tool_output=out_txt,
-                                is_error=is_err,
-                            )
-                        )
+                    name = pending.result(data.get("toolCallId") or msg.get("toolCallId"),
+                                          data.get("name") or msg.get("toolName"))
+                    seq += 1
+                    events.append(UnifiedEvent(seq=seq, role="tool", event_type="tool_result",
+                                               timestamp=ts, tool_name=name, tool_output=fold_output(name,out_txt),
+                                               is_error=is_err))
 
             if not events:
                 continue

@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Iterator
 
 from ..quality import is_machine_message
+from ..dlp import fold_output
 from ..models import UnifiedEvent, UnifiedSession
 
 
@@ -144,7 +145,7 @@ def collect_zcode(
                                 timestamp=ts,
                                 tool_name=tname,
                                 tool_args=args_str,
-                                tool_output=out_str,
+                                tool_output=fold_output(tname, out_str),
                                 file_paths=fpaths,
                                 is_error=str(st.get("status") or "") == "error",
                             )

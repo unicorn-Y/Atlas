@@ -3,12 +3,16 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import os
+import stat
+import tempfile
 import time
 import uuid
 from pathlib import Path
 from typing import Any
 
 from .db import CortexDB
+from .brief_compiler import BEGIN as BRIEF_BEGIN, END as BRIEF_END, compile_brief
 
 BEGIN_MARKER = "<!-- atlas-cortex-habits:begin -->"
 END_MARKER = "<!-- atlas-cortex-habits:end -->"
@@ -57,6 +61,12 @@ def get_sync_targets(db: CortexDB) -> list[dict[str, Any]]:
             "exists": (home / "AppData" / "Local" / "hermes" / "memories" / "USER.md").exists(),
         },
         {
+            "agent": "antigravity",
+            "label": "Antigravity 全局规则",
+            "path": str(home / ".gemini" / "GEMINI.md"),
+            "exists": (home / ".gemini" / "GEMINI.md").exists(),
+        },
+        {
             "agent": "export",
             "label": "Cortex 统一导出文件（随时供反重力/Atlas 引用）",
             "path": str(export_file),
@@ -69,7 +79,8 @@ def get_sync_targets(db: CortexDB) -> list[dict[str, Any]]:
         if p.exists():
             try:
                 txt = p.read_text(encoding="utf-8", errors="ignore")
-                t["has_managed_block"] = (BEGIN_MARKER in txt and END_MARKER in txt)
+                t["has_managed_block"] = ((BEGIN_MARKER in txt and END_MARKER in txt) or
+                                              (BRIEF_BEGIN in txt and BRIEF_END in txt))
             except Exception:
                 pass
     return targets
@@ -282,65 +293,72 @@ def compile_habits_markdown(active_habits: list[dict[str, Any]], target_agent: s
 
 
 def preview_sync(db: CortexDB) -> dict[str, Any]:
-    rows = db.conn.execute("SELECT * FROM habits WHERE status = 'active'").fetchall()
-    active = [_row_to_habit(r) for r in rows]
-    targets = get_sync_targets(db)
-    previews = []
-    for t in targets:
-        block = compile_habits_markdown(active, target_agent=t["agent"])
-        previews.append(
-            {
-                **t,
-                "chars": len(block),
-                "est_tokens": max(1, int(len(block) * 0.72)) if block else 0,
-                "compiled_markdown": block,
-            }
-        )
-    return {"targets": previews}
+    return {"targets":[{**t, **compile_brief(db,t["agent"])} for t in get_sync_targets(db)]}
+
+
+def _replace_managed(original, block):
+    markers = [(BEGIN_MARKER,END_MARKER),(BRIEF_BEGIN,BRIEF_END)]
+    spans = []
+    for begin,end in markers:
+        if original.count(begin) != original.count(end) or original.count(begin)>1:
+            raise ValueError("Malformed managed block; no changes written")
+        if begin in original:
+            i,j = original.index(begin),original.index(end)
+            if i>=j:
+                raise ValueError("Malformed managed block; no changes written")
+            spans.append((i,j+len(end)))
+    if len(spans)>1:
+        raise ValueError("Ambiguous managed blocks; no changes written")
+    newline = "\r\n" if "\r\n" in original else "\n"
+    block = block.rstrip("\n").replace("\n",newline)
+    if spans:
+        i,j = spans[0]
+        return original[:i]+block+original[j:]
+    sep = newline*2 if original and not original.endswith(newline) else newline if original else ""
+    return original+sep+block+newline
 
 
 def apply_sync(db: CortexDB, selected_agents: list[str]) -> dict[str, Any]:
-    """仅更新用户明确勾选的目标文件的托管区间（自动 .bak 备份，绝不破坏文件原有内容）。"""
-    rows = db.conn.execute("SELECT * FROM habits WHERE status = 'active'").fetchall()
-    active = [_row_to_habit(r) for r in rows]
-    target_map = {t["agent"]: t for t in get_sync_targets(db)}
+    """Write only owner-selected targets. Reject broken markers; preserve surrounding bytes."""
+    targets = {t["agent"]:t for t in get_sync_targets(db)}
     results = []
-
-    block_re = re.compile(
-        re.escape(BEGIN_MARKER) + r"[\s\S]*?" + re.escape(END_MARKER) + r"\n?"
-    )
-
-    for agent in selected_agents:
-        t = target_map.get(agent)
-        if not t:
+    for agent in dict.fromkeys(selected_agents):
+        if agent not in targets:
             continue
-        p = Path(t["path"])
-        block = compile_habits_markdown(active, target_agent=agent)
+        p = Path(targets[agent]["path"])
         try:
-            p.parent.mkdir(parents=True, exist_ok=True)
+            block = compile_brief(db,agent)["compiled_markdown"]
+            existed = p.exists()
+            if p.is_symlink():
+                raise ValueError("Refusing a symbolic-link target")
+            before = p.read_bytes() if existed else b""
+            after = _replace_managed(before.decode("utf-8"),block).encode("utf-8")
             backup_path = ""
-            if p.exists():
-                backup_path = str(p) + ".cortex-bak"
-                shutil.copy2(p, backup_path)
-                original = p.read_text(encoding="utf-8", errors="ignore")
-                if BEGIN_MARKER in original and END_MARKER in original:
-                    updated = block_re.sub(block, original, count=1)
-                else:
-                    sep = "\n\n" if original.strip() else ""
-                    updated = original.rstrip() + sep + block
-            else:
-                updated = block
-            p.write_text(updated, encoding="utf-8")
-            results.append(
-                {
-                    "agent": agent,
-                    "path": str(p),
-                    "ok": True,
-                    "backup_path": backup_path,
-                    "chars": len(block),
-                }
-            )
-        except Exception as exc:
-            results.append({"agent": agent, "path": str(p), "ok": False, "error": str(exc)})
-
-    return {"ok": True, "results": results}
+            if after != before:
+                p.parent.mkdir(parents=True, exist_ok=True)
+                if existed:
+                    backup = p.with_name(p.name+".cortex-bak")
+                    if backup.is_symlink():
+                        raise ValueError("Refusing a symbolic-link backup")
+                    shutil.copy2(p,backup)
+                    backup_path = str(backup)
+                with tempfile.NamedTemporaryFile(dir=p.parent, delete=False) as f:
+                    temp = Path(f.name)
+                    try:
+                        f.write(after)
+                    except BaseException:
+                        f.close()
+                        temp.unlink(missing_ok=True)
+                        raise
+                try:
+                    if existed:
+                        temp.chmod(stat.S_IMODE(p.stat().st_mode))
+                    if p.exists()!=existed or (existed and p.read_bytes()!=before):
+                        raise ValueError("Target changed since read; retry")
+                    os.replace(temp,p)
+                finally:
+                    temp.unlink(missing_ok=True)
+            results.append({"agent":agent,"path":str(p),"ok":True,"backup_path":backup_path,"chars":len(block)})
+        except (OSError,UnicodeError,ValueError) as exc:
+            results.append({"agent":agent,"path":str(p),"ok":False,"error":str(exc)})
+    return {"ok":all(r["ok"] for r in results),"results":results}

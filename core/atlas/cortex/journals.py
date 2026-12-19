@@ -10,6 +10,8 @@ from pathlib import Path
 from typing import Any
 
 from .db import CortexDB
+from .world_state import blocked, connection, denies
+from .open_loops import sync_journal_loops
 from .quality import is_machine_message
 
 TZ_CN = timezone(timedelta(hours=8))
@@ -110,6 +112,7 @@ def _row_to_journal(r: Any) -> dict[str, Any]:
     keys = r.keys()
     return {
         "date": r["date"],
+        "pattern_tags": json.loads(r["meta_json"] or "{}").get("pattern_tags", []) if "meta_json" in keys else [],
         "title": r["title"],
         "narrative": r["narrative"],
         "detailed_narrative": r["detailed_narrative"] if "detailed_narrative" in keys else "",
@@ -127,16 +130,39 @@ def _row_to_journal(r: Any) -> dict[str, Any]:
     }
 
 
+def _visible_journal(record, tombstones):
+    """Old L1 records remain historical; active reads must not replay a revoked fact."""
+    excluded, terms = tombstones
+    if ("journal", record["date"]) in excluded:
+        return None
+    if not terms and not excluded:
+        return record
+    result = dict(record)
+    for field in ("title", "narrative", "detailed_narrative", "user_notes"):
+        result[field] = "\n".join(x for x in record[field].splitlines() if not blocked(x,terms))
+    for field in ("decisions", "findings", "open_loops", "pattern_tags"):
+        result[field] = [x for x in record[field] if not blocked(x,terms)]
+    result["citations"] = [c for c in record["citations"] if isinstance(c,dict)
+                           and ("session",str(c.get("session_id","")).casefold()) not in excluded
+                           and not blocked(c.get("title",""),terms)]
+    return result
+
+
 def list_journals_overview(db: CortexDB, days_limit: int = 90) -> dict[str, Any]:
     """返回所有已生成的日记 + 尚未生成日记的真实活跃日目录。"""
     daily = db.get_daily_timeline(days_limit=days_limit)
     saved_rows = db.conn.execute("SELECT * FROM journals ORDER BY date DESC").fetchall()
-    saved_map = {r["date"]: _row_to_journal(r) for r in saved_rows}
+    with connection(db) as con:
+        tombstones = denies(con)
+    saved_map = {r["date"]:visible for r in saved_rows
+                 if (visible := _visible_journal(_row_to_journal(r),tombstones)) is not None}
 
     entries = []
     seen_dates = set()
     for day in daily["days"]:
         d = day["date"]
+        if ("journal", d) in tombstones[0]:
+            continue
         seen_dates.add(d)
         j = saved_map.get(d)
         entries.append(
@@ -185,18 +211,57 @@ def get_journal_for_date(db: CortexDB, date_str: str) -> dict[str, Any]:
     daily = db.get_daily_timeline(days_limit=365)
     day_bucket = next((d for d in daily["days"] if d["date"] == date_str), None)
     row = db.conn.execute("SELECT * FROM journals WHERE date = ?", (date_str,)).fetchone()
-    journal = _row_to_journal(row) if row else None
+    with connection(db) as con:
+        tombstones = denies(con)
+    original = _row_to_journal(row) if row else None
+    journal = _visible_journal(original,tombstones) if original else None
+    # Do not return an old Markdown location on filtered reads. Raw, user-owned
+    # historical files are not a deletion target of a derived-memory tombstone.
+    if ("journal",date_str) in tombstones[0]:
+        return {"date":date_str, "journal":None, "markdown_path":"", "day_activity":None}
     md_path = _journals_dir(db) / f"{date_str}.md"
     return {
         "date": date_str,
         "journal": journal,
-        "markdown_path": str(md_path) if md_path.exists() else "",
+        "markdown_path": str(md_path) if md_path.exists() and journal==original else "",
         "day_activity": day_bucket,
     }
 
 
 def upsert_journal(db: CortexDB, payload: dict[str, Any]) -> dict[str, Any]:
     date_str = str(payload["date"]).strip()
+    if datetime.strptime(date_str,"%Y-%m-%d").date().isoformat() != date_str:
+        raise ValueError("Invalid ISO date")
+    con = db.conn
+    caller_owns_transaction = con.in_transaction
+    # SAVEPOINT never commits caller work. Standalone calls acquire a writer before
+    # capturing the tombstone snapshot so reads and writes remain one transaction.
+    if not caller_owns_transaction:
+        con.execute("BEGIN IMMEDIATE")
+    con.execute("SAVEPOINT cortex_journal_upsert")
+    try:
+        record = _upsert_journal_record(db, date_str, payload)
+        con.execute("RELEASE cortex_journal_upsert")
+    except Exception:
+        con.execute("ROLLBACK TO cortex_journal_upsert")
+        con.execute("RELEASE cortex_journal_upsert")
+        if not caller_owns_transaction:
+            con.rollback()
+        raise
+    if caller_owns_transaction:
+        # Publishing Markdown before the owner commits would expose a rolled-back edit.
+        return {"journal": record, "markdown_path": ""}
+    con.commit()
+    return {"journal": record, "markdown_path": str(write_journal_markdown(db, record))}
+
+
+def _upsert_journal_record(db, date_str, payload):
+    con = db.conn
+    excluded, terms = denies(con)
+    if ("journal",date_str) in excluded:
+        raise ValueError("Revoked journal")
+    if "meta_json" not in {r[1] for r in con.execute("PRAGMA table_info(journals)")}:
+        con.execute("ALTER TABLE journals ADD COLUMN meta_json TEXT NOT NULL DEFAULT '{}'")
     now = time.time()
     existing = db.conn.execute(
         "SELECT * FROM journals WHERE date = ?",
@@ -252,13 +317,23 @@ def upsert_journal(db: CortexDB, payload: dict[str, Any]) -> dict[str, Any]:
         "updated_at": now,
     }
 
+    # Filter model output again: aggregation must not reintroduce a revoked fact.
+    record["pattern_tags"] = [x[:80] for x in (payload.get("pattern_tags") or [])
+                              if isinstance(x,str) and not blocked(x,terms)][:20]
+    for field in ("title","narrative","detailed_narrative","user_notes"):
+        record[field] = "\n".join(x for x in record[field].splitlines() if not blocked(x,terms))
+    for field in ("decisions","findings","open_loops"):
+        record[field] = [x for x in record[field] if not blocked(x,terms)]
+    record["citations"] = [c for c in record["citations"] if isinstance(c,dict)
+                           and ("session",str(c.get("session_id","")).casefold()) not in excluded
+                           and not blocked(c.get("title",""),terms)]
     db.conn.execute(
         """
         INSERT INTO journals (
             date, title, narrative, detailed_narrative, decisions_json, findings_json, open_loops_json,
             user_notes, citations_json, session_count, agents_json, model_used,
-            status, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            status, created_at, updated_at, meta_json
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(date) DO UPDATE SET
             title=excluded.title,
             narrative=excluded.narrative,
@@ -272,7 +347,8 @@ def upsert_journal(db: CortexDB, payload: dict[str, Any]) -> dict[str, Any]:
             agents_json=excluded.agents_json,
             model_used=excluded.model_used,
             status=excluded.status,
-            updated_at=excluded.updated_at
+            updated_at=excluded.updated_at,
+            meta_json=excluded.meta_json
         """,
         (
             record["date"],
@@ -290,11 +366,11 @@ def upsert_journal(db: CortexDB, payload: dict[str, Any]) -> dict[str, Any]:
             record["status"],
             record["created_at"],
             record["updated_at"],
+            json.dumps({"pattern_tags":record["pattern_tags"]}, ensure_ascii=False),
         ),
     )
-    db.conn.commit()
-    md_path = write_journal_markdown(db, record)
-    return {"journal": record, "markdown_path": str(md_path)}
+    sync_journal_loops(con,date_str,record["open_loops"])
+    return record
 
 
 def _clip(text: str, limit: int) -> str:
@@ -344,16 +420,20 @@ def build_day_digest_corpus(db: CortexDB, date_str: str, max_chars: int = 60000)
           AND e.role IN ('user','assistant') AND e.text_content<>''
         ORDER BY e.timestamp, e.seq, e.id
     """, (start, start + 86400))
+    with connection(db) as con:
+        excluded, terms = denies(con)
+    if ("journal", date_str) in excluded:
+        return "", []
     groups: dict[str, list[tuple[str, str]]] = {}
     sources = {}
     for sid, agent, title, ts, role, text in rows:
         text = text.strip()
-        if not text or is_machine_message(text):
+        if not text or is_machine_message(text) or ("session", str(sid).casefold()) in excluded or blocked(text,terms):
             continue
         if sid not in groups:
             when = datetime.fromtimestamp(ts, TZ_CN).strftime("%H:%M")
             sources[sid] = dict(session_id=sid, agent=agent, time=when,
-                                title="" if is_machine_message(title) else title)
+                                title="" if is_machine_message(title) or blocked(title,terms) else title)
             groups[sid] = []
         groups[sid].append((role, text))
 
@@ -388,7 +468,8 @@ JOURNAL_SYSTEM_PROMPT = """你是用户的个人长期记忆整理引擎。请�
   "detailed_narrative": "【详尽实录版】按精确时间点与每场会话全过程展开的超高密度实录，逐阶段还原所有问答拉扯、具体报错原文、排查步骤、文件路径、实测数字、被推翻的方案和小插曲，同样用 ### 分节、**加粗**、列表和 `行内代码` 组织",
   "decisions": ["具体拍板定下的决定或否掉的方案（说明前后对比与原因）"],
   "findings": ["当天实测验证出的硬核事实、具体参数、报错根因或避坑记录"],
-  "open_loops": ["当天未收尾事项或新冒出来的后续方向"]
+  "open_loops": ["材料证实仍待处理的事项，已完成、纯猜测的不要添加"],
+  "pattern_tags": ["有多条证据支持的可迁移工作/生活模式，没有则返回空数组"]
 }"""
 
 
@@ -463,6 +544,7 @@ def generate_journal_with_llm(
             "decisions": parsed.get("decisions") or [],
             "findings": parsed.get("findings") or [],
             "open_loops": parsed.get("open_loops") or [],
+            "pattern_tags": parsed.get("pattern_tags") or [],
             "user_notes": old_notes,
             "citations": citations,
             "session_count": len(citations),

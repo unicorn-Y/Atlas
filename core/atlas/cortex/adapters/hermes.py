@@ -5,6 +5,7 @@ import sqlite3
 from pathlib import Path
 from typing import Iterator
 
+from ..dlp import PendingCalls, fold_output
 from ..models import UnifiedEvent, UnifiedSession
 
 
@@ -55,9 +56,11 @@ def collect_hermes(
                     if existing_updated.get(sid, 0.0) >= updated_at - 0.5:
                         continue
 
+                    cols = {r[1] for r in conn.execute("PRAGMA table_info(messages)")}
+                    call_col = "tool_call_id" if "tool_call_id" in cols else "NULL AS tool_call_id"
                     mrows = conn.execute(
-                        """
-                        SELECT role, content, tool_name, tool_calls, timestamp, token_count,
+                        f"""
+                        SELECT {call_col},role, content, tool_name, tool_calls, timestamp, token_count,
                                reasoning_content, reasoning
                         FROM messages
                         WHERE session_id = ?
@@ -67,6 +70,7 @@ def collect_hermes(
                     ).fetchall()
 
                     events: list[UnifiedEvent] = []
+                    pending = PendingCalls()
                     seq = 0
                     first_user_title = ""
 
@@ -115,6 +119,7 @@ def collect_hermes(
                                         for tc in tcs:
                                             fn = tc.get("function") if isinstance(tc, dict) else None
                                             tname = (fn.get("name") if isinstance(fn, dict) else tc.get("name")) or "tool"
+                                            pending.add(tc.get("id"), tname)
                                             targs = (fn.get("arguments") if isinstance(fn, dict) else tc.get("arguments")) or ""
                                             seq += 1
                                             events.append(
@@ -144,21 +149,10 @@ def collect_hermes(
                                     )
                                 )
                         elif role == "tool":
-                            tname = str(mr["tool_name"] or "tool")
-                            if events and events[-1].event_type == "tool_call" and not events[-1].tool_output:
-                                events[-1].tool_output = content
-                            else:
-                                seq += 1
-                                events.append(
-                                    UnifiedEvent(
-                                        seq=seq,
-                                        role="tool",
-                                        event_type="tool_result",
-                                        timestamp=ts,
-                                        tool_name=tname,
-                                        tool_output=content,
-                                    )
-                                )
+                            tname = pending.result(mr["tool_call_id"], mr["tool_name"])
+                            seq += 1
+                            events.append(UnifiedEvent(seq=seq, role="tool", event_type="tool_result",
+                                                       timestamp=ts, tool_name=tname, tool_output=fold_output(tname,content)))
 
                     if not events:
                         continue

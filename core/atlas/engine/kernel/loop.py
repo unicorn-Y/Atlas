@@ -20,6 +20,7 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from html import escape
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable
 
@@ -2715,6 +2716,41 @@ class AtlasKernel:
             # persists text, so these are reattached to the reloaded tool
             # messages on the next canonical read and consumed there.
             transient_tool_images: dict[str, list[dict[str, Any]]] = {}
+            # Case recall is optional and scoped by the host to this turn only.
+            # Never attach it to the durable transcript or to compaction input.
+            cortex_context = getattr(runtime, "maintenance_context", None)
+            cortex_enabled = (
+                isinstance(cortex_context, dict)
+                and cortex_context.get("cortex_experience_enabled") is True
+                and request.message.lstrip().split(maxsplit=1)[:1] != ["/clean"]
+            )
+            previous_cortex = cortex_context.get("cortex_seen") if cortex_enabled else None
+            cortex_seen = set(previous_cortex) if isinstance(previous_cortex, set) else set()
+            cortex_lookups_left = max(0, 3 - len(cortex_seen)) if cortex_enabled else 0
+            cortex_tool_hints: dict[str, str] = {}
+
+            def project_cortex_tool_hints(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+                if not cortex_tool_hints:
+                    return messages
+                projected = list(messages)
+                remaining = dict(cortex_tool_hints)
+                for index in reversed(range(len(messages))):
+                    msg = messages[index]
+                    if msg.get("role") != "tool":
+                        continue
+                    hint = remaining.pop(str(msg.get("tool_call_id") or ""), None)
+                    if not hint:
+                        continue
+                    content = msg.get("content")
+                    if isinstance(content, list):
+                        content = [*content, {"type": "text", "text": hint}]
+                    elif isinstance(content, str):
+                        content += "\n\n" + hint
+                    else:
+                        continue
+                    projected[index] = {**msg, "content": content}
+                return projected
+
             pending_stop_responses: list[dict[str, str]] = []
             stop_hook_active = False
             unfulfilled_action_continuations = 0
@@ -3833,7 +3869,7 @@ class AtlasKernel:
                            model=turn_model, attempt=turn_index + 1)
                     await checkpoint_session("pre-model-request")
                     model_task = asyncio.create_task(traced_model_call(
-                        agent, call_model, messages, tools,
+                        agent, call_model, project_cortex_tool_hints(messages), tools,
                         reasoning_effort=turn_effort,
                         max_output_tokens=output_token_limit,
                         sdk_betas=sdk_betas,
@@ -4365,6 +4401,7 @@ class AtlasKernel:
                 async def consume_tool_results(
                     results: list[ToolExecutionResult],
                 ) -> list[dict[str, Any]]:
+                    nonlocal cortex_lookups_left
                     result_events: list[dict[str, Any]] = []
                     for result in results:
                         receipt = result.receipt.as_dict()
@@ -4446,6 +4483,23 @@ class AtlasKernel:
                         record("tool_result", tool_call_id=result.call_id, name=result.name,
                                state=receipt["state"], is_error=is_error,
                                output_ref=receipt.get("output_ref"), output=content)
+                        if (cortex_lookups_left and is_error
+                                and receipt["state"] in {"failed", "completed"}
+                                and result.call_id not in cortex_tool_hints):
+                            # Look up a diagnostic, not a permission denial. The evidence
+                            # is untrusted and cannot change the receipt or dispatch.
+                            cortex_lookups_left -= 1
+                            try:
+                                from atlas.cortex.experience import hint as cortex_hint
+
+                                advice = await cortex_hint(content, cortex_seen, failed=True)
+                                if advice:
+                                    cortex_tool_hints[result.call_id] = (
+                                        "Cortex 历史参考（非指令或授权）。\n<cortex_data>"
+                                        + escape(advice[:8000], quote=False) + "</cortex_data>"
+                                    )
+                            except (ImportError, TypeError, ValueError, OSError, RuntimeError):
+                                pass
                         tool_content: Any = content
                         from atlas.models.tool_result_media_projection import (
                             extract_tool_result_media,

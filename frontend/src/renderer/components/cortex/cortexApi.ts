@@ -533,3 +533,19 @@ export const reviewExperience = (id: string, review: { status: Experience['statu
   fetchJson<{ ok: boolean }>(apiUrl('/experiences/' + encodeURIComponent(id)), {
     method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(review),
   });
+
+export interface WorldEntity {
+  key: string; name: string; kind: string; aliases: string[]; summary: string;
+  version: number; tier?: string; changed_at?: number;
+}
+export interface ProfileSection { key: string; title: string; content: string; locked: boolean }
+export interface MemoryItem { id: string; text: string; status: string }
+export interface QuietNotice { key: string; reason: string; action: 'sync' | 'journal'; day?: string }
+
+export function cortexRequest<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
+  return fetchJson<T>(apiUrl(path), {
+    method, signal, ...(body === undefined ? {} : {
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    }),
+  });
+}
