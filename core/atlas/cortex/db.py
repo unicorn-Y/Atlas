@@ -1,0 +1,831 @@
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import json
+import os
+import re
+import sqlite3
+import time
+from pathlib import Path
+from typing import Any
+
+from .dlp import sanitize_text
+from .models import UnifiedSession
+from .quality import is_machine_message, repair_zcode_events
+
+
+def resolve_db_path() -> Path:
+    if path := os.environ.get("ATLAS_CORTEX_DB"):
+        return Path(path)
+    data = os.environ.get("ATLAS_DATA_DIR")
+    return (Path(data) if data else Path(__file__).resolve().parents[3] / "data") / "cortex" / "cortex.sqlite"
+
+
+SCHEMA_SQL = """
+PRAGMA journal_mode = WAL;
+PRAGMA synchronous = NORMAL;
+PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS sessions (
+    session_id TEXT PRIMARY KEY,
+    source_agent TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    native_id TEXT NOT NULL,
+    title TEXT NOT NULL,
+    workspace TEXT NOT NULL DEFAULT '',
+    model TEXT NOT NULL DEFAULT '',
+    started_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    turn_count INTEGER NOT NULL DEFAULT 0,
+    event_count INTEGER NOT NULL DEFAULT 0,
+    tool_call_count INTEGER NOT NULL DEFAULT 0,
+    tokens_in INTEGER NOT NULL DEFAULT 0,
+    tokens_out INTEGER NOT NULL DEFAULT 0,
+    redacted_count INTEGER NOT NULL DEFAULT 0,
+    source_path TEXT NOT NULL DEFAULT '',
+    raw_meta_json TEXT NOT NULL DEFAULT '{}',
+    ingested_at REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_sessions_agent_updated ON sessions(source_agent, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sessions_updated ON sessions(updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_sessions_workspace ON sessions(workspace);
+
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+    seq INTEGER NOT NULL,
+    role TEXT NOT NULL,
+    event_type TEXT NOT NULL,
+    timestamp REAL NOT NULL,
+    text_content TEXT NOT NULL DEFAULT '',
+    tool_name TEXT NOT NULL DEFAULT '',
+    tool_args TEXT NOT NULL DEFAULT '',
+    tool_output TEXT NOT NULL DEFAULT '',
+    file_paths_json TEXT NOT NULL DEFAULT '[]',
+    model TEXT NOT NULL DEFAULT '',
+    tokens INTEGER NOT NULL DEFAULT 0,
+    is_error INTEGER NOT NULL DEFAULT 0,
+    redacted_count INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_events_session_seq ON events(session_id, seq);
+
+CREATE INDEX IF NOT EXISTS idx_events_daily ON events(session_id, timestamp, role, event_type, redacted_count);
+CREATE TABLE IF NOT EXISTS cortex_focus (
+    project_id TEXT PRIMARY KEY, query TEXT NOT NULL, note TEXT NOT NULL,
+    active INTEGER NOT NULL DEFAULT 0, updated_at REAL NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_cortex_focus_active ON cortex_focus(active) WHERE active=1;
+CREATE TABLE IF NOT EXISTS cortex_migrations (name TEXT PRIMARY KEY);
+
+CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(
+    session_id UNINDEXED,
+    event_id UNINDEXED,
+    source_agent UNINDEXED,
+    title,
+    text_content,
+    tool_name,
+    tool_output,
+    tokenize = 'trigram'
+);
+
+CREATE TABLE IF NOT EXISTS sync_watermarks (
+    source_agent TEXT PRIMARY KEY,
+    last_sync_at REAL NOT NULL,
+    last_cursor TEXT NOT NULL DEFAULT '',
+    sessions_indexed INTEGER NOT NULL DEFAULT 0,
+    events_indexed INTEGER NOT NULL DEFAULT 0,
+    redactions_total INTEGER NOT NULL DEFAULT 0,
+    source_path TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'ok',
+    last_error TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS dlp_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    source_agent TEXT NOT NULL,
+    rule_name TEXT NOT NULL,
+    hit_count INTEGER NOT NULL,
+    recorded_at REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_dlp_audit_time ON dlp_audit(recorded_at DESC);
+
+CREATE TABLE IF NOT EXISTS journals (
+    date TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    narrative TEXT NOT NULL DEFAULT '',
+    detailed_narrative TEXT NOT NULL DEFAULT '',
+    decisions_json TEXT NOT NULL DEFAULT '[]',
+    findings_json TEXT NOT NULL DEFAULT '[]',
+    open_loops_json TEXT NOT NULL DEFAULT '[]',
+    user_notes TEXT NOT NULL DEFAULT '',
+    citations_json TEXT NOT NULL DEFAULT '[]',
+    session_count INTEGER NOT NULL DEFAULT 0,
+    agents_json TEXT NOT NULL DEFAULT '[]',
+    model_used TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'draft',
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS habits (
+    id TEXT PRIMARY KEY,
+    category TEXT NOT NULL,
+    title TEXT NOT NULL,
+    content TEXT NOT NULL,
+    strength TEXT NOT NULL DEFAULT 'prefer',
+    scope_agents_json TEXT NOT NULL DEFAULT '["all"]',
+    status TEXT NOT NULL DEFAULT 'active',
+    source TEXT NOT NULL DEFAULT 'manual',
+    source_session_id TEXT NOT NULL DEFAULT '',
+    source_note TEXT NOT NULL DEFAULT '',
+    locked INTEGER NOT NULL DEFAULT 0,
+    version INTEGER NOT NULL DEFAULT 1,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_habits_status_cat ON habits(status, category, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS habit_history (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    habit_id TEXT NOT NULL REFERENCES habits(id) ON DELETE CASCADE,
+    version INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    content TEXT NOT NULL,
+    strength TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    changed_at REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_habit_history_hid ON habit_history(habit_id, version DESC);
+"""
+
+
+class CortexDB:
+    def __init__(self, db_path: str | Path, *, read_only: bool = False):
+        self.db_path = Path(db_path)
+        if read_only:
+            self.conn = sqlite3.connect(self.db_path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.5)
+            self.conn.row_factory = sqlite3.Row
+            return
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        self.conn.row_factory = sqlite3.Row
+        from .experience import SCHEMA as experience_schema
+
+        self.conn.executescript(SCHEMA_SQL + experience_schema)
+        # 兼容平滑迁移：为已有 journals 表补充 detailed_narrative 列
+        jcols = {r[1] for r in self.conn.execute("PRAGMA table_info(journals)").fetchall()}
+        if "detailed_narrative" not in jcols:
+            self.conn.execute("ALTER TABLE journals ADD COLUMN detailed_narrative TEXT NOT NULL DEFAULT ''")
+        from .seed_initial import repair_seed_metadata
+
+        with self.conn:
+            applied = self.conn.execute(
+                "INSERT OR IGNORE INTO cortex_migrations(name) VALUES ('message-origin-v1')"
+            )
+            if applied.rowcount:
+                repair_zcode_events(self.conn)
+                repair_seed_metadata(self.conn)
+            applied = self.conn.execute(
+                "INSERT OR IGNORE INTO cortex_migrations(name) VALUES ('zcode-delegation-v1')"
+            )
+            if applied.rowcount:
+                self.conn.execute("""
+                    UPDATE events SET role='agent'
+                    WHERE session_id GLOB 'zcode:sess_subagent_*' AND role='user' AND event_type='message'
+                """)
+                self.conn.execute("""
+                    UPDATE sessions SET turn_count=0 WHERE session_id GLOB 'zcode:sess_subagent_*'
+                """)
+
+    def close(self) -> None:
+        self.conn.close()
+
+    def get_existing_updated_map(self, source_agent: str) -> dict[str, float]:
+        rows = self.conn.execute(
+            "SELECT session_id, updated_at FROM sessions WHERE source_agent = ?",
+            (source_agent,),
+        ).fetchall()
+        return {r["session_id"]: float(r["updated_at"]) for r in rows}
+
+    def upsert_session(self, s: UnifiedSession) -> tuple[int, int]:
+        """写入或更新整场会话（带强制 DLP 脱敏与 FTS5 同步）。返回 (写入事件数, 脱敏命中数)。"""
+        # Reject stale remote snapshots before replacing an entire transcript.
+        old = self.conn.execute(
+            "SELECT updated_at, event_count FROM sessions WHERE session_id=?", (s.session_id,)
+        ).fetchone()
+        if not s.events or (old and (old["updated_at"] > s.updated_at or len(s.events) < old["event_count"])):
+            return 0, 0
+        now = time.time()
+        clean_title, title_hits = sanitize_text(s.title or "(未命名会话)", max_chars=240)
+        all_hits: dict[str, int] = dict(title_hits)
+
+        sanitized_events: list[tuple[Any, ...]] = []
+        turn_count = 0
+        tool_call_count = 0
+
+        for ev in s.events:
+            if (s.source_agent == "zcode" and ev.role == "user" and ev.event_type == "message"
+                    and is_machine_message(ev.text_content)):
+                ev.role = ev.event_type = "system"
+            elif ev.role == "user" and s.session_id.startswith("zcode:sess_subagent_"):
+                ev.role = "agent"
+            txt, h1 = sanitize_text(ev.text_content, max_chars=0)
+            args, h2 = sanitize_text(ev.tool_args, max_chars=0)
+            out, h3 = sanitize_text(ev.tool_output, max_chars=0)
+            ev_hits = sum(h1.values()) + sum(h2.values()) + sum(h3.values())
+            for h in (h1, h2, h3):
+                for k, v in h.items():
+                    all_hits[k] = all_hits.get(k, 0) + v
+
+            if ev.role == "user" and ev.event_type == "message":
+                turn_count += 1
+            if ev.event_type in ("tool_call", "command", "file_change"):
+                tool_call_count += 1
+
+            sanitized_events.append(
+                (
+                    s.session_id,
+                    ev.seq,
+                    ev.role,
+                    ev.event_type,
+                    ev.timestamp or s.updated_at or s.started_at,
+                    txt,
+                    ev.tool_name[:120] if ev.tool_name else "",
+                    args,
+                    out,
+                    json.dumps(ev.file_paths[:30], ensure_ascii=False),
+                    ev.model[:100] if ev.model else "",
+                    int(ev.tokens or 0),
+                    1 if ev.is_error else 0,
+                    ev_hits,
+                )
+            )
+
+        total_redacted = sum(all_hits.values())
+        cur = self.conn.cursor()
+        # 清理旧事件与旧 FTS 索引
+        cur.execute("DELETE FROM events_fts WHERE session_id = ?", (s.session_id,))
+        cur.execute("DELETE FROM events WHERE session_id = ?", (s.session_id,))
+        cur.execute("DELETE FROM dlp_audit WHERE session_id = ?", (s.session_id,))
+
+        cur.execute(
+            """
+            INSERT INTO sessions (
+                session_id, source_agent, device_id, native_id, title, workspace, model,
+                started_at, updated_at, turn_count, event_count, tool_call_count,
+                tokens_in, tokens_out, redacted_count, source_path, raw_meta_json, ingested_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(session_id) DO UPDATE SET
+                title=excluded.title,
+                workspace=excluded.workspace,
+                model=excluded.model,
+                started_at=excluded.started_at,
+                updated_at=excluded.updated_at,
+                turn_count=excluded.turn_count,
+                event_count=excluded.event_count,
+                tool_call_count=excluded.tool_call_count,
+                tokens_in=excluded.tokens_in,
+                tokens_out=excluded.tokens_out,
+                redacted_count=excluded.redacted_count,
+                source_path=excluded.source_path,
+                raw_meta_json=excluded.raw_meta_json,
+                ingested_at=excluded.ingested_at
+            """,
+            (
+                s.session_id,
+                s.source_agent,
+                s.device_id,
+                s.native_id,
+                clean_title,
+                s.workspace or "",
+                s.model or "",
+                float(s.started_at),
+                float(s.updated_at),
+                turn_count,
+                len(sanitized_events),
+                tool_call_count,
+                int(s.tokens_in or 0),
+                int(s.tokens_out or 0),
+                total_redacted,
+                s.source_path or "",
+                json.dumps(s.raw_meta, ensure_ascii=False),
+                now,
+            ),
+        )
+
+        for row in sanitized_events:
+            cur.execute(
+                """
+                INSERT INTO events (
+                    session_id, seq, role, event_type, timestamp, text_content,
+                    tool_name, tool_args, tool_output, file_paths_json,
+                    model, tokens, is_error, redacted_count
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                row,
+            )
+            ev_id = cur.lastrowid
+            # 只对有实际可读文本/工具输出的事件写入 FTS5，保持索引高信噪比
+            txt_content = row[5]
+            tool_name = row[6]
+            tool_output = row[8]
+            if txt_content or tool_output or tool_name:
+                cur.execute(
+                    """
+                    INSERT INTO events_fts (session_id, event_id, source_agent, title, text_content, tool_name, tool_output)
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        s.session_id,
+                        ev_id,
+                        s.source_agent,
+                        clean_title,
+                        txt_content[:14000],
+                        tool_name,
+                        tool_output[:2000],
+                    ),
+                )
+
+        for rule_name, hit_cnt in all_hits.items():
+            cur.execute(
+                """
+                INSERT INTO dlp_audit (session_id, source_agent, rule_name, hit_count, recorded_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (s.session_id, s.source_agent, rule_name, hit_cnt, now),
+            )
+
+        # Keep examples and their anchors in the same transaction as the transcript.
+        from .experience import index_session
+
+        index_session(self, {"session_id": s.session_id, "workspace": s.workspace or "", "ingested_at": now})
+        return len(sanitized_events), total_redacted
+
+    def update_watermark(
+        self,
+        source_agent: str,
+        source_path: str,
+        status: str = "ok",
+        last_error: str = "",
+        last_cursor: str = "",
+    ) -> None:
+        stats = self.conn.execute(
+            """
+            SELECT COUNT(*) AS sc, COALESCE(SUM(event_count), 0) AS ec, COALESCE(SUM(redacted_count), 0) AS rc
+            FROM sessions WHERE source_agent = ?
+            """,
+            (source_agent,),
+        ).fetchone()
+        self.conn.execute(
+            """
+            INSERT INTO sync_watermarks (
+                source_agent, last_sync_at, last_cursor, sessions_indexed,
+                events_indexed, redactions_total, source_path, status, last_error
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(source_agent) DO UPDATE SET
+                last_sync_at=excluded.last_sync_at,
+                last_cursor=excluded.last_cursor,
+                sessions_indexed=excluded.sessions_indexed,
+                events_indexed=excluded.events_indexed,
+                redactions_total=excluded.redactions_total,
+                source_path=excluded.source_path,
+                status=excluded.status,
+                last_error=excluded.last_error
+            """,
+            (
+                source_agent,
+                time.time(),
+                last_cursor,
+                int(stats["sc"]),
+                int(stats["ec"]),
+                int(stats["rc"]),
+                source_path,
+                status,
+                last_error,
+            ),
+        )
+        self.conn.commit()
+
+    def get_stats(self) -> dict[str, Any]:
+        totals = self.conn.execute(
+            """
+            SELECT
+                COUNT(*) AS sessions,
+                COALESCE(SUM(event_count), 0) AS events,
+                COALESCE(SUM(turn_count), 0) AS turns,
+                COALESCE(SUM(tool_call_count), 0) AS tool_calls,
+                COALESCE(SUM(redacted_count), 0) AS redactions,
+                MIN(started_at) AS earliest_at,
+                MAX(updated_at) AS latest_at
+            FROM sessions
+            """
+        ).fetchone()
+        by_agent = [
+            dict(r)
+            for r in self.conn.execute(
+                """
+                SELECT
+                    s.source_agent,
+                    COUNT(*) AS sessions,
+                    COALESCE(SUM(s.event_count), 0) AS events,
+                    COALESCE(SUM(s.turn_count), 0) AS turns,
+                    COALESCE(SUM(s.tool_call_count), 0) AS tool_calls,
+                    COALESCE(SUM(s.redacted_count), 0) AS redactions,
+                    MAX(s.updated_at) AS latest_at,
+                    w.last_sync_at,
+                    w.source_path,
+                    w.status,
+                    w.last_error
+                FROM sessions s
+                LEFT JOIN sync_watermarks w ON w.source_agent = s.source_agent
+                GROUP BY s.source_agent
+                ORDER BY sessions DESC
+                """
+            ).fetchall()
+        ]
+        dlp_rules = [
+            dict(r)
+            for r in self.conn.execute(
+                """
+                SELECT rule_name, SUM(hit_count) AS total_hits, COUNT(DISTINCT session_id) AS sessions_affected
+                FROM dlp_audit
+                GROUP BY rule_name
+                ORDER BY total_hits DESC
+                """
+            ).fetchall()
+        ]
+        db_size = self.db_path.stat().st_size if self.db_path.exists() else 0
+        return {
+            "db_path": str(self.db_path),
+            "db_size_bytes": db_size,
+            "db_size_mb": round(db_size / 1024 / 1024, 2),
+            "totals": dict(totals) if totals else {},
+            "by_agent": by_agent,
+            "dlp_rules": dlp_rules,
+        }
+
+    def list_sessions(
+        self,
+        agent: str = "",
+        query: str = "",
+        limit: int = 80,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        limit = max(1, min(int(limit), 300))
+        offset = max(0, int(offset))
+        params: list[Any] = []
+        where: list[str] = []
+
+        if agent and agent != "all":
+            where.append("s.source_agent = ?")
+            params.append(agent)
+
+        q = query.strip()
+        if q:
+            if len(q) >= 3:
+                safe_q = '"' + q.replace('"', '""') + '"'
+                where.append(
+                    "(s.title LIKE ? OR s.workspace LIKE ? OR s.session_id IN (SELECT DISTINCT session_id FROM events_fts WHERE events_fts MATCH ?))"
+                )
+                params.extend([f"%{q}%", f"%{q}%", safe_q])
+            else:
+                where.append(
+                    "(s.title LIKE ? OR s.workspace LIKE ? OR s.session_id IN (SELECT DISTINCT session_id FROM events WHERE text_content LIKE ? LIMIT 500))"
+                )
+                params.extend([f"%{q}%", f"%{q}%", f"%{q}%"])
+
+        where_sql = ("WHERE " + " AND ".join(where)) if where else ""
+        total = self.conn.execute(
+            f"SELECT COUNT(*) FROM sessions s {where_sql}", params
+        ).fetchone()[0]
+
+        rows = self.conn.execute(
+            f"""
+            SELECT session_id, source_agent, device_id, native_id, title, workspace, model,
+                   started_at, updated_at, turn_count, event_count, tool_call_count,
+                   tokens_in, tokens_out, redacted_count, source_path
+            FROM sessions s
+            {where_sql}
+            ORDER BY s.updated_at DESC
+            LIMIT ? OFFSET ?
+            """,
+            [*params, limit, offset],
+        ).fetchall()
+
+        return {
+            "total": int(total),
+            "limit": limit,
+            "offset": offset,
+            "items": [dict(r) for r in rows],
+        }
+
+    def get_session_detail(
+        self, session_id: str, event_limit: int = 500, *, offset: int = 0, around_seq: int | None = None,
+    ) -> dict[str, Any] | None:
+        srow = self.conn.execute(
+            "SELECT * FROM sessions WHERE session_id = ?", (session_id,)
+        ).fetchone()
+        if not srow:
+            return None
+        limit = max(1, min(int(event_limit), 2000))
+        if around_seq is not None:
+            before = self.conn.execute(
+                "SELECT COUNT(*) FROM events WHERE session_id=? AND seq<?", (session_id, int(around_seq))
+            ).fetchone()[0]
+            offset = before - limit // 2
+        offset = max(0, int(offset))
+        erows = self.conn.execute(
+            """
+            SELECT id, seq, role, event_type, timestamp, text_content,
+                   tool_name, tool_args, tool_output, file_paths_json,
+                   model, tokens, is_error, redacted_count
+            FROM events
+            WHERE session_id = ?
+            ORDER BY seq ASC, id ASC
+            LIMIT ? OFFSET ?
+            """,
+            (session_id, limit, offset),
+        ).fetchall()
+        events = []
+        for r in erows:
+            d = dict(r)
+            try:
+                d["file_paths"] = json.loads(d.pop("file_paths_json") or "[]")
+            except Exception:
+                d["file_paths"] = []
+            d["is_error"] = bool(d["is_error"])
+            events.append(d)
+
+        sdict = dict(srow)
+        try:
+            sdict["raw_meta"] = json.loads(sdict.pop("raw_meta_json") or "{}")
+        except Exception:
+            sdict["raw_meta"] = {}
+        sdict["events"] = events
+        sdict["offset"] = offset
+        sdict["has_more"] = offset + len(events) < srow["event_count"]
+        return sdict
+
+    def search_events(
+        self, query: str, agent: str = "", limit: int = 40, *, messages_only: bool = False,
+    ) -> dict[str, Any]:
+        q = query.strip()
+        if not q:
+            return {"query": "", "total": 0, "hits": []}
+        limit = max(1, min(int(limit), 100))
+        t0 = time.perf_counter()
+
+        # Raw tool traces remain available in Cortex. The agent only recalls dialogue.
+        visible = ("e.event_type='message' AND e.role IN ('user','assistant')"
+                   if messages_only else "e.role<>'system'")
+        rank = """CASE WHEN e.event_type='message' AND e.role='user' THEN 0
+                       WHEN e.event_type='message' AND e.role='assistant' THEN 1
+                       WHEN e.event_type='reasoning' THEN 3 ELSE 2 END"""
+        if len(q) >= 3:
+            safe_q = '"' + q.replace('"', '""') + '"'
+            agent_sql = "AND f.source_agent = ?" if (agent and agent != "all") else ""
+            params: list[Any] = [safe_q]
+            if agent and agent != "all":
+                params.append(agent)
+            params.append(limit)
+            rows = self.conn.execute(
+                f"""
+                SELECT
+                    f.session_id,
+                    f.event_id,
+                    f.source_agent,
+                    s.title AS session_title,
+                    s.workspace,
+                    e.seq,
+                    e.role,
+                    e.event_type,
+                    e.timestamp,
+                    e.tool_name,
+                    snippet(events_fts, 4, '【', '】', ' … ', 28) AS text_snippet,
+                    snippet(events_fts, 6, '【', '】', ' … ', 20) AS output_snippet
+                FROM events_fts f
+                JOIN sessions s ON s.session_id = f.session_id
+                JOIN events e ON e.id = f.event_id
+                WHERE events_fts MATCH ? AND {visible} {agent_sql}
+                ORDER BY {rank}, e.timestamp DESC, e.id DESC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+            hits = [dict(r) for r in rows]
+        else:
+            agent_sql = "AND s.source_agent = ?" if (agent and agent != "all") else ""
+            escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            params = [f"%{escaped}%", f"%{escaped}%"]
+            if agent and agent != "all":
+                params.append(agent)
+            params.append(limit)
+            rows = self.conn.execute(
+                f"""
+                SELECT
+                    e.session_id,
+                    e.id AS event_id,
+                    s.source_agent,
+                    s.title AS session_title,
+                    s.workspace,
+                    e.seq,
+                    e.role,
+                    e.event_type,
+                    e.timestamp,
+                    e.tool_name,
+                    substr(e.text_content, 1, 220) AS text_snippet,
+                    substr(e.tool_output, 1, 140) AS output_snippet
+                FROM events e
+                JOIN sessions s ON s.session_id = e.session_id
+                WHERE (e.text_content LIKE ? ESCAPE char(92) OR e.tool_output LIKE ? ESCAPE char(92)) AND {visible} {agent_sql}
+                ORDER BY {rank}, e.timestamp DESC, e.id DESC
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+            hits = [dict(r) for r in rows]
+
+        # Retry only after a literal miss, preserving explicit agent filters.
+        if not hits and len(q) >= 4:
+            topic = q
+            narrowed = agent
+            for alias, name in (("反重力", "antigravity"), ("Antigravity", "antigravity"),
+                                ("Codex", "codex"), ("ZCode", "zcode"), ("Hermes", "hermes")):
+                if topic.lower().startswith(alias.lower()) and agent in ("", "all", name):
+                    narrowed = name
+                    topic = topic[len(alias):].strip()
+                    break
+            topic = re.sub(r"^(?:之前|最近|上次|昨天|帮我|做的|写的|那个|这个|超级|的|\s)+", "", topic)
+            if len(topic) >= 3 and topic != q and len(q) <= 256:
+                result = self.search_events(topic, narrowed, limit, messages_only=messages_only)
+                result.update(query=q, matched_query=topic, elapsed_ms=round((time.perf_counter()-t0)*1000, 1))
+                return result
+
+        elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
+        return {
+            "query": q,
+            "elapsed_ms": elapsed_ms,
+            "total": len(hits),
+            "hits": hits,
+        }
+
+    def get_daily_timeline(
+        self,
+        agent: str = "all",
+        query: str = "",
+        days_limit: int = 90,
+    ) -> dict[str, Any]:
+        """按本地自然日（UTC+8）聚合真实会话，输出每日增长热力条 + 每日记忆卡片流。"""
+        tz = timezone(timedelta(hours=8))
+        weekdays = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+
+        where: list[str] = []
+        params: list[Any] = []
+        if agent and agent != "all":
+            where.append("source_agent = ?")
+            params.append(agent)
+        q = query.strip()
+        if q:
+            where.append("(title LIKE ? OR workspace LIKE ?)")
+            params.extend([f"%{q}%", f"%{q}%"])
+
+        where_sql = ("WHERE " + " AND ".join(where)) if where else ""
+        rows = self.conn.execute(
+            f"""
+            SELECT s.session_id, source_agent, device_id, title, workspace, s.model,
+                   MIN(e.timestamp) AS started_at, MAX(e.timestamp) AS updated_at,
+                   SUM(e.role='user' AND e.event_type='message') AS turn_count,
+                   COUNT(*) AS event_count,
+                   SUM(e.event_type IN ('tool_call','command','file_change')) AS tool_call_count,
+                   SUM(e.redacted_count) AS redacted_count
+            FROM sessions s JOIN events e ON e.session_id=s.session_id
+            {where_sql}
+            GROUP BY s.session_id, date(e.timestamp,'unixepoch','+8 hours')
+            ORDER BY MAX(e.timestamp) DESC
+            """,
+            params,
+        ).fetchall()
+
+        day_map: dict[str, dict[str, Any]] = {}
+        for r in rows:
+            ts = float(r["updated_at"] or r["started_at"] or 0)
+            if ts <= 0:
+                continue
+            dt = datetime.fromtimestamp(ts, tz)
+            date_str = dt.strftime("%Y-%m-%d")
+            bucket = day_map.get(date_str)
+            if bucket is None:
+                bucket = {
+                    "date": date_str,
+                    "month": dt.strftime("%Y-%m"),
+                    "day_num": dt.day,
+                    "weekday": weekdays[dt.weekday()],
+                    "session_count": 0,
+                    "turn_count": 0,
+                    "event_count": 0,
+                    "tool_call_count": 0,
+                    "redactions": 0,
+                    "agent_counts": {},
+                    "workspaces": [],
+                    "_ws_set": set(),
+                    "sessions": [],
+                }
+                day_map[date_str] = bucket
+
+            ag = r["source_agent"]
+            bucket["session_count"] += 1
+            bucket["turn_count"] += int(r["turn_count"] or 0)
+            bucket["event_count"] += int(r["event_count"] or 0)
+            bucket["tool_call_count"] += int(r["tool_call_count"] or 0)
+            bucket["redactions"] += int(r["redacted_count"] or 0)
+            bucket["agent_counts"][ag] = bucket["agent_counts"].get(ag, 0) + 1
+
+            ws_raw = (r["workspace"] or "").strip()
+            ws_short = ""
+            if ws_raw and ws_raw not in ("outside-of-project",):
+                cleaned_ws = ws_raw.replace("\\", "/").rstrip("/")
+                ws_short = cleaned_ws.split("/")[-1]
+                if ws_short and ws_short not in bucket["_ws_set"]:
+                    bucket["_ws_set"].add(ws_short)
+                    bucket["workspaces"].append(ws_short)
+
+            bucket["sessions"].append(
+                {
+                    "session_id": r["session_id"],
+                    "source_agent": ag,
+                    "device_id": r["device_id"],
+                    "title": r["title"],
+                    "workspace": ws_raw,
+                    "workspace_short": ws_short,
+                    "model": r["model"],
+                    "time_hm": dt.strftime("%H:%M"),
+                    "updated_at": ts,
+                    "turn_count": int(r["turn_count"] or 0),
+                    "event_count": int(r["event_count"] or 0),
+                    "tool_call_count": int(r["tool_call_count"] or 0),
+                    "redacted_count": int(r["redacted_count"] or 0),
+                }
+            )
+
+        sorted_dates = sorted(day_map.keys(), reverse=True)
+        if days_limit > 0:
+            sorted_dates = sorted_dates[:days_limit]
+
+        days_list = []
+        for d in sorted_dates:
+            b = day_map[d]
+            b.pop("_ws_set", None)
+            days_list.append(b)
+
+        # 生成连续日历热力条（从最早活跃日或近 60 天连续到今天，让空天与增长趋势一目了然）
+        today = datetime.now(tz).date()
+        if sorted_dates:
+            earliest_date = datetime.strptime(sorted_dates[-1], "%Y-%m-%d").date()
+            span_start = max(earliest_date, today - timedelta(days=89))
+        else:
+            span_start = today - timedelta(days=29)
+
+        calendar_cells = []
+        cur_day = span_start
+        seen: set[str] = set()
+        # 若早于 span_start 还有会话，先累计基数
+        for d_str, b in day_map.items():
+            if datetime.strptime(d_str, "%Y-%m-%d").date() < span_start:
+                seen.update(s["session_id"] for s in b["sessions"])
+
+        while cur_day <= today:
+            ds = cur_day.strftime("%Y-%m-%d")
+            b = day_map.get(ds)
+            sc = b["session_count"] if b else 0
+            ec = b["event_count"] if b else 0
+            tc = b["turn_count"] if b else 0
+            if b:
+                seen.update(s["session_id"] for s in b["sessions"])
+            calendar_cells.append(
+                {
+                    "date": ds,
+                    "month": cur_day.strftime("%m月"),
+                    "day_num": cur_day.day,
+                    "weekday": weekdays[cur_day.weekday()],
+                    "sessions": sc,
+                    "events": ec,
+                    "turns": tc,
+                    "cumulative_sessions": len(seen),
+                    "agents": list(b["agent_counts"].keys()) if b else [],
+                }
+            )
+            cur_day += timedelta(days=1)
+
+        return {
+            "today": today.strftime("%Y-%m-%d"),
+            "active_days": len(day_map),
+            "total_sessions": len({r["session_id"] for r in rows}),
+            "calendar": calendar_cells,
+            "days": days_list,
+        }

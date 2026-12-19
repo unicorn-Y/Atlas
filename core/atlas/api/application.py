@@ -57,6 +57,7 @@ from atlas.api.mcp_router import router as mcp_manager_router
 from atlas.api.mcp_resources_lazy_router import router as mcp_resources_router
 from atlas.api.memory_library_router import router as memory_library_router
 from atlas.api.memory_router import router as memory_router
+from atlas.api.cortex_router import router as cortex_router
 from atlas.api.mobile_preview_router import router as mobile_preview_router
 from atlas.api.moa_router import router as moa_router
 from atlas.api.model_catalog_preferences_router import router as model_catalog_preferences_router
@@ -263,6 +264,7 @@ def create_app(
         capability_probes_router,
         integrations_router,
         memory_router,
+        cortex_router,
         models_settings_router,
         plugins_router,
         plugins_ui_router,
