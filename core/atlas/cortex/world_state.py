@@ -146,6 +146,8 @@ def refresh_after_revocation(db):
         _project(con, db)
     from .living_profile import refresh_profile_markdown
     refresh_profile_markdown(db)
+    from .procedures import refresh_procedures_markdown
+    refresh_procedures_markdown(db)
 
 
 def upsert_world_entity(db, payload):

@@ -24,12 +24,12 @@ PROTOCOL_VERSION = "2024-11-05"
 TOOLS = [
     {
         "name": "cortex_search",
-        "description": "Search across all multi-device, multi-agent sessions (Antigravity, Codex, ZCode, Hermes, DSH, PowerShell) using FTS5.",
+        "description": "Layered memory recall: prioritizes distilled procedures (SOPs/runbooks), world entities, active habits, and journal summaries first, then returns multi-term tokenized hits across all multi-device, multi-agent sessions.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "workspace": {"type":"string","description":"Prioritize hits in this workspace."},
-                "query": {"type": "string", "description": "Keyword, error message, file name, or topic (Chinese/English supported)."},
+                "query": {"type": "string", "description": "Natural keywords, workflow name, error message, file name, or topic (multi-word Chinese/English supported)."},
                 "agent": {"type": "string", "default": "all", "description": "Optional filter: all | antigravity | codex | zcode | hermes | dsh | powershell"},
                 "limit": {"type": "integer", "default": 15},
             },
@@ -99,14 +99,27 @@ TOOLS += [
         "hours":{"type":"number","default":24}, "agent":{"type":"string","default":"all"},
         "workspace":{"type":"string"}, "limit":{"type":"integer","default":15},
         "tail_events":{"type":"integer","default":3}}),
-    _tool("cortex_world_query","Look up current entities by key, alias or description.", {
+    _tool("cortex_world_query","Look up current entities and matching reusable procedures by key, alias or description.", {
         "query":{"type":"string"}, "limit":{"type":"integer","default":8}}, ["query"]),
     _tool("cortex_get_profile","Read active profile sections or the compact brief.",{
         "mode":{"type":"string","enum":["full","brief"],"default":"full"}}),
     _tool("cortex_revoke_memory","Mark one identified memory as revoked.",{
-        "target_type":{"type":"string","enum":["world_entity","open_loop","journal","habit","fact","profile"]},
+        "target_type":{"type":"string","enum":["world_entity","procedure","open_loop","journal","habit","fact","profile"]},
         "target_key":{"type":"string"}, "reason":{"type":"string"}, "superseded_by":{"type":"string"}},
         ["target_type","target_key"]),
+    _tool("cortex_remember","Consolidate a verified reusable procedure (SOP/script/pitfalls) or update a world entity so future sessions recall and execute it immediately.",{
+        "kind":{"type":"string","enum":["procedure","world_entity"],"default":"procedure"},
+        "key":{"type":"string","description":"Stable slug key, e.g. dot_dispatch or laptop_hub."},
+        "title":{"type":"string","description":"Short readable title (for procedure) or name (for world_entity)."},
+        "summary":{"type":"string","description":"Concise one-line summary of what it is or does."},
+        "triggers":{"type":"array","items":{"type":"string"},"description":"Aliases or trigger phrases."},
+        "command":{"type":"string","description":"Executable command or fixed script path (for procedure)."},
+        "steps":{"type":"array","items":{"type":"string"},"description":"Ordered actionable steps (for procedure)."},
+        "pitfalls":{"type":"array","items":{"type":"string"},"description":"Known pitfalls and exact workarounds (for procedure)."},
+        "verify":{"type":"string","description":"Verification check (for procedure)."},
+        "workspace":{"type":"string","description":"Optional workspace scope."},
+        "entity_kind":{"type":"string","description":"Entity category when kind=world_entity (device|service|project|environment|other)."}},
+        ["kind","key","summary"]),
 ]
 from atlas.cortex.sync_daemon import HubUnavailable, ensure_fresh_sync, hub_json
 
@@ -126,8 +139,13 @@ def call_local_tool(db: CortexDB, name: str, args: dict[str, Any]) -> dict[str, 
     if name == "cortex_recent":
         return db.get_recent_sessions(**args)
     if name == "cortex_world_query":
+        from .procedures import query_procedures
         from .world_state import query_world_entities
-        return {"items":query_world_entities(db,args["query"],limit=int(args.get("limit",8)))}
+        lim = int(args.get("limit", 8))
+        return {
+            "items": query_world_entities(db, args["query"], limit=lim),
+            "procedures": query_procedures(db, args["query"], limit=min(5, lim)),
+        }
     if name == "cortex_get_profile":
         if args.get("mode") == "brief":
             from .brief_compiler import compile_brief
@@ -136,16 +154,61 @@ def call_local_tool(db: CortexDB, name: str, args: dict[str, Any]) -> dict[str, 
         return get_living_profile(db)
     if name == "cortex_revoke_memory":
         return {"ok":True, "tombstone":db.add_tombstone(**args)}
+    if name == "cortex_remember":
+        kind = str(args.get("kind") or "procedure").strip()
+        if kind == "procedure":
+            from .procedures import upsert_procedure
+            payload = {
+                "key": args.get("key", ""),
+                "title": args.get("title") or args.get("key", ""),
+                "summary": args.get("summary", ""),
+                "triggers": args.get("triggers") or [],
+                "command": args.get("command") or "",
+                "steps": args.get("steps") or [],
+                "pitfalls": args.get("pitfalls") or [],
+                "verify": args.get("verify") or "",
+                "workspace": args.get("workspace") or "",
+            }
+            return {"ok": True, "kind": "procedure", "item": upsert_procedure(db, payload)}
+        if kind == "world_entity":
+            from .world_state import upsert_world_entity
+            payload = {
+                "key": args.get("key", ""),
+                "name": args.get("title") or args.get("name") or args.get("key", ""),
+                "kind": args.get("entity_kind") or "other",
+                "summary": args.get("summary", ""),
+                "aliases": args.get("triggers") or args.get("aliases") or [],
+            }
+            return {"ok": True, "kind": "world_entity", "item": upsert_world_entity(db, payload)}
+        raise ValueError(f"Unsupported remember kind: {kind}")
     if name == "cortex_search":
+        from .procedures import query_distilled_memory
         query, agent = str(args.get("query") or ""), str(args.get("agent") or "all")
         limit = int(args.get("limit") or 15)
-        if workspace := str(args.get("workspace") or ""):
-            result = db.search_events(query,agent,limit,workspace=workspace)
-            if query.strip() and agent in ("","all"):
+        workspace = str(args.get("workspace") or "")
+        if workspace:
+            result = db.search_events(query, agent, limit, workspace=workspace)
+            if query.strip() and agent in ("", "all"):
                 from .experience import lookup
-                result["experiences"] = lookup(db,query,2,automatic=True)["items"]
-            return result
-        return search_with_experience(db,query,agent,limit)
+                result["experiences"] = lookup(db, query, 2, automatic=True)["items"]
+        else:
+            result = search_with_experience(db, query, agent, limit)
+        if query.strip() and agent in ("", "all"):
+            distilled = query_distilled_memory(db, query, workspace=workspace, limit=min(5, limit))
+            return {
+                "query": result.get("query", query),
+                "elapsed_ms": result.get("elapsed_ms", 0.0),
+                "matched_mode": result.get("matched_mode", "exact"),
+                "query_terms": result.get("query_terms", []),
+                "procedures": distilled["procedures"],
+                "entities": distilled["entities"],
+                "habits": distilled["habits"],
+                "journals": distilled["journals"],
+                "total": result.get("total", 0),
+                "hits": result.get("hits", []),
+                "experiences": result.get("experiences", []),
+            }
+        return result
 
     if name == "cortex_get_session":
         detail = db.get_session_detail(
@@ -272,8 +335,12 @@ def main() -> None:
                         "result": {
                             "protocolVersion": req.get("params", {}).get("protocolVersion") or PROTOCOL_VERSION,
                             "capabilities": {"tools": {}},
-                            "instructions": MCP_INSTRUCTIONS,
-                            "serverInfo": {"name": "atlas-cortex", "version": "1.0.0"},
+                            "instructions": (
+                                "Use cortex_search for layered memory recall (distilled procedures, entities, habits, journals first; raw sessions second). "
+                                "After completing a reusable workflow or discovering environment pitfalls, call cortex_remember to consolidate it as a procedure or entity update. "
+                                + MCP_INSTRUCTIONS
+                            ),
+                            "serverInfo": {"name": "atlas-cortex", "version": "2.1.0"},
                         },
                     }
                 )

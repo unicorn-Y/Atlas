@@ -117,7 +117,7 @@ def test_stdio_queries_a_fresh_real_source(db):
     proc = subprocess.run([sys.executable,"-m","atlas.cortex.mcp_stdio"],text=True,encoding="utf8",
         input="\n".join(map(json.dumps,calls)),capture_output=True,timeout=10,check=True)
     replies = list(map(json.loads,proc.stdout.splitlines()))
-    assert len(replies[0]["result"]["tools"]) == 9
+    assert len(replies[0]["result"]["tools"]) == 10
     recent,search = (json.loads(r["result"]["content"][0]["text"]) for r in replies[1:])
     assert recent["items"][0]["source_agent"] == "powershell"
     assert search["hits"][0]["session_id"] == recent["items"][0]["session_id"]
@@ -315,6 +315,7 @@ def test_http_stdio_wire_contract_all_nine(db,api):
     with db.conn:
         db.upsert_session(session())
     args={
+        "cortex_remember":{"kind":"procedure","key":"wire_contract_sop","title":"wire sop","summary":"run wire contract","triggers":["wire_contract"]},
         "cortex_recent":{}, "cortex_search":{"query":"absent-fixture"},
         "cortex_get_session":{"session_id":"codex:fixture","tail":True,"limit":2},
         "cortex_get_journals":{}, "cortex_get_habits":{},
@@ -342,6 +343,9 @@ def test_http_stdio_wire_contract_all_nine(db,api):
                 assert habit["id"]
                 for field in ("id","created_at","updated_at"):
                     habit.pop(field,None)
+            if v.get("kind") == "procedure" and isinstance(v.get("item"), dict):
+                for field in ("version", "last_used_at"):
+                    v["item"].pop(field, None)
         assert first==second
 
 

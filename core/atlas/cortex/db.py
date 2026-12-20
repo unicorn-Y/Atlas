@@ -628,12 +628,84 @@ class CortexDB:
         sdict["has_more"] = offset + len(events) < srow["event_count"]
         return sdict
 
+    _SEARCH_STOPWORDS = frozenset({
+        "的", "了", "吗", "呢", "啊", "吧", "在", "是", "有", "和", "与", "或",
+        "之前", "最近", "上次", "昨天", "帮我", "做的", "写的", "那个", "这个",
+        "怎么", "如何", "一下", "什么", "哪里", "哪些", "看看", "一下", "一下吧",
+        "the", "and", "for", "with", "from", "that", "this", "how", "what",
+    })
+
+    @classmethod
+    def _tokenize_search_query(cls, query: str) -> list[str]:
+        raw = query.strip()
+        if not raw:
+            return []
+        # Split on whitespace and common punctuation while preserving technical identifiers
+        # such as IPs, file names, flags, and hyphenated/dotted tokens.
+        chunks = [c for c in re.split(r"[\s,，、;|+()（）\[\]【】《》“”\"'：:?？!！]+", raw) if c]
+        terms: list[str] = []
+        seen: set[str] = set()
+
+        def _add(tok: str) -> None:
+            t = tok.strip()
+            if not t:
+                return
+            key = t.casefold()
+            if key not in seen:
+                seen.add(key)
+                terms.append(t)
+
+        for chunk in chunks:
+            # Split CJK/ASCII boundaries like "Dot派活" -> ["Dot", "派活"]
+            parts = re.findall(r"[\u4e00-\u9fff]+|[A-Za-z0-9_.:/-]+", chunk)
+            if len(parts) > 1:
+                for p in parts:
+                    _add(p)
+            else:
+                _add(chunk)
+
+        filtered = [t for t in terms if t.casefold() not in cls._SEARCH_STOPWORDS and len(t) >= 2]
+        if not filtered:
+            filtered = [t for t in terms if t.casefold() not in cls._SEARCH_STOPWORDS]
+        return (filtered or terms)[:12]
+
+    @staticmethod
+    def _escape_like(value: str) -> str:
+        return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+    @staticmethod
+    def _fts_phrase(term: str) -> str:
+        return '"' + term.replace('"', '""') + '"'
+
+    @staticmethod
+    def _diversify_session_hits(hits: list[dict[str, Any]], limit: int, per_session: int = 2) -> list[dict[str, Any]]:
+        if len(hits) <= limit:
+            return hits
+        picked: list[dict[str, Any]] = []
+        overflow: list[dict[str, Any]] = []
+        counts: dict[str, int] = {}
+        for h in hits:
+            sid = h.get("session_id", "")
+            c = counts.get(sid, 0)
+            if c < per_session:
+                counts[sid] = c + 1
+                picked.append(h)
+                if len(picked) >= limit:
+                    return picked
+            else:
+                overflow.append(h)
+        for h in overflow:
+            if len(picked) >= limit:
+                break
+            picked.append(h)
+        return picked
+
     def search_events(
         self, query: str, agent: str = "", limit: int = 40, *, messages_only: bool = False, workspace: str = "",
     ) -> dict[str, Any]:
         q = query.strip()
         if not q:
-            return {"query": "", "total": 0, "hits": []}
+            return {"query": "", "total": 0, "hits": [], "matched_mode": "empty", "query_terms": []}
         limit = max(1, min(int(limit), 100))
         t0 = time.perf_counter()
 
@@ -643,13 +715,20 @@ class CortexDB:
         rank = """CASE WHEN e.event_type='message' AND e.role='user' THEN 0
                        WHEN e.event_type='message' AND e.role='assistant' THEN 1
                        WHEN e.event_type='reasoning' THEN 3 ELSE 2 END"""
-        if len(q) >= 3:
-            safe_q = '"' + q.replace('"', '""') + '"'
-            agent_sql = "AND f.source_agent = ?" if (agent and agent != "all") else ""
-            params: list[Any] = [safe_q]
-            if agent and agent != "all":
-                params.append(agent)
-            params.extend((workspace,limit))
+        agent_filter = agent if (agent and agent != "all") else ""
+        fetch_limit = min(max(limit * 3, 30), 200)
+
+        def _query_fts(fts_expr: str, extra_short_terms: list[str], cap: int) -> list[dict[str, Any]]:
+            where_parts = ["events_fts MATCH ?", visible]
+            params: list[Any] = [fts_expr]
+            if agent_filter:
+                where_parts.append("f.source_agent = ?")
+                params.append(agent_filter)
+            for st in extra_short_terms:
+                pat = f"%{self._escape_like(st)}%"
+                where_parts.append("(e.text_content LIKE ? ESCAPE char(92) OR e.tool_output LIKE ? ESCAPE char(92) OR s.title LIKE ? ESCAPE char(92))")
+                params.extend((pat, pat, pat))
+            params.extend((workspace, cap))
             rows = self.conn.execute(
                 f"""
                 SELECT
@@ -668,20 +747,26 @@ class CortexDB:
                 FROM events_fts f
                 JOIN sessions s ON s.session_id = f.session_id
                 JOIN events e ON e.id = f.event_id
-                WHERE events_fts MATCH ? AND {visible} {agent_sql}
-                ORDER BY (s.workspace=? AND s.workspace<>'') DESC,{rank}, e.timestamp DESC, e.id DESC
+                WHERE {' AND '.join(where_parts)}
+                ORDER BY (s.workspace=? AND s.workspace<>'') DESC, {rank}, e.timestamp DESC, e.id DESC
                 LIMIT ?
                 """,
                 params,
             ).fetchall()
-            hits = [dict(r) for r in rows]
-        else:
-            agent_sql = "AND s.source_agent = ?" if (agent and agent != "all") else ""
-            escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            params = [f"%{escaped}%", f"%{escaped}%"]
-            if agent and agent != "all":
-                params.append(agent)
-            params.extend((workspace,limit))
+            return [dict(r) for r in rows]
+
+        def _query_like(terms_list: list[str], combine: str, cap: int) -> list[dict[str, Any]]:
+            term_clauses = []
+            params: list[Any] = []
+            for t in terms_list:
+                pat = f"%{self._escape_like(t)}%"
+                term_clauses.append("(e.text_content LIKE ? ESCAPE char(92) OR e.tool_output LIKE ? ESCAPE char(92) OR s.title LIKE ? ESCAPE char(92))")
+                params.extend((pat, pat, pat))
+            where_parts = [f"({' ' + combine + ' '.join(term_clauses)})" if len(term_clauses) > 1 else term_clauses[0], visible]
+            if agent_filter:
+                where_parts.append("s.source_agent = ?")
+                params.append(agent_filter)
+            params.extend((workspace, cap))
             rows = self.conn.execute(
                 f"""
                 SELECT
@@ -699,15 +784,80 @@ class CortexDB:
                     substr(e.tool_output, 1, 140) AS output_snippet
                 FROM events e
                 JOIN sessions s ON s.session_id = e.session_id
-                WHERE (e.text_content LIKE ? ESCAPE char(92) OR e.tool_output LIKE ? ESCAPE char(92)) AND {visible} {agent_sql}
-                ORDER BY (s.workspace=? AND s.workspace<>'') DESC,{rank}, e.timestamp DESC, e.id DESC
+                WHERE {' AND '.join(where_parts)}
+                ORDER BY (s.workspace=? AND s.workspace<>'') DESC, {rank}, e.timestamp DESC, e.id DESC
                 LIMIT ?
                 """,
                 params,
             ).fetchall()
-            hits = [dict(r) for r in rows]
+            return [dict(r) for r in rows]
 
-        # Retry only after a literal miss, preserving explicit agent filters.
+        terms = self._tokenize_search_query(q)
+        matched_mode = "exact"
+        hits: list[dict[str, Any]] = []
+
+        # Stage 1: single term or explicit quoted phrase -> fast exact FTS/LIKE
+        if len(terms) <= 1 or (q.startswith('"') and q.endswith('"') and len(q) >= 5):
+            raw_term = q.strip('"') if (q.startswith('"') and q.endswith('"')) else q
+            if len(raw_term) >= 3:
+                hits = _query_fts(self._fts_phrase(raw_term), [], fetch_limit)
+            else:
+                hits = _query_like([raw_term], "AND", fetch_limit)
+        else:
+            # Stage 2: multi-term AND (FTS trigram for >=3 chars + LIKE for 1-2 char CJK/short tokens)
+            matched_mode = "tokenized_and"
+            fts_terms = [t for t in terms if len(t) >= 3]
+            short_terms = [t for t in terms if len(t) < 3]
+            if fts_terms:
+                and_expr = " AND ".join(self._fts_phrase(t) for t in fts_terms)
+                hits = _query_fts(and_expr, short_terms, fetch_limit)
+            elif short_terms:
+                hits = _query_like(short_terms, "AND", fetch_limit)
+
+            # Stage 3: coverage-ranked OR fallback when strict AND returns too few results
+            if len(hits) < min(3, limit):
+                or_cap = min(max(limit * 8, 80), 240)
+                if fts_terms:
+                    or_expr = " OR ".join(self._fts_phrase(t) for t in fts_terms)
+                    candidates = _query_fts(or_expr, [], or_cap)
+                else:
+                    candidates = _query_like(short_terms, "OR", or_cap)
+
+                if candidates:
+                    # Fetch fuller text for accurate coverage scoring across all query terms (incl. 2-char CJK)
+                    ev_ids = [c["event_id"] for c in candidates]
+                    placeholders = ",".join("?" for _ in ev_ids)
+                    text_map = {
+                        r["id"]: (r["text_content"] or "", r["tool_output"] or "")
+                        for r in self.conn.execute(
+                            f"SELECT id, substr(text_content,1,4000) AS text_content, substr(tool_output,1,1000) AS tool_output FROM events WHERE id IN ({placeholders})",
+                            ev_ids,
+                        ).fetchall()
+                    }
+                    terms_cf = [t.casefold() for t in terms]
+                    role_order = {("user", "message"): 0, ("assistant", "message"): 1}
+                    scored: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+                    seen_ids = {h["event_id"] for h in hits}
+                    for c in candidates:
+                        if c["event_id"] in seen_ids:
+                            continue
+                        txt, out = text_map.get(c["event_id"], ("", ""))
+                        hay = f"{c.get('session_title') or ''} {txt} {out}".casefold()
+                        matched_cnt = sum(1 for tc in terms_cf if tc in hay)
+                        if matched_cnt == 0:
+                            continue
+                        ws_hit = 1 if (workspace and c.get("workspace") == workspace) else 0
+                        r_rank = role_order.get((c.get("role"), c.get("event_type")), 3 if c.get("event_type") == "reasoning" else 2)
+                        c["matched_term_count"] = matched_cnt
+                        scored.append(((matched_cnt, ws_hit, -r_rank, float(c.get("timestamp") or 0.0)), c))
+                    scored.sort(key=lambda item: item[0], reverse=True)
+                    if not hits and scored:
+                        matched_mode = "tokenized_or"
+                    elif hits and scored:
+                        matched_mode = "tokenized_and_plus_or"
+                    hits.extend(c for _, c in scored)
+
+        # Retry only after a literal miss on single-phrase queries with conversational prefixes.
         if not hits and len(q) >= 4:
             topic = q
             narrowed = agent
@@ -718,16 +868,19 @@ class CortexDB:
                     topic = topic[len(alias):].strip()
                     break
             topic = re.sub(r"^(?:之前|最近|上次|昨天|帮我|做的|写的|那个|这个|超级|的|\s)+", "", topic)
-            if len(topic) >= 3 and topic != q and len(q) <= 256:
+            if len(topic) >= 2 and topic != q and len(q) <= 256:
                 result = self.search_events(topic, narrowed, limit, messages_only=messages_only, workspace=workspace)
                 result.update(query=q, matched_query=topic, elapsed_ms=round((time.perf_counter()-t0)*1000, 1))
                 return result
 
+        hits = self._diversify_session_hits(hits, limit)
         elapsed_ms = round((time.perf_counter() - t0) * 1000, 1)
         return {
             "query": q,
             "elapsed_ms": elapsed_ms,
             "total": len(hits),
+            "matched_mode": matched_mode,
+            "query_terms": terms,
             "hits": hits,
         }
 
@@ -939,7 +1092,7 @@ class CortexDB:
 
     def add_tombstone(self, target_type, target_key, reason="", superseded_by=""):
         typ, key, reason, superseded = (redact_text(x).strip() for x in (target_type,target_key,reason,superseded_by))
-        if typ not in {"world_entity","open_loop","journal","habit","fact","profile"} or not key or len(key)>2048:
+        if typ not in {"world_entity","procedure","open_loop","journal","habit","fact","profile"} or not key or len(key)>2048:
             raise ValueError("invalid tombstone type or key")
         with self.conn:
             self.conn.execute("""INSERT INTO memory_tombstones(target_type,target_key,reason,superseded_by,created_at)

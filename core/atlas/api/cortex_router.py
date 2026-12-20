@@ -14,7 +14,7 @@ from typing import Any
 from fastapi import APIRouter, Body, HTTPException, Query, Request
 from fastapi.responses import JSONResponse
 
-from atlas.cortex import dream_engine, living_profile, open_loops, world_state
+from atlas.cortex import dream_engine, living_profile, open_loops, procedures, world_state
 from atlas.cortex.mcp_stdio import TOOLS as _MCP_TOOLS, mcp_tool_result
 from atlas.cortex.sync_daemon import ensure_fresh_sync
 from pydantic import BaseModel, ConfigDict, Field
@@ -92,6 +92,19 @@ class Entity(_Body):
     kind: str = Field(default="other", max_length=80)
     aliases: list[str] = Field(default_factory=list, max_length=40)
     summary: str = Field(default="", max_length=2000)
+
+
+class ProcedureBody(_Body):
+    key: str = Field(min_length=1, max_length=160)
+    title: str = Field(min_length=1, max_length=180)
+    summary: str = Field(min_length=1, max_length=1000)
+    triggers: list[str] = Field(default_factory=list, max_length=30)
+    command: str = Field(default="", max_length=600)
+    steps: list[str] = Field(default_factory=list, max_length=20)
+    pitfalls: list[str] = Field(default_factory=list, max_length=20)
+    verify: str = Field(default="", max_length=500)
+    workspace: str = Field(default="", max_length=240)
+    status: Literal["active", "archived"] = "active"
 
 
 class Section(_Body):
@@ -247,6 +260,32 @@ def search_entities(q: str = Query(max_length=1000), limit: int = Query(8, ge=1,
 @router.get("/api/cortex/world-state/{key:path}/history")
 def entity_history(key: str):
     return {"items": _invoke(world_state.world_entity_history, key)}
+
+
+@router.get("/api/cortex/procedures")
+def list_procedures_api(workspace: str = Query(default="")):
+    return {"items": _invoke(procedures.list_procedures, workspace)}
+
+
+@router.put("/api/cortex/procedures")
+@router.post("/api/cortex/procedures")
+def upsert_procedure_api(body: ProcedureBody):
+    return _invoke(procedures.upsert_procedure, body.model_dump(exclude_unset=True))
+
+
+@router.delete("/api/cortex/procedures")
+def revoke_procedure_api(key: str = Query(min_length=1, max_length=160)):
+    return _invoke(procedures.revoke_procedure, key)
+
+
+@router.get("/api/cortex/procedures/query")
+def search_procedures_api(q: str = Query(max_length=1000), limit: int = Query(5, ge=1, le=50)):
+    return {"items": _invoke(procedures.query_procedures, q, limit)}
+
+
+@router.get("/api/cortex/procedures/{key:path}/history")
+def procedure_history_api(key: str):
+    return {"items": _invoke(procedures.procedure_history, key)}
 
 
 @router.get("/api/cortex/profile")
@@ -431,7 +470,8 @@ def cortex_search(
         db = get_cortex_db()
         ensure_fresh_sync(db)
         res = db.search_events(query=q, agent=agent, limit=limit)
-    return {"ok": True, **res}
+        distilled = procedures.query_distilled_memory(db, q, limit=min(5, limit)) if (q.strip() and agent in ("", "all")) else {}
+    return {"ok": True, **distilled, **res}
 
 
 @router.get("/api/cortex/timeline/daily")
