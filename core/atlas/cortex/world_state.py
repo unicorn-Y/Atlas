@@ -295,7 +295,9 @@ def query_world_entities(db, query, limit=8):
     q = norm(clean(query, 2000))
     if not q:
         return []
-    with connection(db, SCHEMA, write=True) as con:
+    # Optional vec/embedding cache only needs write mode when enabled.
+    need_cache_write = os.getenv("ATLAS_CORTEX_SQLITE_VEC") == "1"
+    with connection(db, SCHEMA, write=need_cache_write) as con:
         cards = _active(con)
         vec = _vec_scores(con, q, cards)
         emb = _embed_scores(con, q, cards)
@@ -311,7 +313,13 @@ def query_world_entities(db, query, limit=8):
                 scores.append((score + min(.065, _rank(c) / 100), c))
         scores.sort(key=lambda item: (-item[0], item[1]["key"]))
         hits = [c for _, c in scores[:max(0,min(int(limit),100))]]
-        for c in hits:
-            con.execute("UPDATE world_entities SET access_count=access_count+1 WHERE key=?", (c["key"],))
-            c["access_count"] += 1
-        return hits
+    if hits and not getattr(db, "read_only", False):
+        # Best-effort access_count touch; never fail a read query under concurrent sync write locks.
+        try:
+            with connection(db, SCHEMA, write=True) as wcon:
+                for c in hits:
+                    wcon.execute("UPDATE world_entities SET access_count=access_count+1 WHERE key=?", (c["key"],))
+                    c["access_count"] += 1
+        except sqlite3.OperationalError:
+            pass
+    return hits

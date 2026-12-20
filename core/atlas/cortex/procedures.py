@@ -269,7 +269,7 @@ def query_procedures(
         return []
 
     can_write = touch and not getattr(db, "read_only", False)
-    with connection(db, SCHEMA, write=can_write) as con:
+    with connection(db, SCHEMA, write=False) as con:
         items = _active_procedures(con)
         scored: list[tuple[float, dict[str, Any]]] = []
         for p in items:
@@ -297,16 +297,22 @@ def query_procedures(
                 scored.append((score + min(0.35, _rank(p) / 20.0), p))
         scored.sort(key=lambda item: (-item[0], item[1]["key"]))
         hits = [p for _, p in scored[:limit]]
-        if can_write and hits:
+
+    if can_write and hits:
+        # Best-effort Hebbian touch: never fail a read recall if a background sync holds the write lock.
+        try:
             now = time.time()
-            for p in hits:
-                con.execute(
-                    "UPDATE memory_procedures SET use_count = use_count + 1, last_used_at = ? WHERE key = ?",
-                    (now, p["key"]),
-                )
-                p["use_count"] = int(p["use_count"]) + 1
-                p["last_used_at"] = now
-        return hits
+            with connection(db, SCHEMA, write=True) as wcon:
+                for p in hits:
+                    wcon.execute(
+                        "UPDATE memory_procedures SET use_count = use_count + 1, last_used_at = ? WHERE key = ?",
+                        (now, p["key"]),
+                    )
+                    p["use_count"] = int(p["use_count"]) + 1
+                    p["last_used_at"] = now
+        except sqlite3.OperationalError:
+            pass
+    return hits
 
 
 def query_distilled_memory(

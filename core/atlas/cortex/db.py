@@ -792,6 +792,54 @@ class CortexDB:
             ).fetchall()
             return [dict(r) for r in rows]
 
+        def _query_fts_fast_or(fts_terms_list: list[str], cap: int) -> list[dict[str, Any]]:
+            """Bounded per-term FTS5 candidate probe to avoid full-table JOIN/sort on 300k+ row DBs."""
+            per_term = max(16, min(60, cap // max(1, len(fts_terms_list)) + 12))
+            cand_ids: list[int] = []
+            seen_cand: set[int] = set()
+            for term in fts_terms_list:
+                # Use FTS5 rowid DESC (strictly monotonic with ingest order) so SQLite stops early!
+                where_sub = ["events_fts MATCH ?"]
+                sub_params: list[Any] = [self._fts_phrase(term)]
+                if agent_filter:
+                    where_sub.append("source_agent = ?")
+                    sub_params.append(agent_filter)
+                sub_params.append(per_term)
+                sub_rows = self.conn.execute(
+                    f"SELECT event_id FROM events_fts WHERE {' AND '.join(where_sub)} ORDER BY rowid DESC LIMIT ?",
+                    sub_params,
+                ).fetchall()
+                for sr in sub_rows:
+                    eid = int(sr["event_id"])
+                    if eid not in seen_cand:
+                        seen_cand.add(eid)
+                        cand_ids.append(eid)
+            if not cand_ids:
+                return []
+            placeholders = ",".join("?" for _ in cand_ids)
+            rows = self.conn.execute(
+                f"""
+                SELECT
+                    e.session_id,
+                    e.id AS event_id,
+                    s.source_agent,
+                    s.title AS session_title,
+                    s.workspace,
+                    e.seq,
+                    e.role,
+                    e.event_type,
+                    e.timestamp,
+                    e.tool_name,
+                    substr(e.text_content, 1, 240) AS text_snippet,
+                    substr(e.tool_output, 1, 140) AS output_snippet
+                FROM events e
+                JOIN sessions s ON s.session_id = e.session_id
+                WHERE e.id IN ({placeholders}) AND {visible}
+                """,
+                cand_ids,
+            ).fetchall()
+            return [dict(r) for r in rows]
+
         terms = self._tokenize_search_query(q)
         matched_mode = "exact"
         hits: list[dict[str, Any]] = []
@@ -816,10 +864,9 @@ class CortexDB:
 
             # Stage 3: coverage-ranked OR fallback when strict AND returns too few results
             if len(hits) < min(3, limit):
-                or_cap = min(max(limit * 8, 80), 240)
+                or_cap = min(max(limit * 8, 80), 200)
                 if fts_terms:
-                    or_expr = " OR ".join(self._fts_phrase(t) for t in fts_terms)
-                    candidates = _query_fts(or_expr, [], or_cap)
+                    candidates = _query_fts_fast_or(fts_terms, or_cap)
                 else:
                     candidates = _query_like(short_terms, "OR", or_cap)
 
