@@ -42,15 +42,15 @@ def default_sources():
         yield RadarSourceConfig(key,name,key,poll_interval_sec=seconds,config_json={"channels":["AI_News_CN"]} if key=="telegram" else {})
     for key,name,url in (
         ("openai","OpenAI","https://openai.com/news/rss.xml"),
-        ("anthropic","Anthropic · RSSHub","https://rsshub.app/anthropic/research"),
+        ("anthropic","Anthropic · Google 新闻索引","https://news.google.com/rss/search?q=site%3Aanthropic.com&hl=en-US&gl=US&ceid=US%3Aen"),
         ("deepmind","Google DeepMind","https://deepmind.google/blog/rss.xml"),
-        ("simon","Simon Willison · AI","https://simonwillison.net/tags/ai/atom/everything/"),
+        ("simon","Simon Willison · AI","https://simonwillison.net/atom/everything/"),
         # RSSHub no longer publishes its old jiqizhixin route. This public news
         # index is indirect; the label distinguishes it from a publisher feed.
         ("jiqizhixin","机器之心 · Google 新闻索引","https://news.google.com/rss/search?q=site%3Ajiqizhixin.com&hl=zh-CN&gl=CN&ceid=CN%3Azh-Hans"),
         ("qbitai","量子位","https://www.qbitai.com/feed"),
-        ("v2ex","V2EX · AI","https://www.v2ex.com/feed/ai.xml"),
-        ("36kr","36氪 · 快讯","https://36kr.com/feed-newsflash")):
+        ("hf_blog","Hugging Face · 官方博客","https://huggingface.co/blog/feed.xml"),
+        ("36kr","36氪 AI · Google 新闻索引","https://news.google.com/rss/search?q=site%3A36kr.com+AI&hl=zh-CN&gl=CN&ceid=CN%3Azh-Hans")):
         yield RadarSourceConfig(key,name,"rss",config_json={"url":url})
     yield RadarSourceConfig("x_latest","X · 最新","x_latest",enabled=False,requires_auth=True)
     yield RadarSourceConfig("playwright","授权 JSON Feed · 浏览器响应","playwright",enabled=False,poll_interval_sec=3600)

@@ -8,10 +8,11 @@ import re
 import socket
 import ssl
 import time
+import zlib
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
-from urllib.parse import parse_qsl, unquote, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, unquote, urljoin, urlsplit, urlunsplit
 from urllib.request import getproxies, proxy_bypass
 
 from ..db import canonicalize_url
@@ -86,59 +87,85 @@ def _proxy_for(host):
 def _read_public(url, headers, timeout):
     import urllib3  # already in Atlas requirements.lock, requests transport
 
-    public_url(url)
-    p = urlsplit(url)
-    host = p.hostname
-    answers = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
-    ips = [row[4][0] for row in answers]
-    if not ips or not all(_public_ip(ip) for ip in ips):
-        raise SourceError("unsafe_destination")
-    ip = ips[0]
-    # No second DNS lookup for the destination, including inside the CONNECT proxy.
-    dest = urlunsplit(("https", f"[{ip}]" if ":" in ip else ip, p.path or "/", p.query, ""))
-    opts = dict(server_hostname=host, assert_hostname=host, cert_reqs=ssl.CERT_REQUIRED,
-                retries=False, timeout=urllib3.Timeout(total=timeout))
-    proxy = _proxy_for(host)
-    if proxy:
-        pp = urlsplit(proxy)
-        if pp.scheme not in ("http", "https") or not pp.hostname:
-            raise SourceError("unsupported_proxy")
-        proxy_headers = {}
-        if pp.username is not None:
-            proxy_headers = urllib3.make_headers(proxy_basic_auth=f"{unquote(pp.username)}:{unquote(pp.password or '')}")
-        clean_proxy = urlunsplit((pp.scheme, pp.netloc.rsplit("@", 1)[-1], "", "", ""))
-        manager = urllib3.ProxyManager(clean_proxy, proxy_headers=proxy_headers, **opts)
-    else:
-        manager = urllib3.PoolManager(**opts)
-    req_headers = {"Host":host,"User-Agent":"Atlas-Radar/1.0","Accept-Encoding":"identity"}
-    if headers:
-        if set(headers) != {"Authorization"} or host not in {"api.github.com", "api.x.com"}:
-            raise SourceError("invalid_headers")
-        req_headers.update(headers)
-    try:
-        with manager.request("GET", dest, headers=req_headers, redirect=False, retries=False,
-                             preload_content=False, decode_content=False) as response:
-            if response.status in (403, 429, 503):
-                raise RateLimit(response.status, response.headers.get("Retry-After"))
-            if response.status != 200:
-                raise SourceError(f"http_{int(response.status)}")
-            if response.headers.get("Content-Encoding", "identity").lower() != "identity":
-                raise SourceError("unsupported_encoding")
-            length = response.headers.get("Content-Length")
-            if length and int(length) > MAX_BYTES:
-                raise SourceError("response_too_large")
-            body = bytearray()
-            end = time.monotonic() + timeout
-            while len(body) <= MAX_BYTES:
-                if time.monotonic() > end:
-                    raise SourceError("timeout")
-                chunk = response.read1(min(65536, MAX_BYTES + 1 - len(body)), decode_content=False)
-                if not chunk:
-                    return bytes(body)
-                body.extend(chunk)
-            raise SourceError("response_too_large")
-    finally:
-        manager.clear()
+    current = url
+    for _hop in range(4):
+        public_url(current)
+        p = urlsplit(current)
+        host = p.hostname
+        proxy = _proxy_for(host)
+        opts = dict(server_hostname=host, assert_hostname=host, cert_reqs=ssl.CERT_REQUIRED,
+                    retries=False, timeout=urllib3.Timeout(total=timeout))
+        if proxy:
+            pp = urlsplit(proxy)
+            if pp.scheme not in ("http", "https") or not pp.hostname:
+                raise SourceError("unsupported_proxy")
+            proxy_headers = {}
+            if pp.username is not None:
+                proxy_headers = urllib3.make_headers(proxy_basic_auth=f"{unquote(pp.username)}:{unquote(pp.password or '')}")
+            clean_proxy = urlunsplit((pp.scheme, pp.netloc.rsplit("@", 1)[-1], "", "", ""))
+            manager = urllib3.ProxyManager(clean_proxy, proxy_headers=proxy_headers, **opts)
+            # Let the proxy perform remote DNS resolution so local DNS poisoning/Fake-IP does not break HTTPS.
+            dest = current
+        else:
+            answers = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+            ips = [row[4][0] for row in answers]
+            if not ips or not all(_public_ip(ip) for ip in ips):
+                raise SourceError("unsafe_destination")
+            ip = ips[0]
+            dest = urlunsplit(("https", f"[{ip}]" if ":" in ip else ip, p.path or "/", p.query, ""))
+            manager = urllib3.PoolManager(**opts)
+        req_headers = {"Host": host, "User-Agent": "Atlas-Radar/1.0", "Accept-Encoding": "gzip, deflate, identity"}
+        if headers:
+            if set(headers) != {"Authorization"} or host not in {"api.github.com", "api.x.com"}:
+                raise SourceError("invalid_headers")
+            req_headers.update(headers)
+        try:
+            with manager.request("GET", dest, headers=req_headers, redirect=False, retries=False,
+                                 preload_content=False, decode_content=False) as response:
+                if response.status in (301, 302, 303, 307, 308):
+                    loc = response.headers.get("Location")
+                    if loc and _hop < 3:
+                        current = urljoin(current, loc)
+                        continue
+                    raise SourceError(f"http_{int(response.status)}")
+                if response.status in (403, 429, 503):
+                    raise RateLimit(response.status, response.headers.get("Retry-After"))
+                if response.status != 200:
+                    raise SourceError(f"http_{int(response.status)}")
+                enc = response.headers.get("Content-Encoding", "identity").strip().lower()
+                if enc not in ("", "identity", "gzip", "x-gzip", "deflate"):
+                    raise SourceError("unsupported_encoding")
+                length = response.headers.get("Content-Length")
+                if length and length.isdigit() and int(length) > MAX_BYTES:
+                    raise SourceError("response_too_large")
+                raw = bytearray()
+                end = time.monotonic() + timeout
+                while len(raw) <= MAX_BYTES:
+                    if time.monotonic() > end:
+                        raise SourceError("timeout")
+                    chunk = response.read1(min(65536, MAX_BYTES + 1 - len(raw)), decode_content=False)
+                    if not chunk:
+                        break
+                    raw.extend(chunk)
+                if len(raw) > MAX_BYTES:
+                    raise SourceError("response_too_large")
+                if enc in ("", "identity"):
+                    return bytes(raw)
+                wbits = 16 + zlib.MAX_WBITS if enc in ("gzip", "x-gzip") else zlib.MAX_WBITS
+                try:
+                    decomp = zlib.decompressobj(wbits)
+                    out = decomp.decompress(bytes(raw), MAX_BYTES + 1)
+                    if len(out) > MAX_BYTES or decomp.unconsumed_tail:
+                        raise SourceError("response_too_large")
+                    tail = decomp.flush(MAX_BYTES + 1 - len(out))
+                    if len(out) + len(tail) > MAX_BYTES:
+                        raise SourceError("response_too_large")
+                    return out + tail
+                except zlib.error:
+                    raise SourceError("unsupported_encoding") from None
+        finally:
+            manager.clear()
+    raise SourceError("http_302")
 
 
 async def public_fetch(url, *, headers=None, timeout=12):

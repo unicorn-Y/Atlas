@@ -38,7 +38,9 @@ free tier
 credits
 [Agent 与开发工具]
 MCP
-Agent
+AI Agent
+Coding Agent
+Multi-Agent
 Codex
 Cursor
 Claude Code

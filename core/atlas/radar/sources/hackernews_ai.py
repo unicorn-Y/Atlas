@@ -6,7 +6,7 @@ from .base import BaseRadarSource, define_source
 class HackerNewsAI(BaseRadarSource):
     async def collect(self):
         found = {}
-        for term in ("AI", "LLM", "agent"):
+        for term in ("AI", "LLM", "AI agent", "MCP"):
             q = urlencode({"query":term, "tags":"story", "hitsPerPage":30})
             data = await self.json("https://hn.algolia.com/api/v1/search_by_date?" + q)
             for x in data["hits"][:30]:

@@ -161,13 +161,28 @@ def test_transport_pins_ip_validates_tls_honors_proxy(monkeypatch):
             pass
     monkeypatch.setattr(socket,"getaddrinfo",lambda *a,**kw:[(0,0,0,"",(ip,443))])
     monkeypatch.setattr(base,"_public_ip",lambda value:str(value)==ip)
+    # 1. Proxy mode sends hostname URL to proxy (remote DNS, avoids local DNS poisoning)
     monkeypatch.setattr(base,"_proxy_for",lambda h:proxy)
     monkeypatch.setattr(urllib3,"ProxyManager",Manager)
     assert base._read_public(URL,None,4)==b""
     assert called["proxy"]==proxy and called["tls"]["server_hostname"]=="feed.example"
     assert called["tls"]["assert_hostname"]=="feed.example" and called["tls"]["cert_reqs"]
-    assert ip in called["dest"] and called["request"]["headers"]["Host"]=="feed.example"
+    assert called["dest"]==URL and called["request"]["headers"]["Host"]=="feed.example"
     assert called["request"]["redirect"] is False and called["request"]["retries"] is False
+    # 2. Direct mode pins validated public IP and rejects non-public IPs
+    direct = {}
+    class DirectManager:
+        def __init__(self, **kw):
+            direct.update(tls=kw)
+        def request(self,method,dest,**kw):
+            direct.update(dest=dest,request=kw)
+            return Response()
+        def clear(self):
+            pass
+    monkeypatch.setattr(base,"_proxy_for",lambda h:None)
+    monkeypatch.setattr(urllib3,"PoolManager",DirectManager)
+    assert base._read_public(URL,None,4)==b""
+    assert ip in direct["dest"] and direct["request"]["headers"]["Host"]=="feed.example"
     Response.status = 302
     with pytest.raises(base.SourceError,match="http_302"):
         base._read_public(URL,None,4)
