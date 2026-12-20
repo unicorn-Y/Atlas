@@ -103,7 +103,10 @@ def test_pipeline_rerun_and_stale_brief(db, monkeypatch):
     with db.transaction() as c:
         c.execute("UPDATE radar_items SET is_dismissed=1 WHERE id IN ('a','b')")
     pipeline.run_pipeline(db)
-    assert briefing.generate_radar_brief(db,2,False)["points"] == []
+    fallback = briefing.generate_radar_brief(db, 2, False)
+    assert fallback["fallback_used"] is True and fallback["effective_window_hours"] == 24
+    assert len(fallback["points"]) == 1 and "SDK free tier" in fallback["points"][0]["text"]
+    assert cid not in {p["cluster_id"] for p in fallback["points"]}
 
 
 def test_concurrent_change_retried_without_lost_update(db, monkeypatch):
@@ -178,7 +181,7 @@ def test_explicit_bridge_real_isolated_cortex(db,tmp_path,monkeypatch):
 
 def test_late_backfill_is_discovered_now_but_not_presented_as_breaking(db):
     now = int(time.time())
-    x = story("delayed","Qwen 开源权重",age=24*60,now=now)
+    x = story("delayed","Qwen 开源权重",age=25*60,now=now)
     x.fetched_at=iso(now)
     db.upsert_item(x)
     pipeline.run_pipeline(db,now=now)
@@ -187,3 +190,108 @@ def test_late_backfill_is_discovered_now_but_not_presented_as_breaking(db):
     assert row[0] == row[1] == iso(now)
     assert row[2]=="P2" and json.loads(row[3])["mentions_1h"]==0
     assert briefing.generate_radar_brief(db,2,False)["points"]==[]
+
+
+@pytest.mark.parametrize(("age", "published", "expected"), [
+    (12, "valid", "12 分钟前发布"),
+    (189, "valid", "3 小时前发布"),
+    (24 * 60 + 12, "valid", "1 天前发布"),
+    (0, "", "来源未提供有效发布时间"),
+    (0, "not-a-date", "来源未提供有效发布时间"),
+    (-5, "valid", "来源发布时间晚于当前时间"),
+])
+def test_reasons_use_publication_not_today_ingest(age, published, expected):
+    now = int(time.time())
+    item = vars(story("clock", "背景访谈", age=age, now=now))
+    item["fetched_at"] = iso(now)
+    if published != "valid":
+        item["published_at"] = published
+    result = score_item(item, describe([item], now), evaluate(parse_rules(""), item), now)
+    assert expected in result["score_reasons"]
+    assert not any("前发现" in reason for reason in result["score_reasons"])
+    assert result["priority"] == "P2"
+
+
+def test_recent_priority_tiers_and_independent_evidence():
+    now = int(time.time())
+    rules = parse_rules(DEFAULT_RULES_TEXT)
+
+    def rank(item, others=()):
+        return score_item(item, describe([item, *others], now), evaluate(rules, item), now)
+
+    announcement = vars(story("release", "Introducing GPT-8 model", source="openai", age=87,
+                              url="https://openai.com/example", now=now))
+    assert rank(announcement)["priority"] == "P0"
+    assert "官方模型发布" in rank(announcement)["score_reasons"]
+    indirect = {**announcement, "url": "https://openai.com.example.org/report"}
+    assert rank(indirect)["priority"] == "P1"
+    assert "官方模型发布" not in rank(indirect)["score_reasons"]
+
+    project = vars(story("project", "Example project", source="github", age=119,
+                         url="https://github.com/example/project", now=now))
+    project["metrics_json"] = '{"stars":720}'
+    assert rank(project)["priority"] == "P1"
+    project["metrics_json"] = '{"stars":2}'
+    assert rank(project)["priority"] == "P2"
+    offer = vars(story("offer", "限时限免 API 额度", age=119, now=now))
+    assert rank(offer)["priority"] == "P1"
+    routine = vars(story("routine", "背景访谈", age=20, now=now))
+    assert rank(routine, [dict(routine)])["priority"] == "P2"
+    assert rank(routine, [{**routine, "source_id": "news"}])["priority"] in {"P0", "P1"}
+
+
+def test_short_window_top5_fallback_and_publication_cutoff(db, monkeypatch):
+    now = 1_800_000_000
+    monkeypatch.setattr(briefing.time, "time", lambda: now)
+    db.upsert_items([
+        story(f"entry-{n}", f"Example {n} paper", age=360 + n, now=now) for n in range(7)
+    ] + [story("yesterday", "已过截止时间", age=1441, now=now)])
+    pipeline.run_pipeline(db, now=now)
+    daily = briefing.generate_radar_brief(db, llm_config=False)
+    short = briefing.generate_radar_brief(db, 2, False)
+    assert (daily["window_hours"], daily["effective_window_hours"], daily["fallback_used"]) == (24, 24, False)
+    assert (short["window_hours"], short["effective_window_hours"], short["fallback_used"]) == (2, 24, True)
+    assert short["points"] == daily["points"] and len(short["points"]) == 5
+    assert all("截止" not in p["text"] for p in short["points"])
+    # A low-priority new mention is not a breaking headline.
+    db.upsert_item(story("routine", "背景访谈", now=now))
+    pipeline.run_pipeline(db, now=now)
+    assert briefing.generate_radar_brief(db, 2, False)["fallback_used"] is True
+    db.upsert_item(story("launch", "限时限免 API 额度", now=now))
+    pipeline.run_pipeline(db, now=now)
+    breaking = briefing.generate_radar_brief(db, 2, False)
+    assert breaking["effective_window_hours"] == 2 and breaking["fallback_used"] is False
+    assert len(breaking["points"]) == 1 and "限免" in breaking["points"][0]["text"]
+
+
+def test_short_window_does_not_treat_an_undated_item_as_breaking(db):
+    undated = story("undated", "限时限免 API 额度")
+    undated.published_at = ""
+    db.upsert_item(undated)
+    pipeline.run_pipeline(db)
+    result = briefing.generate_radar_brief(db, 2, False)
+    assert result["fallback_used"] is True and len(result["points"]) == 1
+
+
+def test_empty_daily_after_fallback(db):
+    result = briefing.generate_radar_brief(db, 2, False)
+    assert result["points"] == [] and result["effective_window_hours"] == 24
+    assert result["fallback_used"] is True
+    extended = briefing.generate_radar_brief(db, 72, False)
+    assert extended["effective_window_hours"] == 72 and extended["fallback_used"] is False
+
+
+def test_revalidate_scope_after_llm_finishes(db, monkeypatch):
+    db.upsert_item(story("backfill", "每日回顾", age=180))
+    pipeline.run_pipeline(db)
+
+    def model(candidates, _config):
+        db.upsert_item(story("breaking", "限免 今日开放注册", age=3))
+        pipeline.run_pipeline(db)
+        return [{"cluster_id": c["cluster_id"], "text": "旧候选"} for c in candidates]
+
+    monkeypatch.setattr(briefing, "_llm_points", model)
+    result = briefing.generate_radar_brief(db, 2)
+    assert result["fallback_used"] is False and result["effective_window_hours"] == 2
+    assert result["mode"] == "rule_fallback" and len(result["points"]) == 1
+    assert "旧候选" not in result["points"][0]["text"] and "开放注册" in result["points"][0]["text"]

@@ -2,12 +2,13 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass, field
 import os
 import re
 from datetime import datetime, timezone
 from time import monotonic, time
 
-from .sources.base import PLUGINS, QuietSkip, RateLimit, SourceError
+from .sources.base import DEFAULT_TIMEOUT, PLUGINS, QuietSkip, RateLimit, SourceError
 from .sources.registry import validate_source
 
 
@@ -24,6 +25,67 @@ def _safe_error(exc):
     return "collection_failed"
 
 
+@dataclass
+class _HostState:
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    users: int = 0
+    next_start: float = 0.0
+    blocked_until: float = 0.0
+    status: int = 429
+
+
+class _HostGate:
+    """Pace actual request destinations, including each retry and redirect hop."""
+
+    def __init__(self):
+        self.hosts = {}
+
+    async def __call__(self, host, operation):
+        host = host.rstrip(".").lower()
+        if host not in self.hosts:
+            now = monotonic()
+            self.hosts = {key: value for key, value in self.hosts.items()
+                          if value.users or value.next_start > now or value.blocked_until > time()}
+        state = self.hosts.setdefault(host, _HostState())
+        state.users += 1
+        try:
+            await state.lock.acquire()
+        except BaseException:
+            state.users -= 1
+            raise
+        try:
+            if state.blocked_until > time():
+                exc = RateLimit(state.status, None)
+                exc.not_before = state.blocked_until
+                raise exc
+            delay = state.next_start - monotonic()
+            if delay > 0:
+                await asyncio.sleep(delay)
+        except BaseException:
+            state.lock.release()
+            state.users -= 1
+            raise
+
+        async def run_and_release():
+            try:
+                return await operation()
+            except RateLimit as exc:
+                state.status = exc.status
+                state.blocked_until = max(time() + 1.5, exc.not_before)
+                raise
+            finally:
+                # Spacing after completion also covers delay obtaining a worker thread.
+                state.next_start = monotonic() + 1.5
+                state.lock.release()
+                state.users -= 1
+
+        # Cancelling the waiter cannot cancel a blocking socket read in its worker.
+        # Hold the host lock until that read actually finishes, without starting more hops.
+        worker = asyncio.create_task(run_and_release())
+        worker.add_done_callback(lambda task: None if task.cancelled() else task.exception())
+        return await asyncio.shield(worker)
+
+
 class RadarScheduler:
     def __init__(self, db, *, fetcher=None, pipeline=None):
         self.db = db
@@ -33,6 +95,7 @@ class RadarScheduler:
         self._active = set()
         self._next = {}
         self._gate = asyncio.Semaphore(4)
+        self._host_gate = _HostGate()
         self._project_lock = asyncio.Lock()
 
     def _project(self):
@@ -89,8 +152,8 @@ class RadarScheduler:
                 status, error, count, retry_at = "ok", "", 0, 0
                 try:
                     validate_source(s)
-                    source = PLUGINS[s.kind](s, self.fetcher)
-                    batch = await asyncio.wait_for(source.collect(),timeout=min(120,s.config_json.get("timeout_sec",12)*12))
+                    source = PLUGINS[s.kind](s, self.fetcher, host_gate=self._host_gate)
+                    batch = await asyncio.wait_for(source.collect(),timeout=min(120,s.config_json.get("timeout_sec",DEFAULT_TIMEOUT)*12))
                     # Do not insert if the operator has removed/disabled/replaced the source while fetching.
                     if await asyncio.to_thread(self.db.get_source,s.id) != s:
                         return receipt("changed")

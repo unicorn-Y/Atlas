@@ -18,7 +18,8 @@ def parse_feed(source, body, base_url):
             authors = x.get("authors") or [x.get("author") or {}]
             row = source.item(x.get("id") or link, urljoin(base_url, link) if link else "",
                               x.get("title") or x.get("content_text"), summary=x.get("summary") or x.get("content_text"),
-                              author=authors[0].get("name"), published=x.get("date_published") or x.get("date_modified"))
+                              author=authors[0].get("name"), publisher=doc.get("title"),
+                              published=x.get("date_published") or x.get("date_modified"))
             if row:
                 out.append(row)
         return out
@@ -42,7 +43,8 @@ def parse_feed(source, body, base_url):
             link = key
         author = e.findtext("{*}author/{*}name") or val("author","creator")
         item = source.item(key, urljoin(base_url, link) if link else "", val("title"), summary=val("summary","description","content"),
-                           author=author, published=val("published","pubDate","date","updated"))
+                           author=author, publisher=val("source") or root.findtext("./{*}channel/{*}title") or root.findtext("{*}title"),
+                           published=val("published","pubDate","date","updated"))
         if item:
             out.append(item)
     return out

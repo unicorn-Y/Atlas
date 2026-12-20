@@ -63,14 +63,43 @@ def _llm_points(candidates, llm_config):
     return points
 
 
-def _top(con, now, hours):
-    return [dict(r) for r in con.execute("""SELECT id,title,priority,score,source_count,
-        mention_velocity,score_reasons FROM radar_clusters c WHERE last_seen_at >= ? AND last_seen_at <= ?
-        AND EXISTS(SELECT 1 FROM radar_items i WHERE i.cluster_id=c.id AND i.suppressed=0 AND i.is_dismissed=0
-            AND COALESCE(NULLIF(i.published_at,''),i.fetched_at) >= ?
-            AND i.fetched_at >= ?)
-        ORDER BY CASE priority WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 ELSE 2 END, score DESC,
-        last_seen_at DESC,id LIMIT 5""", (iso(now-hours*3600),iso(now),iso(now-hours*3600),iso(now-hours*3600)))]
+def _top(con, now, hours, *, high_only=False):
+    start, end = iso(now - hours * 3600), iso(now)
+    # Use publication time, not a backfill's arrival, to qualify breaking news.
+    # In the broad digest a missing publication date may qualify by first detection.
+    when = "i.published_at" if high_only else "COALESCE(NULLIF(i.published_at,''),i.fetched_at)"
+    priority = "AND c.priority IN ('P0','P1')" if high_only else ""
+    rows = con.execute(
+        f"""SELECT id,title,priority,score,source_count,mention_velocity,score_reasons
+            FROM radar_clusters c WHERE last_seen_at BETWEEN ? AND ? {priority}
+            AND EXISTS (SELECT 1 FROM radar_items i WHERE i.cluster_id=c.id
+                AND i.suppressed=0 AND i.is_dismissed=0 AND {when} BETWEEN ? AND ?
+                AND i.fetched_at BETWEEN ? AND ?)
+            ORDER BY CASE priority WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 ELSE 2 END,
+                     score DESC,last_seen_at DESC,id LIMIT 5""",
+        (start, end, start, end, start, end),
+    )
+    return [dict(row) for row in rows]
+
+
+def _select(con, now, requested):
+    if requested < 24:
+        rows = _top(con, now, requested, high_only=True)
+        if rows:
+            return requested, rows
+        return 24, _top(con, now, 24)
+    return requested, _top(con, now, requested)
+
+
+def _result(requested, effective, generated, mode, points):
+    return {
+        "window_hours": requested,
+        "effective_window_hours": effective,
+        "fallback_used": effective != requested,
+        "generated_at": generated,
+        "mode": mode,
+        "points": points,
+    }
 
 
 def _fallback(rows):
@@ -88,28 +117,34 @@ def _fallback(rows):
     return points, candidates
 
 
-def generate_radar_brief(db, window_hours=6, llm_config=None):
+def generate_radar_brief(db, window_hours=24, llm_config=None):
     if type(window_hours) is not int or not 1 <= window_hours <= 168:
         raise ValueError("简报时间窗须为 1–168 小时")
     now = time.time()
     with db.connect() as con:
-        rows = _top(con,now,window_hours)
+        con.execute("BEGIN")
+        effective, rows = _select(con, now, window_hours)
     mode = "rule_fallback"
-    points,candidates = _fallback(rows)
+    points, candidates = _fallback(rows)
     if candidates and llm_config is not False:
         try:
-            modeled = _llm_points(candidates,llm_config)
+            modeled = _llm_points(candidates, llm_config)
         except Exception:
-            # Includes provider outages, timeout, malformed replies. Never expose prompt or keys in a response.
+            # Never expose prompts, provider errors or credentials.
             modeled = None
         if modeled:
             mode, points = "llm", modeled
     with db.transaction() as con:
-        current = _top(con,time.time(),window_hours)
-        if current != rows:
-            mode = "rule_fallback"
-            points,_ = _fallback(current)
-        con.execute("""INSERT INTO radar_briefs(window_hours,generated_at,mode,points) VALUES(?,?,?,?)
-            ON CONFLICT(window_hours) DO UPDATE SET generated_at=excluded.generated_at,
-            mode=excluded.mode,points=excluded.points""",(window_hours,iso(now),mode,json.dumps(points,ensure_ascii=False)))
-    return {"window_hours":window_hours,"generated_at":iso(now),"mode":mode,"points":points}
+        now = time.time()
+        current_effective, current = _select(con, now, window_hours)
+        if (current_effective, current) != (effective, rows):
+            effective, mode = current_effective, "rule_fallback"
+            points, _ = _fallback(current)
+        generated = iso(now)
+        con.execute(
+            """INSERT INTO radar_briefs(window_hours,generated_at,mode,points) VALUES(?,?,?,?)
+               ON CONFLICT(window_hours) DO UPDATE SET generated_at=excluded.generated_at,
+               mode=excluded.mode,points=excluded.points""",
+            (window_hours, generated, mode, json.dumps(points, ensure_ascii=False)),
+        )
+    return _result(window_hours, effective, generated, mode, points)

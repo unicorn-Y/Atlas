@@ -185,18 +185,38 @@ def boards(request: Request, hours: int=Query(24,ge=1,le=168), priority: Literal
 
 
 @router.get("/brief")
-def brief(request: Request, window_hours: int=Query(2,ge=1,le=168)):
+def brief(request: Request, window_hours: int = Query(24, ge=1, le=168)):
+    from atlas.radar.briefing import _select
+
     db, _ = _runtime(request)
-    with db.connect() as c:
-        row = c.execute("SELECT * FROM radar_briefs WHERE window_hours=?", (window_hours,)).fetchone()
-    fresh = (datetime.now(timezone.utc)-timedelta(minutes=5)).isoformat(timespec="seconds")
-    if row and row["generated_at"] >= fresh:
-        return {**dict(row),"points":_decode(row["points"])}
+    now = datetime.now(timezone.utc)
+    fresh = (now - timedelta(minutes=5)).isoformat(timespec="seconds")
+    with db.connect() as con:
+        # Read the cached points and current selection on the same WAL snapshot.
+        # Old cache rows have no fallback metadata; derive it without a migration.
+        con.execute("BEGIN")
+        row = con.execute(
+            "SELECT * FROM radar_briefs WHERE window_hours=?", (window_hours,)
+        ).fetchone()
+        if row and row["generated_at"] >= fresh:
+            effective, selected = _select(con, now.timestamp(), window_hours)
+            try:
+                points = _decode(row["points"])
+            except ValueError:
+                points = None
+            if isinstance(points, list) and all(isinstance(point, dict) for point in points):
+                if [point.get("cluster_id") for point in points] == [item["id"] for item in selected]:
+                    return {
+                        **dict(row),
+                        "effective_window_hours": effective,
+                        "fallback_used": effective != window_hours,
+                        "points": points,
+                    }
     return generate_radar_brief(db, window_hours, llm_config=False)
 
 
 @router.post("/brief/refresh")
-def refresh_brief(request: Request, window_hours: int=Query(2,ge=1,le=168)):
+def refresh_brief(request: Request, window_hours: int = Query(24, ge=1, le=168)):
     return generate_radar_brief(_runtime(request)[0], window_hours)
 
 
