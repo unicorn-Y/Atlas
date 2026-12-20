@@ -1,0 +1,21 @@
+.radar-page { overflow:auto; height:100%; padding:clamp(12px,2.6vw,36px); color:var(--fg); background:var(--bg); }
+.radar-page h2,.radar-page h3 { color:var(--heading); margin:.2em 0 .45em; line-height:1.35; }
+.radar-page header,.radar-page nav,.radar-row,.radar-reasons { display:flex; align-items:center; flex-wrap:wrap; gap:.55rem; }
+.radar-page nav { margin:.8rem 0; }
+.radar-page button,.radar-page input,.radar-page select,.radar-page textarea { font:inherit; color:inherit; background:var(--card-bg); border:1px solid var(--line); border-radius:5px; padding:.32em .58em; }
+.radar-page button:enabled,.radar-page summary { cursor:pointer; }
+.radar-page button[aria-pressed=true],.radar-page .radar-highlight { border-color:var(--accent); }
+.radar-page button:focus-visible,.radar-page a:focus-visible { outline:2px solid var(--accent); }
+.radar-page article,.radar-brief,.radar-config { border:1px solid var(--line); background:var(--card-bg); border-radius:10px; padding:.8rem 1rem; margin:.6rem 0; }
+.radar-page p,.radar-page small { color:var(--fg-2); } .radar-page h3,.radar-page p,.radar-page a { overflow-wrap:anywhere; }
+.radar-page a { color:var(--accent); } .radar-page footer { margin-top:.65rem; }
+.radar-brief li,.radar-board li { margin:.4rem 0; } .radar-brief .radar-text { border:0; text-align:left; padding:0; }
+.radar-board { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr)); gap:12px; align-items:start; }
+.radar-board li a { display:block; } .radar-page .radar-priority { font-size:.75rem; } .radar-P0 { color:var(--accent); }
+.radar-notice { border-block:1px solid var(--line); padding:.25rem 0; } .radar-notice span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; flex:1; }
+.radar-reasons small { background:var(--sunken); padding:.15rem .35rem; border-radius:3px; }
+.radar-config { width:min(660px,95%); max-height:80vh; overflow:auto; color:var(--fg); }
+.radar-config::backdrop { background:rgba(0,0,0,.3); } .radar-config textarea { width:100%; min-height:12rem; box-sizing:border-box; }
+.radar-config label { display:inline-flex; gap:.35rem; align-items:center; }
+.radar-source { padding:.45rem 0; border-bottom:1px solid var(--line); }
+.radar-config form,.radar-config fieldset { display:grid; gap:.5rem; margin:.6rem 0; }

@@ -3,7 +3,7 @@ import { isImeComposing, isSubmitEnter } from '../ui/inputModality';
 // Ported from zai-org/ZCode@aac4755666d09fdcd70272fcf063c077a639015c: packages/ui/src/TaskListItemContextMenu.tsx, packages/ui/src/TaskActionMenuContent.tsx, packages/ui/src/workspace-grouped-tasks/task-context-menu-content.tsx, packages/ui/src/workspace-grouped-tasks/WorkspaceGroupedTasksSection.tsx (Apache-2.0)
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import {
-  Archive, ArchiveRestore, ArrowDown, ArrowUp, ArrowUpDown, AppWindow, Blocks, BookOpen, Bot, CalendarDays, Check, ChevronDown, ChevronLeft, ChevronRight, Code2, Columns2, Copy, CopyPlus, Download,
+  Archive, ArchiveRestore, ArrowDown, ArrowUp, ArrowUpDown, AppWindow, Blocks, BookOpen, Bot, CalendarDays, Radar, Check, ChevronDown, ChevronLeft, ChevronRight, Code2, Columns2, Copy, CopyPlus, Download,
   Folder, FolderOpen, GitBranch, GripVertical, Home, Info, KanbanSquare, MessageSquare, MonitorSmartphone, Moon, MoreHorizontal, PanelLeft, Palette,
   Library, ListTodo, Pause, Pencil, Pin, PinOff, Play, Plus, Repeat, Search, Settings, Sparkles, Square, SquarePen, Sun, Trash2, Users, X, Wand2, ZoomIn, type LucideIcon,
 } from 'lucide-react';
@@ -36,7 +36,7 @@ import {
   rememberSessionScroll, shouldVirtualizeSessionList,
 } from './sidebar/sessionListWindow';
 
-export type View = 'home' | 'chat' | 'groups' | 'agents' | 'board' | 'code' | 'create' | 'auto' | 'memory' | 'skills' | 'devices' | 'evolution' | 'workbench' | 'library' | 'user-page' | 'annual-review';
+export type View = 'home' | 'chat' | 'groups' | 'agents' | 'board' | 'code' | 'create' | 'auto' | 'memory' | 'skills' | 'devices' | 'evolution' | 'workbench' | 'library' | 'user-page' | 'annual-review' | 'radar';
 export type SidebarZoom = 'compact' | 'default' | 'wide';
 
 /** Primary navigation: five views that each get their own cell in the 2-column grid. */
@@ -45,6 +45,7 @@ export const NAV: Array<{ view: View; label: string; icon: LucideIcon }> = local
   { view: 'agents', label: 'Agents', icon: Bot },
   { view: 'auto', label: t("自动化"), icon: Repeat },
   { view: 'memory', label: t("记忆"), icon: BookOpen },
+  { view: 'radar', label: '情报雷达', icon: Radar },
   { view: 'skills', label: t("技能与工具"), icon: Library },
 ]);
 

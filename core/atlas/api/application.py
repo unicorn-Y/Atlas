@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import sqlite3
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from typing import Any
@@ -124,6 +125,7 @@ from atlas.api.workflow_router import router as workflow_router
 from atlas.api.workspace_router import router as workspace_router
 from atlas.api.workspace_trust_settings_router import router as workspace_trust_settings_router
 from atlas.api.wsl_policy_router import router as wsl_policy_router
+from atlas.api.radar_router import router as radar_router, start_radar, stop_radar
 from atlas.config import get_config
 from atlas.models.routes import models_router
 from atlas.origin_guard import DEV_ORIGINS, NullOriginTokenCors, OriginGuard
@@ -162,8 +164,14 @@ def create_app(
                         app.state.cortex_sync_start_error = type(exc).__name__
                         cortex_daemon = None
                 app.state.cortex_sync_daemon = cortex_daemon
+                try:
+                    await start_radar(app)
+                except (OSError, RuntimeError, ValueError, sqlite3.Error):
+                    # Optional service: a read-only Radar volume must not break Atlas startup.
+                    app.state.radar_start_failed = True
                 yield
         finally:
+            await stop_radar(app)
             cortex_daemon = getattr(app.state, "cortex_sync_daemon", cortex_daemon)
             if cortex_daemon is not None:
                 try:
@@ -355,6 +363,7 @@ def create_app(
     # The transport is in ``openai_compat_router``; this binds it to the app's
     # live orchestrator so external OpenAI clients can drive Atlas locally.
     app.include_router(build_openai_compat_router(services))
+    app.include_router(radar_router)
     app.include_router(gen_ui_router)
     app.include_router(memory_library_router)
     app.include_router(scenario_bundles_router)

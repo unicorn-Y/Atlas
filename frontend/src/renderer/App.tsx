@@ -89,6 +89,7 @@ const SkillsMarketPage = lazy(() => import('./pages/SkillsMarketPage'));
 const LibraryPage = lazy(() => import('./pages/LibraryPage'));
 const EvolutionPage = lazy(() => import('./pages/EvolutionPage'));
 const MemoryPage = lazy(() => import('./pages/MemoryPage'));
+const RadarPage = lazy(() => import('./pages/RadarPage'));
 const AutomationPage = lazy(() => import('./pages/AutomationPage'));
 const SchedulesPage = lazy(() => import('./pages/schedules/TaskManagerPage'));
 const CodePage = lazy(() => import('./pages/CodePage'));
@@ -3634,6 +3635,7 @@ function AppContent() {
       { id: 'record-screen', label: '/record-screen', hint: t("录制屏幕视频，预览、保存、删除或作为消息附件发送给 Agent"), run: () => setScreenRecorderOpen(true) },
     { id: 'auto', label: '/auto', hint: t("打开自动化"), run: () => go('auto') },
     { id: 'memory', label: '/memory', hint: t("打开记忆"), run: () => go('memory') },
+    { id: 'radar', label: '/radar', hint: '打开情报雷达', run: () => go('radar') },
     { id: 'context', label: '/context', hint: t("查看彩色上下文网格、类别明细和注入来源"), run: () => showInspectorTab('context') },
     { id: 'prompt-size', label: '/prompt-size', hint: t("查看系统提示与工具 schema 的字节和估算 Token 归因"), run: () => {
       const usage = [...currentRunEvents()].reverse().find((event) => event.type === 'run.usage')?.data;
@@ -4747,6 +4749,7 @@ function AppContent() {
         {view === 'auto' && <AutomationPage apiBaseUrl={store.apiBaseUrl} connected={store.connected} onToast={notify} onOpenConversation={(id) => { const target = useAtlasStore.getState().conversations.find((item) => item.id === id); if (target) { go('chat'); void openConversation(target); } else notify(t("关联会话已不存在")); }} />}
         {view === SCHEDULES_VIEW && <SchedulesPage apiBaseUrl={store.apiBaseUrl} connected={store.connected} onToast={notify} />}
         {view === 'memory' && <MemoryPage apiBaseUrl={store.apiBaseUrl} connected={store.connected} onToast={notify} />}
+        {view === 'radar' && <RadarPage apiBaseUrl={store.apiBaseUrl} connected={store.connected} />}
         {view === 'evolution' && <EvolutionPage apiBaseUrl={store.apiBaseUrl} connected={store.connected} onToast={notify} />}
         {view === 'annual-review' && <ThinkbackPage apiBaseUrl={store.apiBaseUrl} />}
         {view === 'user-page' && (userSidebarPages.find((page) => page.id === selectedUserSidebarPageId)
